@@ -1143,6 +1143,43 @@ def sport_name(package):
     return name if name.isupper() else name.lower()
 
 
+def _rfpid_number(rfpid):
+    digits = re.sub(r"\D", "", str(rfpid or ""))
+    return int(digits) if digits else None
+
+
+def _nfl_first_key(package):
+    """NFL before college football, everything else after, file order kept
+    within each (the fallback when the rows don't say which was booked first)."""
+    words = set(re.sub(r"[^A-Za-z0-9 ]", " ", str(package)).upper().split())
+    if "NFL" in words:
+        return 0
+    if words & {"NCAAF", "NCAA", "COLLEGE"}:
+        return 1
+    return 2
+
+
+def booking_order_packages(detail_rows):
+    """Each package type once, in the order it was booked -- by its RFPID
+    number, which Premion assigns in sequence (community college follow-up,
+    2026-11-23: the file listed college football first though NFL was booked
+    first). When a package has no RFPID number, NFL comes before college
+    football and file order holds otherwise -- never alphabetical."""
+    first_seen, numbers = [], {}
+    for r in detail_rows:
+        package = str(r.get("package type") or "").strip()
+        if not package:
+            continue
+        if package not in first_seen:
+            first_seen.append(package)
+        number = _rfpid_number(r.get("rfpid"))
+        if number is not None:
+            numbers[package] = min(numbers.get(package, number), number)
+    if first_seen and all(p in numbers for p in first_seen):
+        return sorted(first_seen, key=lambda p: (numbers[p], first_seen.index(p)))
+    return sorted(first_seen, key=lambda p: (_nfl_first_key(p), first_seen.index(p)))
+
+
 def plain_package_names(package_type):
     """"PREM TV - LIVE NCAAF REGULAR SEASON + PREM TV - LIVE NFL REGULAR
     SEASON" -> ["Live College Football", "Live NFL"]: each package by its
@@ -1647,12 +1684,7 @@ def _parse_live_sports(wb, index, event_ws):
         result.rfpid = " + ".join(result.rfpids)
         result.rfpi = str(first.get("rfpi") or "").strip()
         result.client = str(first.get("client") or "").strip()
-        packages = []
-        for r in detail_rows:
-            package = str(r.get("package type") or "").strip()
-            if package and package not in packages:
-                packages.append(package)
-        result.package_type = " + ".join(packages)
+        result.package_type = " + ".join(booking_order_packages(detail_rows))
         result.delivered_geo = str(first.get("delivered geo") or "").strip()
         starts = [_as_date(r.get("flight start date")) for r in detail_rows]
         ends = [_as_date(r.get("flight end date")) for r in detail_rows]

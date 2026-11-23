@@ -901,6 +901,13 @@ _COMMON_PAGE_WORDS = ("open", "house", "enrollment", "steps", "promise", "schola
                       "appointment", "local", "impact", "grant", "alert", "news", "letter")
 
 
+def _page_source_path(url):
+    """`_page_key`'s path with the URL's own capitals kept."""
+    path = unquote(urlparse(str(url or "")).path or "").split(" ")[0]
+    path = re.sub(r"/index\.html?[^/]*$", "", path, flags=re.IGNORECASE)
+    return re.sub(r"\.html?$", "", path, flags=re.IGNORECASE).rstrip("/")
+
+
 def _site_vocabulary(urls, extra_words=()):
     """Words the site itself uses (every hyphen/underscore token in every
     path), plus `extra_words` and `_COMMON_PAGE_WORDS` -- what a run-together
@@ -913,6 +920,40 @@ def _site_vocabulary(urls, extra_words=()):
     return vocab
 
 
+# Words a page label keeps in capitals (community college follow-up,
+# 2026-11-23: "Nursing Lpn Certificate"). Never a word that is also an
+# ordinary lowercase word in a URL ("us" in about-us, "as", "act").
+_LABEL_ACRONYMS = {
+    "lpn", "rn", "cna", "ged", "esl", "hvac", "cdl", "it", "emt", "bsn", "msn", "adn", "lvn",
+    "cpr", "ems", "stem", "cad", "cnc", "asl", "gpa", "fafsa", "faq", "ai", "tv", "ctv", "ott",
+    "atm", "apr", "heloc", "ira", "hsa", "fsa", "suv", "vin", "cpa", "dui", "dwi", "llc", "ada",
+    "nfl", "ncaa", "usa", "dc", "ev", "ac", "hr", "pga", "mba", "phd", "ce", "cte", "esol",
+    "aas", "aa", "aos", "bas", "bsw", "msw", "lmsw", "ccna", "dmv",
+}
+_LABEL_ACRONYM_PLURALS = {"faqs": "FAQs", "cnas": "CNAs", "lpns": "LPNs", "rns": "RNs",
+                          "suvs": "SUVs", "evs": "EVs", "atms": "ATMs", "iras": "IRAs"}
+
+
+def _label_word(word):
+    """One word of a page label: a known acronym in capitals, a word already
+    all capitals in the source URL kept as it is, anything else capitalized."""
+    if not word:
+        return word
+    low = word.lower()
+    if low in _LABEL_ACRONYM_PLURALS:
+        return _LABEL_ACRONYM_PLURALS[low]
+    if low in _LABEL_ACRONYMS:
+        return word.upper()
+    if len(word) >= 2 and (word.isupper() or any(c.isupper() for c in word[1:])):
+        return word
+    return word.title() if word.isalpha() else word[:1].upper() + word[1:]
+
+
+def _label_title(text):
+    """str.title() for a page label, acronyms kept (`_label_word`)."""
+    return " ".join(_label_word(w) for w in str(text or "").split(" "))
+
+
 def _split_words(text, vocab):
     """"performanceclub" -> "Performance Club" when it splits wholly into
     known words (longest match first); else the text title-cased."""
@@ -920,10 +961,10 @@ def _split_words(text, vocab):
     while rest:
         match = next((rest[:n] for n in range(len(rest), 2, -1) if rest[:n] in vocab), None)
         if match is None:
-            return text.title()
+            return _label_title(text)
         words.append(match)
         rest = rest[len(match):]
-    return " ".join(w.title() for w in words)
+    return " ".join(_label_word(w) for w in words)
 
 
 def _host_words(host, vocab):
@@ -966,13 +1007,13 @@ def _segment_title(segment, vocab=None):
         split = _split_words(seg, set(vocab) - {seg.lower()})
         if " " in split:
             return split
-    return seg.title()
+    return _label_title(seg)
 
 
 def _path_label(path, vocab=None, hub_label=None):
     segments = [_PAGE_FILE_EXT_RE.sub("", s) for s in path.split("/") if s]
     segments = [s for s in segments if s and s.lower() != "default"]
-    if segments and segments[0] in _GENERIC_PATH_WRAPPERS and len(segments) > 1:
+    if segments and segments[0].lower() in _GENERIC_PATH_WRAPPERS and len(segments) > 1:
         segments = segments[1:]
     if not segments:
         return "Homepage"
@@ -1015,8 +1056,13 @@ def page_labels(urls, extra_words=()):
     `_path_label`/`_hub_labels`."""
     vocab = _site_vocabulary(urls, extra_words)
     keys = {_page_key(u) for u in urls}
+    # The label reads the URL as written, so a word in capitals there
+    # ("/programs/HVAC-tech") stays in capitals; the key stays lower-case.
+    source = {}
+    for u in urls:
+        source.setdefault(_page_key(u), _page_source_path(u))
     hubs = _hub_labels({k[1] for k in keys}, vocab)
-    base = {k: _path_label(k[1], vocab, hubs.get(k[1])) for k in keys}
+    base = {k: _path_label(source.get(k) or k[1], vocab, hubs.get(k[1])) for k in keys}
     counts = {}
     for label in base.values():
         counts[label] = counts.get(label, 0) + 1

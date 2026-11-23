@@ -301,7 +301,7 @@ def check_page_groups():
     creatives = [ra.humanize_creative_name(c.label) for c in CREATIVES]
     narrative = ra.key_pages_narrative(kp, creatives)
     check("the narrative names program pages and the campaign's scholarship page",
-          "Nursing Lpn Certificate (460)" in narrative and "Bright Scholarship page (930)" in narrative
+          "Nursing LPN Certificate (460)" in narrative and "Radiography AAS (350)" in narrative and "Bright Scholarship page (930)" in narrative
           and "Open House (1,100)" in narrative, narrative)
     facts = ra.build_facts_payload(a, delivery(), goals=["Drive new student enrollment"],
                                    vertical="education", client_name=CLIENT)

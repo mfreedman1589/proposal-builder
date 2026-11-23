@@ -4284,7 +4284,61 @@ def _optimize_dimension_violations(draft):
 def _drop_incremental_word(text):
     """"Adds Incremental Attributed Visitors" -> "Adds Attributed Visitors"."""
     text = re.sub(r"\s*\bincremental(?:ly)?\b\s*", " ", str(text or ""), flags=re.IGNORECASE)
-    return re.sub(r"\s{2,}", " ", text).replace(" ,", ",").replace(" .", ".").strip()
+    text = re.sub(r"\s{2,}", " ", text).replace(" ,", ",").replace(" .", ".").strip()
+    return text[:1].upper() + text[1:]
+
+
+_DANGLING_END_WORDS = {"is", "are", "was", "were", "be", "been", "being", "seem", "seems",
+                       "the", "a", "an", "of", "to", "and", "or", "more", "most", "truly",
+                       "largely", "mostly", "how", "as", "that", "very", "not", "fully"}
+
+
+def _incremental_drop_is_broken(original, dropped):
+    """True when taking "incremental" out of `original` leaves a sentence
+    that doesn't read: the word was the predicate ("were incremental."), it
+    governed a phrase ("incremental to the targeted campaign"), an article no
+    longer fits ("an 1,200 visitors"), "incrementality" was the subject, or
+    nothing but a stub is left. Then the sentence is rewritten, not trimmed."""
+    text = str(original or "")
+    if re.search(r"\bincrementality\b", text, re.IGNORECASE):
+        return True
+    if re.search(r"\bincremental(?:ly)?\s+(?:to|over|beyond|above|on top of|versus|vs\.?|from)\b",
+                 text, re.IGNORECASE):
+        return True
+    words = re.findall(r"[A-Za-z0-9,'%$.-]+", str(dropped or ""))
+    if len(words) < 3:
+        return True
+    last = re.sub(r"[^A-Za-z]", "", words[-1]).lower()
+    if last in _DANGLING_END_WORDS:
+        return True
+    for article, nxt in re.findall(r"\b(an?)\s+([A-Za-z0-9$]\S*)", str(dropped)):
+        vowel = nxt[0].lower() in "aeiou" or nxt[0] in "8" or nxt.lower().startswith(("11", "18"))
+        if (article.lower() == "an") != vowel and not nxt.lower().startswith(("hour", "honest", "uni", "use", "one", "eu")):
+            return True
+    return False
+
+
+def _rewrite_sentence_without_incremental(sentence):
+    """One small Claude call: the sentence rewritten without "incremental"
+    (or "incrementality"), same meaning otherwise, no new number. None when
+    the call fails or the rewrite still breaks the rule or adds a number --
+    the caller then removes the sentence."""
+    prompt = (
+        "Rewrite this sentence from a client report so it does not say or imply that visitors "
+        "were incremental (no \"incremental\", \"incrementally\" or \"incrementality\", and "
+        "no claim that one campaign added visitors the other would not have reached -- the two "
+        "campaigns share one pixel, so their visitor overlap is unknown). Keep every other "
+        "claim, keep it one sentence, add no number that isn't already in it.\n\n"
+        f"Sentence: {sentence}\n\n"
+        'Return JSON only: {"sentence": "<the rewritten sentence>"}')
+    result, _err = _call_claude_json(prompt, label="attr_sentence_rewrite", attempts=1)
+    rewritten = str((result or {}).get("sentence") or "").strip() if isinstance(result, dict) else ""
+    if not rewritten or _INCREMENTAL_RE.search(rewritten) or re.search(r"incrementality", rewritten, re.I):
+        return None
+    before = set(re.findall(r"\d[\d,.]*", str(sentence)))
+    if set(re.findall(r"\d[\d,.]*", rewritten)) - before:
+        return None
+    return rewritten
 
 
 def _sentence_rule_violations(draft, facts_payload, attribution=None):
@@ -4363,14 +4417,20 @@ _RULE_REVIEW_NOTES = {
     "ended_line": "recommends a change to an audience whose lines have ended",
     "incremental": "calls visitors incremental when the campaigns' overlap is unknown",
     "optimize_dimension": "recommends daypart or publisher optimization",
+    "incremental_rewritten": ("called visitors incremental when the campaigns' overlap is "
+                              "unknown; a reworded sentence without it took its place"),
+    "incremental_sentence": ("called visitors incremental when the campaigns' overlap is "
+                             "unknown and couldn't be reworded without it"),
 }
 
 
-def _strip_rule_violations(draft, facts_payload, attribution=None):
+def _strip_rule_violations(draft, facts_payload, attribution=None, rewrite="default"):
     """The deterministic backstop for the sentence rules: every violating
     sentence (and every action recommending a fabricated recency range) is
     removed, a field left empty falls back to its computed sentence, and a
     review note names what went."""
+    if rewrite == "default":
+        rewrite = _rewrite_sentence_without_incremental
     removed = []
     # A thread whose head or finding is ABOUT a spillover market goes whole --
     # stripping its sentences one by one leaves a meaning arguing a
@@ -4401,9 +4461,20 @@ def _strip_rule_violations(draft, facts_payload, attribution=None):
             if rule is None and any(token in sentence for token in bad_ranges):
                 rule = "recency_range"
             if rule == "incremental":
-                # A word, not a sentence: drop "incremental" and keep the rest.
+                # A word, not a sentence: drop "incremental" and keep the rest
+                # -- unless that breaks the sentence, which is then rewritten
+                # by a one-sentence call, and removed only if that fails.
+                dropped = _drop_incremental_word(sentence)
+                if _incremental_drop_is_broken(sentence, dropped):
+                    rewritten = rewrite(sentence.strip()) if rewrite else None
+                    if rewritten:
+                        removed.append((label, "incremental_rewritten", sentence.strip()))
+                        kept.append(rewritten)
+                    else:
+                        removed.append((label, "incremental_sentence", sentence.strip()))
+                    continue
                 removed.append((label, rule, sentence.strip()))
-                kept.append(_drop_incremental_word(sentence))
+                kept.append(dropped)
                 continue
             if rule:
                 removed.append((label, rule, sentence.strip()))
