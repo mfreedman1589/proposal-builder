@@ -488,6 +488,43 @@ def upsert_setting(key, value):
 
 
 # ---------------------------------------------------------------------------
+# Page stage maps (Stage 24) -- the attribution report's page classifier
+# result per client website (page_stages.py). Read falls back to None.
+# ---------------------------------------------------------------------------
+def fetch_page_stage_map(domain):
+    """(stage_map_dict, warning) for one website, or (None, warning) when
+    there is none yet or Supabase can't be reached -- the caller classifies
+    from scratch."""
+    client = get_client()
+    if client is None:
+        return None, "Supabase isn't configured (no SUPABASE_URL / SUPABASE_SERVICE_KEY)"
+    if not domain:
+        return None, None
+    try:
+        result = client.table("page_stage_maps").select("stage_map").eq("domain", domain).execute()
+    except Exception as exc:
+        return None, f"Couldn't load the saved page groups for {domain} ({describe_error(exc)})"
+    rows = result.data or []
+    return (rows[0].get("stage_map") or None, None) if rows else (None, None)
+
+
+def save_page_stage_map(domain, stage_map, updated_by=None):
+    """Insert or replace one website's stage map. Returns (ok, error)."""
+    client = get_client()
+    if client is None:
+        return False, "Supabase isn't configured"
+    if not domain:
+        return False, "No website to save page groups under"
+    try:
+        client.table("page_stage_maps").upsert(
+            {"domain": domain, "stage_map": stage_map, "updated_by": updated_by,
+             "updated_at": datetime.now(timezone.utc).isoformat()}, on_conflict="domain").execute()
+        return True, None
+    except Exception as exc:
+        return False, describe_error(exc)
+
+
+# ---------------------------------------------------------------------------
 # Audience catalog (Stage 3)
 # ---------------------------------------------------------------------------
 # The catalog is ~370 rows today but PostgREST caps a select at 1000 by

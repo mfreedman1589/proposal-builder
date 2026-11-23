@@ -324,7 +324,8 @@ def interpret_claude_response(response, label):
     return parsed, None, False
 
 
-def _call_claude_json(prompt, label="draft", attempts=2, on_attempt=None):
+def _call_claude_json(prompt, label="draft", attempts=2, on_attempt=None, usage_out=None,
+                      max_tokens=None):
     """Sends one prompt to Claude and parses the response as JSON. Returns
     (parsed_dict, error_message) -- exactly one is None.
 
@@ -377,7 +378,7 @@ def _call_claude_json(prompt, label="draft", attempts=2, on_attempt=None):
         try:
             response = client.messages.create(
                 model=ANTHROPIC_MODEL,
-                max_tokens=ANTHROPIC_MAX_TOKENS,
+                max_tokens=max_tokens or ANTHROPIC_MAX_TOKENS,
                 messages=[{"role": "user", "content": attempt_prompt}],
             )
         except Exception as exc:                                 # noqa: BLE001
@@ -387,6 +388,12 @@ def _call_claude_json(prompt, label="draft", attempts=2, on_attempt=None):
             return None, ("Claude couldn't be reached. Try again in a moment -- if it keeps "
                           "failing, use Report an issue and I'll take a look.")
 
+        if usage_out is not None:
+            # The caller's cost record: one entry per attempt sent.
+            usage = getattr(response, "usage", None)
+            usage_out.append({"label": label, "attempt": attempt,
+                              "input_tokens": getattr(usage, "input_tokens", None),
+                              "output_tokens": getattr(usage, "output_tokens", None)})
         parsed, error, retryable = interpret_claude_response(
             response, f"{label} (attempt {attempt} of {attempts})")
         if parsed is not None:

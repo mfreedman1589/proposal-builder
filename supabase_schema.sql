@@ -937,3 +937,24 @@ create index if not exists finder_usage_created_at_idx on public.finder_usage (c
 create index if not exists finder_usage_event_idx on public.finder_usage (event);
 
 alter table public.finder_usage enable row level security;
+
+-- ---------------------------------------------------------------------------
+-- Stage 24: page_stage_maps -- the attribution report's page classifier
+-- result, one row per client website (registrable domain): every page's
+-- stage (entry / explore / evaluate / act / existing / other), confidence
+-- and source (model, review, inherited, rep), the stage labels in the
+-- client's own words, and the vertical. A later report reuses it and
+-- classifies only pages it hasn't seen, so month-over-month groups hold.
+-- Rep corrections from the report's "Page groups" panel are saved here too.
+-- (page_stages.py, db.fetch_page_stage_map / db.save_page_stage_map)
+-- ---------------------------------------------------------------------------
+create table if not exists public.page_stage_maps (
+    domain      text primary key,
+    stage_map   jsonb not null default '{}'::jsonb,
+    updated_at  timestamptz not null default now(),
+    updated_by  text
+);
+-- Data API access: service_role only (see "Grants" at the top).
+grant select, insert, update, delete on table public.page_stage_maps to service_role;
+
+alter table public.page_stage_maps enable row level security;
