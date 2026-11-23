@@ -128,3 +128,9 @@ debug_bundle*.json
 # Burch Oil draft-from-notes fixtures: a real client's notes, avails PDF and a
 # recorded live draft (2026-11-17). Local only; CI uses tests/test_burch_oil_fixes.py.
 tests/fixtures/burch/
+
+# Community college report fixtures: a real client's targeted attribution,
+# live sports attribution and delivery exports, plus the generated and the
+# hand-revised decks (2026-11-23). Local only; CI uses
+# tests/test_college_report_fixes.py's synthetic QA-TEST client.
+tests/fixtures/college/

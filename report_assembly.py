@@ -51,11 +51,14 @@ import calendar
 import copy
 import fnmatch
 import functools
+import gzip
 import io
+import json
 import math
 import re
 import types
 from datetime import date, timedelta
+from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from pptx import Presentation
@@ -381,19 +384,49 @@ def cross_file_mismatches(attribution, delivery, client_name=None, sports_only=F
 
 def _dma_display_name(raw_label):
     """The client-facing display form of a raw DMA string, e.g. "WASHINGTON,
-    DC (HAGRSTWN)" -> "Washington, DC (Hagerstown)". See the module-level
-    comment above for what this does and doesn't attempt."""
-    titled = str(raw_label or "").strip().title()
+    DC (HAGRSTWN)" -> "Washington, DC". See the module-level comment above
+    for what this does and doesn't attempt.
+
+    Community college review (2026-11-23): one sports export spelled the same
+    market three ways -- "Washington DC (Hagerstown MD)(511)", "Washington,
+    D.C." and "WASHINGTON, DC (HAGRSTWN)". Every parenthetical goes (the
+    secondary city, and the Nielsen DMA code, which never reaches a client),
+    "D.C." is "DC", and a trailing state code gets its comma, so all three
+    read "Washington, DC" and `merge_market_rows` can fold them together."""
+    text = re.sub(r"\([^)]*\)", " ", str(raw_label or ""))
+    text = re.sub(r"\bD\.\s*C\.?", "DC", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip(" ,-")
+    titled = text.title()
 
     def _fix_state(match):
         token = match.group(1)
         return f", {token.upper()}" if token.upper() in _DMA_STATE_CODES else match.group(0)
     titled = _DMA_STATE_CODE_RE.sub(_fix_state, titled)
-
+    # "Washington Dc" -- a state code with no comma before it.
+    words = titled.rsplit(" ", 1)
+    if len(words) == 2 and words[1].upper() in _DMA_STATE_CODES and not words[0].endswith(","):
+        titled = f"{words[0]}, {words[1].upper()}"
     # St. James review, 2026-10-09: the parenthetical is Nielsen's secondary
     # city, not part of the name a client knows the market by -- "Washington,
     # DC", never "Washington, DC (Hagerstown)".
     return _DMA_PAREN_RE.sub("", titled).strip()
+
+
+def merge_market_rows(rows):
+    """[(display name, impressions)] largest first: every raw market label
+    normalized by `_dma_display_name` and the duplicates it reveals summed
+    ("Washington DC (Hagerstown MD)(511)" and "Washington, D.C." are one
+    market)."""
+    merged, order = {}, []
+    for label, count in rows or []:
+        name = _dma_display_name(label)
+        if not name:
+            continue
+        if name not in merged:
+            merged[name] = 0
+            order.append(name)
+        merged[name] += int(count or 0)
+    return sorted(((n, merged[n]) for n in order), key=lambda r: -r[1])
 
 
 # A rep-authored zip-option label that names nothing a client would know
@@ -499,6 +532,70 @@ def has_untargeted_audience(attribution):
     return any(is_untargeted_audience(r.label) for r in getattr(attribution, "by_audience", None) or [])
 
 
+# Plain language for segment names (community college review, 2026-11-23):
+# "Career Govt Employee" is "Government Employees" to a client, and a stack
+# "Higher Education Intender, Vocational School" is one audience,
+# "Higher Education & Vocational School Intenders". Whole words only.
+_SEGMENT_ABBREVIATIONS = {"govt": "Government", "gov't": "Government", "gov": "Government",
+                          "mgmt": "Management", "mgr": "Manager", "mgrs": "Managers",
+                          "svc": "Service", "svcs": "Services", "edu": "Education",
+                          "univ": "University", "assn": "Association", "prof": "Professional",
+                          "profs": "Professionals", "exec": "Executive", "execs": "Executives",
+                          "hlth": "Health", "ins": "Insurance", "fin": "Financial"}
+# A segment's last word when it names WHO the people are -- written plural.
+_SEGMENT_ROLE_NOUNS = {"employee", "intender", "owner", "professional", "worker", "buyer",
+                       "shopper", "parent", "student", "homeowner", "renter", "enthusiast",
+                       "traveler", "speaker", "viewer", "manager", "executive", "veteran",
+                       "retiree", "graduate", "decision maker", "planner", "seeker", "member"}
+_SEGMENT_CATEGORY_LEADS = {"career", "occupation", "lifestage", "lifestyle", "interest"}
+
+
+def _plural_role(phrase):
+    words = phrase.split()
+    if not words:
+        return phrase, False
+    last = words[-1]
+    two = " ".join(words[-2:]).lower() if len(words) > 1 else ""
+    if two in _SEGMENT_ROLE_NOUNS:
+        return phrase + "s", True
+    if last.lower() in _SEGMENT_ROLE_NOUNS:
+        return " ".join(words[:-1] + [last + "s"]), True
+    if last.lower().rstrip("s") in _SEGMENT_ROLE_NOUNS and last.lower().endswith("s"):
+        return phrase, True
+    return phrase, False
+
+
+def plain_segment_name(name):
+    """A humanized segment name in plain language: abbreviations spelled
+    out, a category lead word ("Career") dropped before a role, the role
+    plural, and a two-part stack whose second part names no role folded into
+    the first's role ("Higher Education Intenders" + "Vocational School" ->
+    "Higher Education & Vocational School Intenders"). Anything else is
+    returned as it came."""
+    parts = [p.strip() for p in str(name or "").split(",") if p.strip()]
+    if not parts:
+        return str(name or "")
+    out = []
+    for part in parts:
+        words = [_SEGMENT_ABBREVIATIONS.get(w.lower(), w) for w in part.split()]
+        text, is_role = _plural_role(" ".join(words))
+        # "Career Govt Employee": a category word before a singular role --
+        # the catalog's own pattern -- goes. A plural name the catalog
+        # already wrote for people ("Career Business Owners Executives")
+        # stays as written.
+        if (len(words) > 2 and words[0].lower() in _SEGMENT_CATEGORY_LEADS
+                and text != " ".join(words)):
+            text, is_role = _plural_role(" ".join(words[1:]))
+        out.append((text, is_role))
+    if (len(out) == 2 and out[0][1] and not out[1][1]
+            and not re.search(r"\d|\$|income|age", out[1][0], re.IGNORECASE)):
+        role_words = out[0][0].split()
+        role = role_words[-1]
+        if len(role_words) > 1:
+            return f"{' '.join(role_words[:-1])} & {out[1][0]} {role}"
+    return ", ".join(text for text, _role in out)
+
+
 def default_audience_name(raw, package=None, as_audience=True):
     """An export audience label as a client reads it, before any rep edit:
     an untargeted line is "All <package> viewers"; a segment loses its
@@ -508,7 +605,7 @@ def default_audience_name(raw, package=None, as_audience=True):
     the bare name ("Ford Intenders") as before."""
     if is_untargeted_audience(raw):
         return f"All {package or 'streaming'} viewers"
-    name = humanize_segment(raw)
+    name = plain_segment_name(humanize_segment(raw))
     if not as_audience or not name or name.lower().endswith("audience"):
         return name
     return f"{name} audience"
@@ -790,11 +887,26 @@ def _page_key(url):
     return host, path
 
 
+# Everyday web words a CMS runs together in a path ("openhouse",
+# "enrollmentsteps", "promisescholarship") -- split only when a segment
+# splits WHOLLY into known words (`_split_words`).
+_COMMON_PAGE_WORDS = ("open", "house", "enrollment", "steps", "promise", "scholarship",
+                      "scholarships", "adult", "education", "esl", "high", "school", "skilled",
+                      "trades", "financial", "aid", "new", "student", "students", "register",
+                      "online", "pay", "bill", "apply", "now", "get", "started", "find", "program",
+                      "programs", "course", "courses", "career", "careers", "contact", "about",
+                      "visit", "tour", "event", "events", "sign", "shop", "sale", "gift", "card",
+                      "home", "page", "free", "trial", "book", "membership", "member", "join",
+                      "special", "specials", "offer", "offers", "service", "services", "schedule",
+                      "appointment", "local", "impact", "grant", "alert", "news", "letter")
+
+
 def _site_vocabulary(urls, extra_words=()):
     """Words the site itself uses (every hyphen/underscore token in every
-    path), plus `extra_words` -- what a run-together subdomain like
-    "performanceclub" is split against."""
-    vocab = {w.lower() for w in extra_words if len(w) >= 3}
+    path), plus `extra_words` and `_COMMON_PAGE_WORDS` -- what a run-together
+    subdomain like "performanceclub" or path like "openhouse" is split
+    against."""
+    vocab = {w.lower() for w in tuple(extra_words) + _COMMON_PAGE_WORDS if len(w) >= 3}
     for url in urls:
         for seg in urlparse(str(url or "")).path.split("/"):
             vocab.update(t for t in re.split(r"[-_.]+", seg.lower()) if len(t) >= 3 and t.isalpha())
@@ -827,25 +939,84 @@ def _host_words(host, vocab):
 _PAGE_FILE_EXT_RE = re.compile(r"\.(?:aspx?|html?|php|jsp|cfm)$", re.IGNORECASE)
 
 
-def _path_label(path):
+# A one-segment folder name no client can read ("hs", "vssc") -- shown only
+# as its child section's hub, or as its path (community college review,
+# 2026-11-23: "Hs" was the second-most-visited page on two slides). Short
+# words a reader does know stay.
+_READABLE_SHORT_SEGMENTS = {"faq", "faqs", "blog", "news", "home", "shop", "cart", "menu", "team",
+                            "jobs", "help", "give", "tour", "food", "golf", "spa", "pool", "deals",
+                            "sale", "auto", "cars", "loan", "rates", "pay", "book", "join", "apply",
+                            "art", "arts", "camp", "kids", "gym", "swim", "about", "events", "store"}
+
+
+def _bare_segment(segment):
+    seg = str(segment or "").lower()
+    return (seg.isalpha() and len(seg) <= 4 and seg not in _READABLE_SHORT_SEGMENTS
+            and seg not in _GENERIC_PATH_WRAPPERS)
+
+
+def _segment_title(segment, vocab=None):
+    """"records--registration" -> "Records & Registration" (a CMS writes "&"
+    as a double hyphen); "enrollmentsteps" -> "Enrollment Steps" when the
+    site's own words split it wholly."""
+    seg = re.sub(r"-{2,}", " & ", str(segment or ""))
+    seg = seg.replace("-", " ").replace("_", " ")
+    seg = re.sub(r"\s+", " ", seg).strip()
+    if vocab and " " not in seg and len(seg) >= 8 and seg.isalpha():
+        split = _split_words(seg, set(vocab) - {seg.lower()})
+        if " " in split:
+            return split
+    return seg.title()
+
+
+def _path_label(path, vocab=None, hub_label=None):
     segments = [_PAGE_FILE_EXT_RE.sub("", s) for s in path.split("/") if s]
     segments = [s for s in segments if s and s.lower() != "default"]
     if segments and segments[0] in _GENERIC_PATH_WRAPPERS and len(segments) > 1:
         segments = segments[1:]
     if not segments:
         return "Homepage"
-    titled = [s.replace("-", " ").replace("_", " ").title() for s in segments]
+    if len(segments) == 1 and _bare_segment(segments[0]):
+        return hub_label or path
+    if len(segments) > 1 and _bare_segment(segments[0]):
+        segments = segments[1:]
+        if len(segments) == 1 and _bare_segment(segments[0]):
+            return path
+    titled = [_segment_title(s, vocab) for s in segments]
     return titled[0] if len(titled) == 1 else f"{titled[0]} / {titled[-1]}"
+
+
+def _hub_labels(paths, vocab=None):
+    """{bare one-segment path: "<child section> hub"} for a bare folder
+    whose child pages mostly sit in one section ("/hs" -> "Records &
+    Registration hub"); a folder without one dominant child section gets
+    none (its path is shown)."""
+    out = {}
+    for path in paths:
+        segs = [s for s in path.split("/") if s]
+        if len(segs) != 1 or not _bare_segment(segs[0]):
+            continue
+        children = [[s for s in other.split("/") if s] for other in paths
+                    if other.startswith(path + "/")]
+        seconds = [c[1] for c in children if len(c) > 1]
+        if not seconds:
+            continue
+        top = max(set(seconds), key=seconds.count)
+        if seconds.count(top) * 2 >= len(seconds) and not _bare_segment(top):
+            out[path] = f"{_segment_title(top, vocab)} hub"
+    return out
 
 
 def page_labels(urls, extra_words=()):
     """{page_key: label} for every page in `urls` -- a path-derived label,
     qualified by the subdomain only where two different pages would
     otherwise read the same (two sites' homepages: "Homepage" and
-    "Performance Club Homepage")."""
+    "Performance Club Homepage"). Never a bare URL folder ("Hs"): see
+    `_path_label`/`_hub_labels`."""
     vocab = _site_vocabulary(urls, extra_words)
     keys = {_page_key(u) for u in urls}
-    base = {k: _path_label(k[1]) for k in keys}
+    hubs = _hub_labels({k[1] for k in keys}, vocab)
+    base = {k: _path_label(k[1], vocab, hubs.get(k[1])) for k in keys}
     counts = {}
     for label in base.values():
         counts[label] = counts.get(label, 0) + 1
@@ -874,7 +1045,11 @@ def page_rows(attribution, vertical=None):
         by_key[key] = by_key.get(key, 0) + int(visitors or 0)
         if key not in url_for or (visitors or 0) > (attribution.by_url.get(url_for[key]) or 0):
             url_for[key] = url
-    labels = page_labels(list(url_for.values()))
+    # The campaign's own creative names are words the site's pages use too
+    # (a "Bright Scholarship" spot -> "/go/brightscholarship").
+    creative_words = [w for c in (getattr(attribution, "by_creative", None) or [])
+                      for w in re.findall(r"[A-Za-z]{3,}", str(c.label))]
+    labels = page_labels(list(url_for.values()), extra_words=creative_words)
     if vertical == "auto":
         for key, url in url_for.items():
             intent = classify_url_intent(url, "auto")
@@ -1217,21 +1392,234 @@ def key_page_group(url):
     return "other"
 
 
-def key_pages_facts(attribution, audience_labels=None):
+# ---------------------------------------------------------------------------
+# Page-group SETS (community college review, 2026-11-23). The key-pages table
+# put a college's pages under "Personal product research" and "Existing
+# customer service" -- the banking set was the only set. A report now picks
+# its set from the client's vertical; with no vertical, from the site's own
+# vocabulary (unmistakable banking or education words on enough of the
+# page visits); and otherwise groups by the site's own top-level sections. A
+# set never borrows another vertical's wording.
+# ---------------------------------------------------------------------------
+
+EDU_PAGE_GROUPS = (
+    ("homepage", "Homepage", "Entry point for visitors who looked the college up by name"),
+    ("programs", "Programs & courses",
+     "Exploring what to study: program pages, the program finder and course listings"),
+    ("admissions", "Admissions & registration",
+     "Enrollment steps, registration and new-student orientation: getting ready to enroll"),
+    ("paying", "Paying for college", "Tuition, payment options, financial aid and scholarships"),
+    ("visit", "Visit & contact",
+     "Open house, events, locations and contact pages: ready to talk to someone"),
+    ("confirmation", "Confirmations", "Thank-you pages reached after submitting a form"),
+    ("current", "Current students & services",
+     "Advising, testing, calendars and transcripts: mostly current students, not new interest"),
+)
+EDU_KEY_PAGES_FOOTNOTE = ("Page visits: a visitor who viewed several pages in a group counts once "
+                          "per page. Site search, news and other site pages are not shown.")
+SECTIONS_KEY_PAGES_FOOTNOTE = ("Page visits: a visitor who viewed several pages in a section counts "
+                               "once per page. Site search, privacy and other site pages are not "
+                               "shown.")
+SECTIONS_MAX_ROWS = 6
+
+# "Success" names student-success programs and galas on a college site, not
+# a form's thank-you page.
+_EDU_CONFIRM = {"thank", "thanks", "thankyou", "confirmation", "confirmed", "submitted"}
+_EDU_CURRENT = {"advising", "advisor", "navigate", "testing", "placement", "calendar",
+                "academic-calendar", "transcript", "transcripts", "canvas", "self-service",
+                "support-services", "tutoring", "elearning", "owlalert", "login", "myaccount",
+                "library", "libraries", "bookstore", "clubs", "clubs-and-organizations", "faq",
+                "faqs", "hours-and-schedule", "student-resources", "student-life", "blackboard",
+                "student-portal", "portal", "email", "parking", "graduation", "commencement",
+                "grades", "schedule-of-classes"}
+_EDU_PAYING = {"paying-for-college", "tuition", "tuition-and-costs", "costs", "cost",
+               "financial-aid", "aid", "scholarship", "scholarships", "grant", "grants", "payment",
+               "payments", "payment-options", "refund", "fafsa", "waiver", "waivers", "billing"}
+_EDU_VISIT = {"openhouse", "open-house", "events", "event", "visit", "tour", "tours", "locations",
+              "location", "maps", "directions", "contact", "contact-us", "info-session",
+              "info-sessions", "request-info", "visit-us", "campus-tour"}
+_EDU_ADMISSIONS = {"admissions", "admission", "apply", "application", "applications", "enroll",
+                   "enrollment", "enrollmentsteps", "enrollment-steps", "registration", "register",
+                   "registrate", "orientation", "new-student-orientation", "new-students",
+                   "getting-started", "get-started", "dual-enrollment", "registrar"}
+_EDU_PROGRAMS = {"programs", "program", "programs-courses", "courses", "course", "program-finder",
+                 "continuing-education", "degree", "degrees", "certificate", "certificates",
+                 "certification", "licensure", "majors", "major", "academics", "pathways",
+                 "apprenticeships", "apprenticeship", "workforce", "catalog", "class-schedules",
+                 "nursing", "health-care", "healthcare", "allied-health", "skilledtrades", "trades",
+                 "ged", "esl", "cna", "phlebotomy", "dental", "welding", "hvac", "culinary",
+                 "cdl", "automotive", "cybersecurity", "paralegal", "radiography"}
+# Long words a CMS runs together ("promisescholarship", "enrollmentsteps").
+_EDU_RUN_TOGETHER = (("scholarship", "paying"), ("tuition", "paying"), ("openhouse", "visit"),
+                     ("enrollment", "admissions"), ("registration", "admissions"),
+                     ("admission", "admissions"), ("orientation", "admissions"),
+                     ("education", "programs"), ("trades", "programs"))
+
+# Words only a bank's or a college's site uses -- what picks a set when the
+# report has no vertical.
+_SET_EVIDENCE = {
+    "banking": {"checking", "savings", "mortgage", "mortgages", "heloc", "online-banking",
+                "digital-banking", "mobile-banking", "routing", "kasasa", "money-market",
+                "cds", "banking", "bank", "branch", "branches", "banker", "bankers", "lending",
+                "deposit", "deposits", "ira", "loans", "loan"},
+    "education": {"admissions", "admission", "tuition", "financial-aid", "scholarship",
+                  "scholarships", "registration", "registrar", "programs-courses",
+                  "program-finder", "enrollment", "enroll", "academics", "academic", "campus",
+                  "students", "student", "orientation", "transcript", "transcripts", "degree",
+                  "degrees", "continuing-education", "paying-for-college", "faculty", "majors"},
+}
+_SET_EVIDENCE_MIN_SHARE = 0.15
+_VERTICAL_PAGE_SETS = {"banking": "banking", "education": "education"}
+_VERTICAL_NOUN = {"education": "the college", "banking": "the bank", "healthcare": "the practice",
+                  "auto": "the dealership", "legal": "the firm", "dining_qsr": "the restaurant",
+                  "travel": "the destination"}
+
+
+def with_vertical(attribution, vertical):
+    """A copy of `attribution` carrying the report's vertical, which picks
+    the key-pages page-group set (`page_group_set`)."""
+    if attribution is None:
+        return None
+    out = copy.copy(attribution)
+    out.report_vertical = vertical
+    return out
+
+
+def page_group_set(attribution, vertical=None):
+    """"banking" | "education" | "sections" -- the page-group set a report
+    uses. The vertical's own set when it has one; with no vertical, the set
+    whose unmistakable words cover the most page visits (at least
+    _SET_EVIDENCE_MIN_SHARE of non-homepage visits); otherwise the site's
+    own sections."""
+    vertical = vertical or getattr(attribution, "report_vertical", None)
+    if vertical and vertical != "none":
+        return _VERTICAL_PAGE_SETS.get(vertical, "sections")
+    # Campaign landing pages are the offer, not the site's own vocabulary.
+    landing = [lp["pattern"] for lp in landing_pages_for(attribution)]
+    rows = [r for r in page_rows(attribution) if _page_key(r["url"])[1]
+            and not any(landing_page_matches(r["url"], pattern) for pattern in landing)]
+    total = sum(r["visitors"] for r in rows)
+    if not total:
+        return "sections"
+    scores = {name: sum(r["visitors"] for r in rows if _path_words(r["url"]) & words)
+              for name, words in _SET_EVIDENCE.items()}
+    best = max(scores, key=scores.get)
+    return best if scores[best] / total >= _SET_EVIDENCE_MIN_SHARE else "sections"
+
+
+def _path_phrases(url):
+    """`_path_words` plus every adjacent word pair, hyphen-joined, so a set
+    entry like "support-services" or "financial-aid" matches inside a longer
+    segment ("student-life-support-services")."""
+    words = set(_path_words(url))
+    for seg in urlparse(str(url or "")).path.lower().split("/"):
+        tokens = [t for t in re.split(r"[-_.]+", re.sub(r"\.(html?|aspx?|php)$", "", seg)) if t]
+        words.update(f"{a}-{b}" for a, b in zip(tokens, tokens[1:]))
+    return words
+
+
+def education_page_group(url):
+    """A college page's group key (EDU_PAGE_GROUPS), or "other"."""
+    words = _path_phrases(url)
+    _host, path = _page_key(url)
+    if not path:
+        return "homepage"
+    if words & _EDU_CONFIRM or "thank-you" in path or "thankyou" in path:
+        return "confirmation"
+    if words & _EDU_CURRENT:
+        return "current"
+    if words & _EDU_PAYING:
+        return "paying"
+    if words & _EDU_VISIT:
+        return "visit"
+    if words & _EDU_ADMISSIONS:
+        return "admissions"
+    if words & _EDU_PROGRAMS:
+        return "programs"
+    for word in words:
+        for needle, key in _EDU_RUN_TOGETHER:
+            if len(word) > len(needle) and needle in word:
+                return key
+    return "other"
+
+
+def _site_section(url):
+    """A page's top-level section path ("/programs-courses"), or "" for the
+    homepage."""
+    _host, path = _page_key(url)
+    segs = [s for s in path.split("/") if s]
+    if segs and segs[0] in _GENERIC_PATH_WRAPPERS and len(segs) > 1:
+        segs = segs[1:]
+    return "/" + segs[0] if segs else ""
+
+
+def _group_bare_by_children(rows, groups_of):
+    """A bare one-segment folder page ("/hs") the classifier can't place
+    takes the group its own child pages mostly fall in, by visitors."""
+    for r in rows:
+        if groups_of[r["key"]] != "other":
+            continue
+        path = r["key"][1]
+        segs = [s for s in path.split("/") if s]
+        if len(segs) != 1 or not _bare_segment(segs[0]):
+            continue
+        votes = {}
+        for c in rows:
+            if c["key"][1].startswith(path + "/") and groups_of[c["key"]] != "other":
+                votes[groups_of[c["key"]]] = votes.get(groups_of[c["key"]], 0) + c["visitors"]
+        if votes:
+            groups_of[r["key"]] = max(votes, key=votes.get)
+
+
+def key_pages_facts(attribution, audience_labels=None, vertical=None):
     """{"rows": [{"key", "group", "page_visits", "why", "pages", "audience"}],
-    "total_page_visits", "interest_page_visits", "offer_page_visits",
-    "offer_share", "landing_pages"} -- the key-pages table, computed. Offer
-    rows come first (one per landing page, its matched pages summed), then
-    the groups in KEY_PAGE_GROUPS order; existing-customer service is last
-    and left out of interest_page_visits, and "other" isn't a row at all.
-    Personal and business research stay split only when both have pages;
-    otherwise they read as one "Product research" row."""
+    "set", "total_page_visits", "interest_page_visits", "offer_page_visits",
+    "offer_share", "landing_pages", "footnote", "excluded_keys"} -- the
+    key-pages table, computed, in the page-group set the report uses
+    (`page_group_set`). Offer rows come first (one per landing page, its
+    matched pages summed), then the set's groups in order; the set's
+    current-customer group is last and left out of interest_page_visits,
+    and "other" isn't a row at all. Banking: personal and business research
+    stay split only when both have pages; otherwise they read as one
+    "Product research" row."""
+    group_set = page_group_set(attribution, vertical)
     landing = landing_pages_for(attribution)
     rows = page_rows(attribution)
     total = sum(r["visitors"] for r in rows)
     offers = [{"pattern": lp["pattern"], "audience": lp.get("audience"), "pages": []}
               for lp in landing]
-    groups = {key: [] for key, _label, _why in KEY_PAGE_GROUPS}
+    if group_set == "banking":
+        spec, excluded, footnote = list(KEY_PAGE_GROUPS), {"service"}, KEY_PAGES_FOOTNOTE
+        groups_of = {r["key"]: key_page_group(r["url"]) for r in rows}
+    elif group_set == "education":
+        spec, excluded, footnote = list(EDU_PAGE_GROUPS), {"current"}, EDU_KEY_PAGES_FOOTNOTE
+        groups_of = {r["key"]: education_page_group(r["url"]) for r in rows}
+        _group_bare_by_children(rows, groups_of)
+    else:
+        excluded, footnote = set(), SECTIONS_KEY_PAGES_FOOTNOTE
+        groups_of, visits = {}, {}
+        for r in rows:
+            section = _site_section(r["url"])
+            if not section:
+                groups_of[r["key"]] = "homepage"
+            elif _path_words(r["url"]) & _KP_OTHER:
+                groups_of[r["key"]] = "other"
+            else:
+                groups_of[r["key"]] = section
+                visits[section] = visits.get(section, 0) + r["visitors"]
+        top = sorted(visits, key=lambda g: -visits[g])[:SECTIONS_MAX_ROWS]
+        labels = page_labels([r["url"] for r in rows])
+        noun = _VERTICAL_NOUN.get(vertical or getattr(attribution, "report_vertical", None),
+                                  "the business")
+        spec = [("homepage", "Homepage", f"Entry point for visitors who looked {noun} up by name")]
+        for g in top:
+            hub = next((r for r in rows if r["key"][1] == g), None)
+            label = ((labels.get(hub["key"]) if hub else None) or _segment_title(g.strip("/")))
+            label = re.sub(r" hub$", "", label.split(" / ")[0])
+            spec.append((g, label, f"Pages in the site's {label} section"))
+        groups_of = {k: (g if g == "homepage" or g in top else "other")
+                     for k, g in groups_of.items()}
+    groups = {key: [] for key, _label, _why in spec}
     other = []
     for r in rows:
         page = {"label": r["label"], "visitors": r["visitors"], "url": r["url"]}
@@ -1239,16 +1627,17 @@ def key_pages_facts(attribution, audience_labels=None):
         if offer is not None:
             offer["pages"].append(page)
             continue
-        key = key_page_group(r["url"])
-        (other if key == "other" else groups[key]).append(page)
-    if groups["research_personal"] and groups["research_business"]:
-        # A site with its own personal and business sections: its unlabelled
-        # product pages (rates, CD specials) are the consumer side.
-        groups["research_personal"] += groups["research"]
-        groups["research"] = []
-    else:
-        groups["research"] += groups["research_personal"] + groups["research_business"]
-        groups["research_personal"], groups["research_business"] = [], []
+        key = groups_of[r["key"]]
+        (groups[key] if key in groups else other).append(page)
+    if group_set == "banking":
+        if groups["research_personal"] and groups["research_business"]:
+            # A site with its own personal and business sections: its unlabelled
+            # product pages (rates, CD specials) are the consumer side.
+            groups["research_personal"] += groups["research"]
+            groups["research"] = []
+        else:
+            groups["research"] += groups["research_personal"] + groups["research_business"]
+            groups["research_personal"], groups["research_business"] = [], []
     out = []
     for o in offers:
         if not o["pages"]:
@@ -1261,22 +1650,92 @@ def key_pages_facts(attribution, audience_labels=None):
                             f"direct response to the ad message"
                             if audience else "The campaign's offer: direct response to the ad message"),
                     "pages": o["pages"], "audience": audience, "pattern": o["pattern"]})
-    for key, label, why in KEY_PAGE_GROUPS:
+    for key, label, why in spec:
         if groups[key]:
             out.append({"key": key, "group": label, "why": why, "pages": groups[key],
                         "page_visits": sum(p["visitors"] for p in groups[key]), "audience": None})
     offer_visits = sum(r["page_visits"] for r in out if r["key"] == "offer")
-    return {"rows": out, "total_page_visits": total,
-            "interest_page_visits": sum(r["page_visits"] for r in out if r["key"] != "service"),
+    return {"rows": out, "set": group_set, "total_page_visits": total,
+            "interest_page_visits": sum(r["page_visits"] for r in out if r["key"] not in excluded),
             "offer_page_visits": offer_visits,
             "offer_share": offer_visits / total if total else 0.0,
             "other_page_visits": sum(p["visitors"] for p in other),
-            "landing_pages": [o["pattern"] for o in offers if o["pages"]]}
+            "landing_pages": [o["pattern"] for o in offers if o["pages"]],
+            "footnote": footnote, "excluded_keys": sorted(excluded)}
+
+
+_EDU_PROSE = {"programs": "program", "admissions": "registration", "paying": "paying-for-college",
+              "visit": "visit and contact"}
+# Program "pages" that are really indexes, never a program a visitor chose.
+_PROGRAM_INDEX_SEGMENTS = {"programs", "programs-courses", "program-finder", "continuing-education",
+                           "courses", "academics", "degrees", "certificates", "pathways", "catalog"}
+_CAMPAIGN_WORD_STOP = {"seconds", "second", "broadcast", "english", "spanish", "generic", "spring",
+                       "summer", "winter", "autumn", "version", "final", "origins", "general",
+                       "brand", "branding", "awareness", "registration"}
+
+
+def _page_leaf(label):
+    return str(label or "").split(" / ")[-1]
+
+
+def campaign_pages(facts, creative_names):
+    """[{"label", "visitors", "creative"}] -- pages whose path carries every
+    distinctive word (5+ letters, at least two) of a creative's name: the
+    page a spot sends people to (a "Bright Scholarship" spot -> the
+    scholarship page). Most visited first."""
+    out, seen = [], set()
+    pages = [p for r in facts["rows"] if r["key"] != "offer" for p in r["pages"]]
+    for creative in creative_names or []:
+        core = re.sub(r"^the\s+", "", str(creative or ""), flags=re.IGNORECASE)
+        words = {w.lower() for w in re.findall(r"[A-Za-z]{5,}", core)} - _CAMPAIGN_WORD_STOP
+        if len(words) < 2:
+            continue
+        matches = [page for page in pages if page["url"] not in seen and all(
+            w in _page_key(page["url"])[1].replace("-", "").replace("_", "") for w in words)]
+        if matches:
+            page = max(matches, key=lambda pg: pg["visitors"])
+            seen.add(page["url"])
+            out.append({"label": page["label"], "visitors": page["visitors"], "creative": core})
+    return sorted(out, key=lambda p: -p["visitors"])
+
+
+def top_program_pages(facts, limit=5):
+    """The most-visited single program pages (never the program finder or
+    another index), for the key-pages narrative."""
+    row = next((r for r in facts["rows"] if r["key"] == "programs"), None)
+    if not row:
+        return []
+    pages = []
+    for p in row["pages"]:
+        segs = [s for s in _page_key(p["url"])[1].split("/") if s]
+        if len(segs) < 2 or segs[-1] in _PROGRAM_INDEX_SEGMENTS or p["label"].startswith("/"):
+            continue
+        pages.append(p)
+    return sorted(pages, key=lambda p: -p["visitors"])[:limit]
+
+
+def action_pages(facts, limit=2):
+    """The most-visited single pages in the admissions and visit groups --
+    the pages that show interest in enrolling. Never a hub."""
+    pages = [p for r in facts["rows"] if r["key"] in ("admissions", "visit") for p in r["pages"]
+             if not p["label"].endswith(" hub")]
+    return sorted(pages, key=lambda p: -p["visitors"])[:limit]
 
 
 def key_pages_headline(facts):
     """The slide's subtitle, from facts only."""
     offers = [r for r in facts["rows"] if r["key"] == "offer"]
+    if facts.get("set") == "education":
+        prose = list(dict.fromkeys(_EDU_PROSE[r["key"]] for r in facts["rows"]
+                                   if r["key"] in _EDU_PROSE))[:3]
+        return ("Visitors moved beyond the homepage to " + _join_words(prose) + " pages."
+                if prose else "")
+    if facts.get("set") == "sections":
+        sections = [r["group"] for r in facts["rows"] if r["key"] not in ("offer", "homepage")][:3]
+        if not sections:
+            return ""
+        return ("Visitors moved beyond the homepage to the " + _join_words(sections)
+                + (" section." if len(sections) == 1 else " sections."))
     moved = [r["group"].lower() for r in facts["rows"]
              if r["key"] in ("research", "research_personal", "research_business", "ready")]
     if offers:
@@ -1292,9 +1751,33 @@ def key_pages_headline(facts):
     return ""
 
 
-def key_pages_narrative(facts):
-    """The panel under the table, from facts only: the largest offer, then
-    what visitors did beyond the offers, then confirmations."""
+def key_pages_narrative(facts, creative_names=None):
+    """The panel under the table, from facts only. A college names its
+    specific pages: the top program pages, then the pages that show
+    interest in enrolling and the page a spot points to. A bank
+    reads its largest offer, research and ready-to-act visits, then
+    confirmations. A site grouped by sections names its top sections."""
+    if facts.get("set") == "education":
+        bits = []
+        programs = top_program_pages(facts)
+        if programs:
+            bits.append("Program pages drew the most activity, led by " + _join_words(
+                [f"{_page_leaf(p['label'])} ({_int(p['visitors'])})" for p in programs]) + ".")
+        moving = action_pages(facts)
+        named = [f"{_page_leaf(p['label'])} ({_int(p['visitors'])})" for p in moving]
+        shown = {p["label"] for p in moving}
+        named += [f"the {_page_leaf(p['label'])} page ({_int(p['visitors'])})"
+                  for p in campaign_pages(facts, creative_names) if p["label"] not in shown][:2]
+        if named:
+            bits.append(_sentence_case(_join_words(named)) + " show interest in enrolling.")
+        return " ".join(bits)
+    if facts.get("set") == "sections":
+        sections = [r for r in facts["rows"] if r["key"] not in ("offer", "homepage")][:3]
+        if not sections:
+            return ""
+        return ("Beyond the homepage, visits went to " + _join_words(
+            [f"the {r['group']} section ({_int(r['page_visits'])} page visits)" for r in sections])
+            + ".")
     rows = {r["key"]: r for r in facts["rows"] if r["key"] != "offer"}
     offers = sorted((r for r in facts["rows"] if r["key"] == "offer"),
                     key=lambda r: -r["page_visits"])
@@ -2610,27 +3093,38 @@ def _places_for_zip_lookup():
     return tuple(data.get("places", [])) if data else ()
 
 
+ZIP_CITIES_PATH = Path(__file__).resolve().parent / "zip_cities.json.gz"
+
+
+@functools.lru_cache(maxsize=1)
+def _zip_cities():
+    """{zip: [city, state code]} from zip_cities.json.gz (build_zip_cities.py,
+    GeoNames postal codes); {} when the file is missing."""
+    try:
+        with gzip.open(ZIP_CITIES_PATH, "rt", encoding="utf-8") as fh:
+            return json.load(fh).get("zips") or {}
+    except (OSError, ValueError):
+        return {}
+
+
 def zip_place_name(zip_code):
-    """The nearest real place (a Census Gazetteer town/city/CDP name, e.g.
-    "Herndon" for 20171) to a zip's own centroid -- NWFCU review,
-    2026-09-17: a client reading a zip table's Area column asks "what town
-    is this," which a DMA name ("Washington, DC") answers at the wrong
-    grain. `top_zip_rows` tries this FIRST now, falling back to DMA/market
-    only when no place resolves. None when the zip's own centroid or the
-    places file isn't available, or the nearest place is implausibly far
-    (`_PLACE_MAX_MILES` -- a zip whose own centroid data is bad, not
-    genuinely rural) -- never a guess with no real place nearby.
+    """A ZIP's own city from the postal lookup table ("Hyattsville" for
+    20783; a DC ZIP is "Washington, DC") -- None when the table doesn't
+    list it, and the caller falls back to the DMA/market.
+
+    Community college review, 2026-11-23: this used to name the Census place
+    nearest the ZIP's centroid (NWFCU review, 2026-09-17, which rightly
+    asked for a town rather than a DMA). Nearest-place is a guess, and wrong
+    where a ZIP crosses town lines -- 20011 (Washington, DC) read "Takoma
+    Park", 20783 (Hyattsville) "College Park". A ZIP's city is a postal
+    fact, so it now comes from a postal table, never a guess.
     """
-    point = (geo_resolver._data().get("zip_points") or {}).get(str(zip_code).zfill(5))
-    if not point or not _places_for_zip_lookup():
+    entry = _zip_cities().get(str(zip_code or "").strip().zfill(5))
+    if not entry:
         return None
-    best = _nearest_place(tuple(point))
-    if best is None:
-        return None
-    place, best_dist = best
-    if best_dist > _PLACE_MAX_MILES:
-        return None
-    return _clean_place_name(place["name"])
+    city, state = entry[0], (entry[1] if len(entry) > 1 else "")
+    city = re.sub(r"\bMc (?=[A-Z])", "Mc", city)        # USPS "Mc Lean" -> "McLean"
+    return f"{city}, DC" if state == "DC" else city
 
 
 @functools.lru_cache(maxsize=1)
@@ -3735,31 +4229,42 @@ def week_accruing(week_end, exported_on):
 
 def export_date_facts(attribution, delivery=None):
     """{"exported_on", "label", "accrual_complete", "accruing_weeks",
-    "flight_end", "complete_on"} or None when the export carries no date.
-    `accrual_complete` is False when the export was pulled before the
-    flight's last day plus ACCRUAL_DAYS -- the rep is warned, and the recap
-    says so."""
+    "accruing_from", "accruing_to", "data_end", "complete_on",
+    "flight_end", "campaign_running"} or None when the export carries no
+    date.
+
+    Maturity is measured from the LAST DATA DATE, never the booked flight's
+    end (community college review, 2026-11-23: data to Oct 31 pulled Nov 23
+    read "still coming in" because the flight was booked to Dec 31). The
+    data is mature -- no notice, no "will rise" -- once the pull date is
+    ACCRUAL_DAYS past the last data date (`complete_on`, also the re-pull
+    date); otherwise only the dates within ACCRUAL_DAYS of the pull are
+    flagged. `flight_end`/`campaign_running` say only that the campaign is
+    still on air."""
     exported_on = _as_day(getattr(attribution, "exported_on", None))
     if not exported_on:
         return None
-    flight_end = booked_beyond_data(attribution, delivery) or _as_day(
-        report_period(attribution, delivery)[1])
-    complete_on = flight_end + timedelta(days=ACCRUAL_DAYS) if flight_end else None
-    weeks = [w for w in delivery_weeks(attribution, delivery) if w.get("accruing")]
+    data_start, last_data = (_as_day(d) for d in report_period(attribution, delivery))
+    flight_end = booked_beyond_data(attribution, delivery) or last_data
+    complete_on = last_data + timedelta(days=ACCRUAL_DAYS) if last_data else None
+    accrual_complete = not complete_on or exported_on >= complete_on
+    weeks = ([] if accrual_complete else
+             [w for w in delivery_weeks(attribution, delivery) if w.get("accruing")])
     # Every DATE within ACCRUAL_DAYS of the export, not just whole weeks:
     # An auto group's report (exported Nov 5) said "the weeks from Oct 19-25"
-    # when Oct 21-31
-    # was still arriving (2026-11).
-    data_start, data_end = (_as_day(d) for d in report_period(attribution, delivery))
+    # when Oct 21-31 was still arriving (2026-11).
     window_start = exported_on - timedelta(days=ACCRUAL_DAYS)
-    accruing_from = max(d for d in (data_start, window_start) if d) if data_end else None
-    if accruing_from and data_end and accruing_from > data_end:
+    accruing_from = (max(d for d in (data_start, window_start) if d)
+                     if last_data and not accrual_complete else None)
+    if accruing_from and last_data and accruing_from > last_data:
         accruing_from = None
     return {"exported_on": exported_on, "label": _long_date(exported_on),
-            "accrual_complete": not complete_on or exported_on >= complete_on,
+            "accrual_complete": accrual_complete,
             "accruing_weeks": [w["label"] for w in weeks],
-            "accruing_from": accruing_from, "accruing_to": data_end if accruing_from else None,
-            "flight_end": flight_end, "complete_on": complete_on}
+            "accruing_from": accruing_from, "accruing_to": last_data if accruing_from else None,
+            "data_end": last_data, "complete_on": complete_on,
+            "flight_end": flight_end,
+            "campaign_running": bool(flight_end and flight_end > exported_on)}
 
 
 def _day_span_label(start, end):
@@ -3793,12 +4298,13 @@ def export_date_note(facts):
 
 def export_date_warning(facts):
     """A rep-facing sentence when the export was pulled too early to be
-    final, else None."""
+    final, else None. The re-pull date is the last data date plus
+    ACCRUAL_DAYS -- never the booked flight's end."""
     if not facts or facts["accrual_complete"]:
         return None
     return (f"This export was pulled {facts['label']}, before every visit is in: attributed visits "
-            f"keep arriving for {ACCRUAL_DAYS} days after an ad, and the flight runs to "
-            f"{_long_date(facts['flight_end'])}. The latest weeks will rise; re-pull on or after "
+            f"keep arriving for {ACCRUAL_DAYS} days after an ad, and the data runs to "
+            f"{_long_date(facts['data_end'])}. The latest weeks will rise; re-pull on or after "
             f"{_long_date(facts['complete_on'])} for final figures. The report says so, and never "
             f"calls a drop in those weeks a decline.")
 
@@ -4211,20 +4717,71 @@ _SPOT_LENGTHS = {"6", "10", "15", "20", "30", "45", "60", "90", "120"}
 _REVISION_TOKENS = {"rev", "final", "new", "edit", "v1", "v2", "v3", "hd", "sd"}
 
 
+# Underscore-separated trafficking fields that describe the FILE, not the
+# spot -- "Generic_26Fall Registration_30 Sec_ENGLISH (1)" is the "Fall
+# Registration" spot (community college review, 2026-11-23). The first field
+# is the spot's own name; a later field matching this is dropped.
+_CREATIVE_META_FIELD_RE = re.compile(
+    r"^(?:generic|broadcast|cc|hd|sd|final|rev\w*|v\d+|english|spanish|eng|spa|"
+    r"fall|spring|summer|winter|holiday|\(\d+\))(?:\s*\(\d+\))?$", re.IGNORECASE)
+_CREATIVE_LENGTH_FIELD_RE = re.compile(r"^:?(\d+)\s*(?:s|sec|secs|second|seconds)\.?$",
+                                       re.IGNORECASE)
+
+
+def _creative_core(name, client_name=None):
+    """(words, spot length or None): a creative's own name with the file's
+    trafficking fields and tags removed -- a leading "Generic" field, later
+    season/language/format fields, a "30 Seconds" field (kept as the length),
+    a leading take number ("03"), a year glued to a word ("26Fall"), and a
+    trailing "CC" or "(1)"."""
+    text = clean_creative_name(name, client_name)
+    fields = [f.strip() for f in text.split("_") if f.strip()]
+    length, kept = None, []
+    for i, field in enumerate(fields):
+        m = _CREATIVE_LENGTH_FIELD_RE.match(field)
+        if m and m.group(1) in _SPOT_LENGTHS:
+            length = ":" + m.group(1)
+            continue
+        if (i > 0 or len(fields) > 1 and field.lower() == "generic") and \
+                _CREATIVE_META_FIELD_RE.match(field):
+            continue
+        kept.append(field)
+    words = " ".join(kept or fields[:1]).split()
+    words = [re.sub(r"^\d{2}(?=[A-Za-z]{3,}$)", "", w) for w in words]
+    words = [w for w in words if w]
+    while len(words) > 1 and re.fullmatch(r"\d{1,2}", words[0]):
+        words = words[1:]
+    while len(words) > 1 and re.fullmatch(r"cc|\(\d+\)|broadcast", words[-1], re.IGNORECASE):
+        words = words[:-1]
+    return words, length
+
+
+def plain_creative_name(name, client_name=None):
+    """A creative as a table names it -- "Bright Scholarship", "Owl Stories
+    Ana Ruiz" -- no "the", no spot length, no trafficking code; falls
+    back to `clean_creative_name` when only a code is left."""
+    human = humanize_creative_name(name, client_name)
+    if not human:
+        return clean_creative_name(name, client_name)
+    human = re.sub(r"^the\s+", "", human)
+    return re.sub(r"\s+:\d+$", "", human)
+
+
 def humanize_creative_name(name, client_name=None):
     """"TSJV26302 TSJ Anniversary 30" -> "the Anniversary :30" (St. James
     follow-ups): the trafficking code, an advertiser abbreviation and a
     revision tag dropped, a trailing spot length written as ":30". None
     when nothing but a code is left ("TSJV26301_Rev") -- the caller names
-    that one ("the main spot") or the rep does, under "Creative names"."""
-    words = clean_creative_name(name, client_name).replace("_", " ").split()
+    that one ("the main spot") or the rep does, under "Creative names".
+    File fields are dropped first (`_creative_core`)."""
+    words, field_length = _creative_core(name, client_name)
     if words and _CREATIVE_CODE_TOKEN_RE.match(words[0]):
         words = words[1:]
     while words and words[-1].lower() in _REVISION_TOKENS:
         words = words[:-1]
     if len(words) > 1 and re.fullmatch(r"[A-Z]{2,4}", words[0]):
         words = words[1:]
-    length = None
+    length = field_length
     if len(words) > 1 and words[-1].lstrip(":") in _SPOT_LENGTHS:
         length = ":" + words.pop().lstrip(":")
     if not words or all(_CREATIVE_CODE_TOKEN_RE.match(w) for w in words):
@@ -5483,6 +6040,12 @@ def market_audience_basis(attribution):
     low, high = min(rates), max(rates)
     if not low or (high / low - 1) < _OPT_MATERIAL_RELATIVE_DIFF:
         return None
+    # One market is the whole campaign: there is no other market to set it
+    # against, and a ZIP sentence naming its city isn't a market judgment
+    # (community college review, 2026-11-23: every ZIP line naming
+    # "Washington, DC" was stripped on a one-market campaign).
+    if len(campaign_market_rows(attribution)) < 2:
+        return None
     by_terms = {audience_terms(r.label): r for r in audiences}
     mapping = getattr(attribution, "market_audiences", None) or {}
     baselines, owners = {}, {}
@@ -5723,7 +6286,8 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
                         cost_per_visit=None, client_name=None, analyst=None,
                         compare_locations=False, page_overrides=None, creative_names=None,
                         sports_attribution=None, sports_label=None, sports_only=False,
-                        targeted_zips=None, analyst_client_stores=None, store_lead=None):
+                        targeted_zips=None, analyst_client_stores=None, store_lead=None,
+                        audience_shift_min_points=None):
     """The complete, Python-computed facts payload Phase 4 hands the model,
     alongside the campaign goals and any rep notes -- app.py's
     `build_attribution_prompt` needs nothing else. Every value here is a raw
@@ -5898,6 +6462,7 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
         delivery = sports_core_delivery(full_delivery)
     elif sports_attribution is not None:
         sports_attribution = sports_view(sports_attribution)
+    attribution = with_vertical(attribution, vertical)
     if sports_attribution is not None and not sports_label:
         sports_label = (attribution_import_sports_label(full_delivery.live_sports)
                         if live_sports_applies(full_delivery) else "Live Sports")
@@ -6162,7 +6727,14 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
             "ctv_share": delivery.ctv_share,
             "top_publishers": [{"name": name, "impressions": count}
                                for name, count, _pct in delivery.top_publishers],
-            "booked_impressions": _get(delivery, "booked_impressions") or None,
+            # While the booked flight runs, no full-flight booked total
+            # reaches the narrative -- only goals prorated to the data's last
+            # day (`line_pacing_facts`, whose sentence the slide adds itself).
+            "booked_impressions": (None if booked_beyond_data(attribution, delivery)
+                                   else _get(delivery, "booked_impressions") or None),
+            "campaign_running": booked_beyond_data(attribution, delivery) is not None,
+            "pacing": (line_pacing_facts(delivery, data_end(attribution, delivery))
+                       if booked_beyond_data(attribution, delivery) else None),
             "flights": [{"dates": f["dates"], "impressions": f["impressions"],
                          "households": f["households"], "frequency": f["frequency"],
                          "attributed_rate": f["attributed_rate"]}
@@ -6174,21 +6746,7 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
                             for name, count, _length, _hours, vcr in (delivery.by_creative or [])],
         }
         if live_sports_applies(delivery):
-            ls = delivery.live_sports
-            top_events = ls.games()   # the same game across RFPIDs/networks counted once
-            facts["live_sports"] = {
-                "package_type": ls.package_type,
-                "delivered_geo": ls.delivered_geo,
-                "delivered_impressions": ls.delivered_impressions,
-                "vcr": ls.vcr,
-                "flight_goal": ls.flight_goal,
-                "pacing_note": f"{ls.delivered_impressions:,} of {ls.flight_goal:,}",
-                "event_count": len(top_events),
-                "top_events": [{"event": e.event, "network": e.network,
-                               "impressions": e.delivered_impressions}
-                              for e in top_events[:5]],
-                "by_network": [{"network": n, "impressions": c} for n, c in ls.by_network],
-            }
+            facts["live_sports"] = live_sports_facts(delivery.live_sports)
     # Shares only -- see `response_profile_payload`.
     facts["response_profile"] = response_profile_payload(attribution)
     device = device_split_facts(attribution)
@@ -6248,13 +6806,7 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
             sports_attribution, full_delivery, sports_label, client_name=client_name,
             vertical=vertical)
         if live_sports_applies(full_delivery) and "live_sports" not in facts:
-            ls = full_delivery.live_sports
-            facts["live_sports"] = {
-                "package_type": ls.package_type, "delivered_impressions": ls.delivered_impressions,
-                "vcr": ls.vcr, "flight_goal": ls.flight_goal,
-                "pacing_note": f"{ls.delivered_impressions:,} of {ls.flight_goal:,}",
-                "top_events": [{"event": e.event, "network": e.network,
-                                "impressions": e.delivered_impressions} for e in ls.games()[:5]]}
+            facts["live_sports"] = live_sports_facts(full_delivery.live_sports)
     if sports_attribution is not None and not sports_only:
         facts["campaign_summary"] = campaign_summary_facts(attribution, sports_attribution,
                                                            full_delivery, sports_label)
@@ -6274,14 +6826,53 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
     # Key pages (template v0_18) and the audience comparison: the slides'
     # own computed figures, so the narrative cites what they show.
     _kp = key_pages_facts(attribution)
+    _creatives = [humanize_creative_name(c.label) or c.label
+                  for c in (getattr(attribution, "by_creative", None) or [])]
+    _excluded_group = next((r["group"] for r in _kp["rows"] if r["key"] in _kp["excluded_keys"]),
+                           None)
     facts["key_pages"] = {
         "groups": [{"group": r["group"], "page_visits": r["page_visits"],
+                    "top_pages": [{"label": pg["label"], "visitors": pg["visitors"]}
+                                  for pg in sorted(r["pages"], key=lambda pg: -pg["visitors"])[:3]],
                     **({"audience": audience_name(attribution, r["audience"])}
                        if r.get("audience") else {})}
                    for r in _kp["rows"]],
         "offer_share_of_page_visits": _kp["offer_share"],
-        "note": "Existing customer service is current customers, never new interest.",
+        # The specific pages the slide names: program pages, and the pages
+        # tied to the campaign's own spots (a scholarship spot -> its page).
+        "program_pages": [{"label": _page_leaf(pg["label"]), "visitors": pg["visitors"]}
+                          for pg in top_program_pages(_kp)],
+        "campaign_pages": [{"label": _page_leaf(pg["label"]), "visitors": pg["visitors"],
+                            "creative": pg["creative"]}
+                           for pg in campaign_pages(_kp, _creatives)],
+        "note": (f"{_excluded_group} is current customers, never new interest."
+                 if _excluded_group else None),
     }
+    # One grouping (community college review, 2026-11-23): when the
+    # key-pages slide is the deck's URL slide (no Analyst file, no "Compare
+    # locations"), the goal path and page classes the highlights and
+    # takeaways draw on ARE its groups -- the highlights once cited "6,413
+    # page visits to student pages" beside a slide whose groups said
+    # something else.
+    # Only for the purpose-built sets: a site grouped by its own sections
+    # keeps the St. James goal path (its confirmation step and the rules
+    # built on it), since sections say where a page sits, not what it's for.
+    if not analyst and not compare_locations and _kp["rows"] and _kp["set"] in (
+            "education", "banking"):
+        _interest = [r for r in _kp["rows"]
+                     if r["key"] not in ("homepage", *_kp["excluded_keys"])]
+        facts["goal_path"] = [
+            {"step": r["group"], "page_visits": r["page_visits"],
+             "top_pages": [{"label": pg["label"], "visitors": pg["visitors"]}
+                           for pg in sorted(r["pages"], key=lambda pg: -pg["visitors"])[:3]]}
+            for r in _interest]
+        facts["intent"] = {"classes": [
+            {"intent": r["key"], "label": r["group"],
+             "pages": [{"label": pg["label"], "visitors": pg["visitors"]}
+                       for pg in sorted(r["pages"], key=lambda pg: -pg["visitors"])[:5]]}
+            for r in _kp["rows"]], "noise_visits": facts["intent"].get("noise_visits")
+            if isinstance(facts.get("intent"), dict) else None}
+        facts["goal_path_details"] = [d for d in (key_pages_narrative(_kp, _creatives),) if d]
     _sites = site_facts(attribution, analyst, client_name) if not sports_only else None
     facts["sites"] = None if _sites is None else {
         "sites": [{k: s[k] for k in ("label", "visitors", "page_visits", "attributed", "is_group")}
@@ -6295,7 +6886,10 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
             "audience": SPANISH_AUDIENCE_NAME, "export_lines": attribution.merged_audiences,
             "note": "One Spanish-language audience the server split into lines; never compare the "
                     "lines as audiences."}
-    _aud = audience_comparison_facts(attribution, ott, client_name=client_name, delivery=delivery)
+    _shift_points = (AUDIENCE_SHIFT_MIN_POINTS if audience_shift_min_points is None
+                     else audience_shift_min_points)
+    _aud = audience_comparison_facts(attribution, ott, client_name=client_name, delivery=delivery,
+                                     min_points=_shift_points)
     facts["audiences_compared"] = None if _aud is None else {
         "audiences": [{"audience": u["label"], "impressions": u["delivered"],
                        "attributed_impressions": u["attributed"], "attributed_rate": u["rate"],
@@ -6303,11 +6897,24 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
                        "attributed_share": u["attributed_share"],
                        "retargeting_ctr": u["retargeting_ctr"],
                        "households": u["households"], "frequency": u["frequency"],
-                       "offer": u["offer"]} for u in _aud["units"]],
+                       "offer": u["offer"],
+                       # Community college review, 2026-11-23: when the
+                       # audience ran, whether its lines have ended, and the
+                       # one spot it saw when it saw only one.
+                       "ran": (_day_span_label(u["ran_from"], u["ran_to"])
+                               if u.get("ran_from") and u.get("ran_to") else None),
+                       "ended": u.get("ended", False),
+                       "only_creative": u.get("only_creative")} for u in _aud["units"]],
         "frequency_differs_2x": _aud["frequency_gap"],
         "each_ran_its_own_creative": _aud["creatives_separate"],
+        "responding_evenly": [{"audiences": [a, b], "gap_points": g}
+                              for a, b, g in _aud.get("even_pairs") or []],
+        "shift_min_points": _shift_points,
         "caveats": _aud["caveats"] + ([_aud["footnote"]] if _aud["footnote"] else []),
     }
+    # Two campaigns firing one pixel: how many visitors overlap is unknown,
+    # so nothing is "incremental".
+    facts["visitor_overlap_unknown"] = sports_attribution is not None and not sports_only
     return facts
 
 
@@ -6845,7 +7452,7 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
                       analyst_client_stores=None, recap_goals_bullets=None, goal_notes=None,
                       compare_locations=False, url_bullets=None, page_overrides=None,
                       sports_attribution=None, sports_label=None, sports_detail="simple",
-                      sports_only=False, landing_pages=None):
+                      sports_only=False, landing_pages=None, audience_shift_min_points=None):
     """Fill the report master deck at `template_path` and save to
     `output_path`. Returns (output_path, warnings) -- warnings is a list of plain-language strings
     from any table that still overflows its measured floor even after the
@@ -7008,12 +7615,22 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
         attribution_import_sports_label(full_delivery.live_sports)
         if live_sports_applies(full_delivery) else "Live Sports")
     attribution = with_targeting(attribution, targeted_zips, delivery)
+    attribution = with_vertical(attribution, vertical)
     if landing_pages is not None:
         attribution = with_landing_pages(attribution, landing_pages)
     if sports_only and not audience_bullets:
         # A sports export has no audience tab: the audience is whoever
         # watches the games the package bought.
-        audience_bullets = [f"{sports_label} viewers"]
+        audience_bullets = [sports_viewers_label(full_delivery, sports_label)]
+    elif both:
+        # The sports campaign is not an audience segment (community college
+        # review, 2026-11-23: the recap listed "Live Sports" beside the
+        # segments). A typed line naming it goes; the recap names the
+        # viewers of the games that ran instead.
+        typed = audience_bullets if audience_bullets else [
+            audience_name(attribution, row.label) for row in attribution.by_audience[:3]]
+        audience_bullets = ([b for b in typed if not is_sports_audience_line(b, sports_label)]
+                            + [sports_viewers_label(full_delivery, sports_label)])
     optional_drop = []
     if not both:
         optional_drop += ["report:highlights_combined", "report:campaign_comparison"]
@@ -7218,6 +7835,19 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
         warnings += _fill_campaign_comparison(
             prs.slides[keys["report:campaign_comparison"]],
             campaign_comparison_facts(attribution, sports_attribution, full_delivery, sports_label))
+    # Community college review, 2026-11-23: two audience slides said the
+    # same thing. When the audience comparison slide carries the audiences
+    # (and no market split takes the breakdown), the breakdown slide becomes
+    # Creative Performance and follows it; with fewer than two spots, it goes.
+    creative_performance = None
+    if ("report:attribution_breakdown" in keys and "report:audience_comparison" in keys
+            and len(campaign_market_rows(attribution)) <= 1):
+        creative_performance = creative_performance_facts(
+            attribution, delivery, client_name,
+            campaign_label=STANDARD_CAMPAIGN_LABEL if both else None)
+        if creative_performance is None:
+            assembly.delete_slide(prs, keys["report:attribution_breakdown"])
+            keys = _slide_by_key(prs)
     if "report:attribution_breakdown" in keys:
         warnings += _fill_attribution_breakdown(
             prs.slides[keys["report:attribution_breakdown"]], attribution,
@@ -7225,12 +7855,17 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
             narrative_override=narratives.get("attribution"),
             dimension_override=breakdown_dimension_override,
             include_conversions=include_conversions,
-            delivery=delivery, client_name=client_name)
+            delivery=delivery, client_name=client_name,
+            creative_performance=creative_performance)
     if "report:audience_comparison" in keys:
         warnings += _fill_audience_comparison(
             prs.slides[keys["report:audience_comparison"]],
             audience_comparison_facts(attribution, ott, client_name=client_name,
-                                      delivery=delivery))
+                                      delivery=delivery, min_points=audience_shift_min_points))
+    if creative_performance is not None:
+        move_slide_after(prs, keys["report:attribution_breakdown"],
+                         keys["report:audience_comparison"])
+        keys = _slide_by_key(prs)
     if "report:site_comparison" in keys and sites is not None:
         warnings += _fill_site_comparison(prs.slides[keys["report:site_comparison"]], sites)
     if "report:key_pages" in keys:
@@ -7862,7 +8497,7 @@ def _fill_recap(slide, attribution, client_name, report_title, goals_bullets, au
     if not name:
         raise MissingTokenError("report:recap/CLIENT_NAME: not in the export and none supplied "
                                 "-- confirm the advertiser first")
-    audiences = ([humanize_segment(a) for a in audience_bullets] if audience_bullets else
+    audiences = ([plain_segment_name(humanize_segment(a)) for a in audience_bullets] if audience_bullets else
                  [audience_name(attribution, row.label) for row in attribution.by_audience[:4]])
     # 2026-09-06: when the Geography tile collapsed a 3+-market list down to
     # "N markets," the full list isn't lost -- it lands here, as its own
@@ -8022,6 +8657,70 @@ def _fill_highlights(slide, attribution, delivery, highlight_bullets, include_co
 
 TOP_PUBLISHERS_ROW_CAP = 5  # 2026-09-06: a design rule (what a client reads), not a fit guess
 DELIVERED_VS_BOOKED_LABEL = "Delivered vs. booked"
+CTV_SHARE_RUNNING_LABEL = "Delivered on Connected TV"
+# A line that has ended "delivered in full" at this share of its goal; a
+# running line is "on pace" at this share of its goal prorated to date.
+PACING_FULL_SHARE = 0.98
+PACING_ON_PACE_SHARE = 0.95
+
+
+def line_pacing_facts(delivery, as_of):
+    """{"flights": [...], "sentence"} or None -- delivery against each line's
+    own goal, PRORATED to `as_of` (the report's last data date) for a line
+    still running. Lines are grouped by their dates; each group is "ended"
+    or "running". The sentence is written only when every group can be
+    stated ("delivered in full" / "is on pace" / "has delivered N% of its
+    goal to date"); a full-flight goal is never set against part of a
+    flight (community college review, 2026-11-23). None without per-line
+    goals or an `as_of` date."""
+    as_of = _as_day(as_of)
+    lines = [l for l in (_get(delivery, "booked_lines") or []) if _get(l, "booked")
+             and _as_day(_get(l, "start")) and _as_day(_get(l, "end"))]
+    if not lines or not as_of:
+        return None
+    # A flight is the lines that start together; each line is prorated on
+    # its own dates (a line stopped early counts its own goal, in full).
+    groups = {}
+    for line in lines:
+        start, end = _as_day(_get(line, "start")), _as_day(_get(line, "end"))
+        if start > as_of:
+            continue
+        booked, delivered = int(_get(line, "booked") or 0), int(_get(line, "delivered") or 0)
+        ended = end <= as_of
+        goal = booked if ended else booked * ((as_of - start).days + 1) / ((end - start).days + 1)
+        g = groups.setdefault(start, {"end": end, "booked": 0, "delivered": 0, "goal": 0.0,
+                                      "ended": True})
+        g["end"] = max(g["end"], end)
+        g["booked"] += booked
+        g["delivered"] += delivered
+        g["goal"] += goal
+        g["ended"] = g["ended"] and ended
+    flights = []
+    for start, g in sorted(groups.items()):
+        flights.append({"start": start, "end": g["end"], "label": _day_span_label(start, g["end"]),
+                        "ended": g["ended"], "booked": g["booked"], "delivered": g["delivered"],
+                        "goal_to_date": round(g["goal"]),
+                        "share_of_goal_to_date": g["delivered"] / g["goal"] if g["goal"] else None})
+    if not flights or any(f["share_of_goal_to_date"] is None for f in flights):
+        return None
+    full = [f["label"] for f in flights if f["ended"] and f["share_of_goal_to_date"] >= PACING_FULL_SHARE]
+    on_pace = [f["label"] for f in flights if not f["ended"]
+               and f["share_of_goal_to_date"] >= PACING_ON_PACE_SHARE]
+    other = [f for f in flights if f["label"] not in full and f["label"] not in on_pace]
+    bits = []
+    if full:
+        bits.append(f"the {_join_words(full)} flight{'s' if len(full) > 1 else ''} "
+                    f"delivered in full")
+    if on_pace:
+        bits.append(f"the {_join_words(on_pace)} flight{'s' if len(on_pace) > 1 else ''} "
+                    f"{'are' if len(on_pace) > 1 else 'is'} on pace")
+    for f in other:
+        bits.append(f"the {f['label']} flight "
+                    + (f"delivered {_pct(f['share_of_goal_to_date'], 0)} of its goal" if f["ended"]
+                       else f"has delivered {_pct(f['share_of_goal_to_date'], 0)} of its goal to date"))
+    joined = bits[0] if len(bits) == 1 else ", ".join(bits[:-1]) + ", and " + bits[-1]
+    sentence = _sentence_case(joined) + "."
+    return {"flights": flights, "sentence": sentence}
 
 
 def _fill_delivery_recap(slide, delivery, narrative_override=None, plan_vs_actual=None,
@@ -8053,14 +8752,19 @@ def _fill_delivery_recap(slide, delivery, narrative_override=None, plan_vs_actua
     so a blank line never renders. A template older than v0_7 simply
     doesn't have this shape at all, so `_delete_named_shapes` no-ops on it.
     """
+    narrative = narrative_override or (
+        f"Delivered {_int(delivery.delivered_impressions)} impressions "
+        f"at a {_pct(delivery.vcr, 1)} completion rate.")
+    pacing = (line_pacing_facts(delivery, data_end(attribution, delivery))
+              if attribution is not None and booked_beyond_data(attribution, delivery) else None)
+    if pacing and pacing["sentence"] not in narrative:
+        narrative = f"{narrative.rstrip()} {pacing['sentence']}"
     _fill_tokens(slide, {
         "DELIVERED_IMPRESSIONS": _int(delivery.delivered_impressions),
         "VCR": _pct(delivery.vcr, 1),
         "FREQUENCY": f"{delivery.frequency:.1f}",
         "UNIQUES": _int(delivery.uniques),
-        "DELIVERY_NARRATIVE": narrative_override or (
-            f"Delivered {_int(delivery.delivered_impressions)} impressions "
-            f"at a {_pct(delivery.vcr, 1)} completion rate."),
+        "DELIVERY_NARRATIVE": narrative,
     })
     if plan_vs_actual:
         totals = plan_vs_actual["totals"]
@@ -8082,8 +8786,22 @@ def _fill_delivery_recap(slide, delivery, narrative_override=None, plan_vs_actua
     # St. James review, 2026-10-09: a CTV share that rounds to 100.0% tells
     # a client nothing on a CTV product -- that slot shows delivered vs.
     # booked instead, when the export carries a booked figure.
+    # Community college review, 2026-11-23: while the booked flight is still
+    # running, delivered vs. booked sets part of a flight against all of it
+    # ("67.1%") -- the tile shows the Connected TV share instead, to two
+    # decimals when one would round it to 100.0%. Pacing, when the lines'
+    # own goals allow it, is a prorated sentence (`line_pacing_facts`).
     booked = _get(delivery, "booked_impressions")
-    if delivery.ctv_share is not None and round(delivery.ctv_share * 1000) < 1000:
+    running = attribution is not None and booked_beyond_data(attribution, delivery) is not None
+    if running and delivery.ctv_share is not None:
+        digits = 1 if round(delivery.ctv_share * 1000) < 1000 else 2
+        _fill_tokens(slide, {"CTV_SHARE": _pct(delivery.ctv_share, digits)})
+        label = _shape_or_none(slide, "CtvShareTileLabel")
+        if label is not None:
+            _set_shape_text(label, CTV_SHARE_RUNNING_LABEL)
+    elif running:
+        _reflow_tile_row(slide, {"CtvShareTile"}, tile_names=_DELIVERY_TILE_ROW)
+    elif delivery.ctv_share is not None and round(delivery.ctv_share * 1000) < 1000:
         _fill_tokens(slide, {"CTV_SHARE": _pct(delivery.ctv_share, 1)})
     elif booked and delivery.delivered_impressions:
         _fill_tokens(slide, {"CTV_SHARE": _pct(delivery.delivered_impressions / booked, 1)})
@@ -8354,6 +9072,70 @@ def live_sports_applies(delivery):
 
 
 
+def live_sports_games_label(live_sports):
+    """The games tile's label -- "Live games: 15 NFL, 25 college football" --
+    or "Live games" when no game names its sport."""
+    split = live_sports.games_by_sport() if live_sports is not None else []
+    if not split:
+        return "Live games"
+    return "Live games: " + ", ".join(f"{n} {sport}" for sport, n in split)
+
+
+def live_sports_market_label(live_sports):
+    """The sports package's market(s) as a client reads them: the export's
+    labels normalized and merged (`merge_market_rows`), at most two named."""
+    markets = merge_market_rows(getattr(live_sports, "markets", None) or [])
+    names = [name for name, _count in markets]
+    if not names:
+        names = [_dma_display_name(getattr(live_sports, "delivered_geo", ""))]
+    names = [n for n in names if n]
+    if len(names) > 2:
+        return f"{len(names)} markets"
+    return " and ".join(names)
+
+
+def sports_viewers_label(delivery, sports_label=None):
+    """The recap's audience line for a sports package: "Live NFL & college
+    football viewers" from the games' own sports, else "<label> viewers"."""
+    ls = delivery.live_sports if live_sports_applies(delivery) else None
+    sports = [sport for sport, _n in ls.games_by_sport()] if ls is not None else []
+    if sports:
+        return f"Live {' & '.join(sports)} viewers"
+    return f"{sports_label or 'Live Sports'} viewers"
+
+
+def is_sports_audience_line(text, sports_label=None):
+    """Whether a typed audience line just names the sports campaign ("Live
+    Sports", the sports label) rather than an audience."""
+    norm = re.sub(r"[^a-z ]", "", str(text or "").lower()).strip()
+    names = {"live sports", "sports", re.sub(r"[^a-z ]", "", str(sports_label or "").lower()).strip()}
+    return norm in names
+
+
+def live_sports_facts(ls):
+    """facts["live_sports"]: what the sports delivery slide shows. No
+    flight goal and no delivered-vs-goal figure -- a full-flight goal set
+    against mid-flight delivery reads as a shortfall (community college
+    review, 2026-11-23). Games are rows with an event name (`is_game`);
+    packages and markets are client-facing names, never RFPIDs or DMA
+    codes."""
+    import attribution_import
+    games = ls.games()   # the same game across RFPIDs/networks counted once
+    return {
+        "packages": attribution_import.plain_package_names(ls.package_type),
+        "market": live_sports_market_label(ls),
+        "delivered_impressions": ls.delivered_impressions,
+        "vcr": ls.vcr,
+        "game_count": len(games),
+        "games_by_sport": [{"sport": sport, "games": n} for sport, n in ls.games_by_sport()],
+        "top_events": [{"event": attribution_import.event_display_name(e.event, e.package),
+                        "network": e.network, "date": e.day.isoformat() if e.day else None,
+                        "impressions": e.delivered_impressions}
+                       for e in games[:5]],
+        "by_network": [{"network": n, "impressions": c} for n, c in ls.by_network],
+    }
+
+
 def attribution_import_sports_label(live_sports):
     """The default sports label ("Live NFL") from the package type."""
     import attribution_import
@@ -8362,7 +9144,7 @@ def attribution_import_sports_label(live_sports):
 
 def combined_headline_impressions(attribution, delivery):
     """OTT + live sports, combined -- a real WAEPA-adjacent finding
-    (Prince George's Community College, 2026-09-08): the export's own totals
+    (a community college's live-sports package, 2026-09-08): the export's own totals
     NEVER combine the two blocks (confirmed against the real file's own
     DETAILS BY FLIGHT/KPI DELIVERY totals, both OTT-only), because Premion's
     dashboard treats them as two separate campaigns. But a client who bought
@@ -8395,10 +9177,18 @@ IMPRESSION_BASIS_SLIDES = {"report:highlights": "delivery", "report:delivery_rec
 
 def impression_basis_note(attribution, delivery, basis):
     """The footnote for a slide built on `basis` ("delivery"/"attribution"),
-    or None when there's no delivery file or the two totals agree."""
+    or None when there's no delivery file or the two totals agree.
+
+    The comparison is campaign to campaign: the attribution file's own count
+    against the SAME campaign's delivery (the targeted OTT figure; the
+    sports block's on a sports-only report, whose `delivery` is already the
+    sports view). Never against the targeted + sports combined headline --
+    that read "differs from the 1,664,580 delivered" on a targeted file that
+    matched its own 1,074,362 exactly (community college review,
+    2026-11-23)."""
     if delivery is None or attribution is None:
         return None
-    shown = combined_headline_impressions(attribution, delivery)
+    shown = int(delivery.delivered_impressions or 0)
     own = int(attribution.delivered_impressions or 0)
     if not own or shown == own:
         return None
@@ -8487,48 +9277,59 @@ def _fill_impression_basis_notes(prs, attribution, delivery):
 def _fill_live_sports(slide, live_sports, narrative_override=None, label=None):
     """report:live_sports -- a live-sports package riding inside the same
     delivery workbook as the OTT figures (attribution_import.py's own
-    _SPORTS_EVENT detection note has the full story: a real Prince George's
-    Community College export, RFPID-266713, a PREM TV package alongside the
-    OTT campaign's RFPID-266710).
+    _SPORTS_EVENT detection note has the full story).
 
-    Three tiles (delivered, VCR, pacing against the flight goal -- "55,674
-    of 625,000", the exact shape Matt's own spec asked for) and ONE table:
-    the game-level event breakdown, top N by impressions
+    Three tiles -- delivered, VCR, and the number of live games split by
+    sport ("40" / "Live games: 15 NFL, 25 college football"). The third tile
+    used to be delivery against the flight goal ("590,218 of 1,664,608");
+    mid-flight that compares part of a flight with all of it and reads as a
+    shortfall, so it's gone (community college review, 2026-11-23). Games
+    are rows with an event name (`attribution_import.is_game`); a network-
+    only row's impressions still count in the total row.
+
+    ONE table: the game-level event breakdown, top N by impressions
     (LIVE_SPORTS_EVENT_ROW_CAP), with a final rolled-up row summing EVERY
-    event (not just the shown top N) so the true total is always visible --
-    "a network rollup line," read literally as one summary line rather than
-    a whole second table, since the slide's own spec described one table,
-    not two. An optional league breakdown (SportsByLeagueTable) is shown
-    only when more than one league actually ran; almost every real package
-    is single-league, in which case it would just repeat the pacing tile's
-    own total, so it's deleted rather than shown as a one-row table -- same
-    show-what-matters rule _fill_delivery_breakdown already follows for a
-    single-value dimension.
+    event row (not just the shown top N, and including network-only rows)
+    so the true total is always visible. An optional league breakdown
+    (SportsByLeagueTable) is shown only when more than one league actually
+    ran. Package names are client-facing ("Live NFL + Live College
+    Football"), the market is normalized and merged, and no RFPID or RFPI
+    appears on the slide.
     """
+    import attribution_import
+    games = live_sports.games()   # a game bought under two RFPIDs or simulcast counts once
+    packages = attribution_import.plain_package_names(live_sports.package_type)
     _fill_tokens(slide, {
         # v0_17 titles the slide "{{SPORTS_LABEL}} Delivery"; earlier
         # templates have no token and this is a no-op there.
         "SPORTS_LABEL": label or attribution_import_sports_label(live_sports),
         "SPORTS_IMPRESSIONS": _int(live_sports.delivered_impressions),
         "SPORTS_VCR": _pct(live_sports.vcr, 1),
-        "SPORTS_PACING": f"{_int(live_sports.delivered_impressions)} of {_int(live_sports.flight_goal)}",
-        "SPORTS_PACKAGE_TYPE": live_sports.package_type,
-        "SPORTS_RFPID": live_sports.rfpid,
-        "SPORTS_GEO": live_sports.delivered_geo,
+        "SPORTS_PACING": _int(len(games)),
+        "SPORTS_PACKAGE_TYPE": " + ".join(packages),
+        "SPORTS_RFPID": "",
+        "SPORTS_GEO": live_sports_market_label(live_sports),
     })
+    _delete_named_shapes(slide, "SportsRfpidCaption")
+    if games:
+        tile_label = _shape_or_none(slide, "SportsPacingTileLabel")
+        if tile_label is not None:
+            _set_shape_text(tile_label, live_sports_games_label(live_sports))
+    else:
+        _reflow_tile_row(slide, {"SportsPacingTile"}, tile_names=_LIVE_SPORTS_TILE_ROW)
 
-    games = live_sports.games()   # a game bought under two RFPIDs or simulcast counts once
     top_events = games[:LIVE_SPORTS_EVENT_ROW_CAP]
     event_rows = [{
-        "date": f"{e.day.strftime('%b')} {e.day.day}", "event": e.event, "network": e.network,
+        "date": f"{e.day.strftime('%b')} {e.day.day}",
+        "event": attribution_import.event_display_name(e.event, e.package), "network": e.network,
         "impressions": _int(e.delivered_impressions), "vcr": _pct(e.vcr, 1),
     } for e in top_events]
     total_impressions = sum(e.delivered_impressions for e in live_sports.events)
     total_completed = sum(e.completed_impressions for e in live_sports.events)
     total_vcr = total_completed / total_impressions if total_impressions else 0.0
     event_rows.append({
-        "date": "", "event": f"All {len(games)} games", "network": "",
-        "impressions": _int(total_impressions), "vcr": _pct(total_vcr, 1),
+        "date": "", "event": f"All {label or attribution_import.DEFAULT_SPORTS_LABEL} delivery",
+        "network": "", "impressions": _int(total_impressions), "vcr": _pct(total_vcr, 1),
     })
     warnings = _fill_named_table(
         slide, "SportsEventTable", "SPORTS_EVENT_ROWS", event_rows,
@@ -8548,7 +9349,7 @@ def _fill_live_sports(slide, live_sports, narrative_override=None, label=None):
                   if live_sports.by_network else None)
     narrative_bits = []
     if top_event:
-        narrative_bits.append(f"{top_event.event} led all events with "
+        narrative_bits.append(f"{attribution_import.event_display_name(top_event.event)} led all events with "
                               f"{_int(top_event.delivered_impressions)} impressions")
     if top_network:
         narrative_bits.append(f"{top_network[0]} was the leading network")
@@ -8605,16 +9406,46 @@ def sports_view(attribution):
     return view
 
 
-def sports_flight(sports_attribution, delivery=None):
-    """(start, end) of the sports flight: the delivery file's sports block
-    when there is one (the package's real dates), else the attribution
-    export's own trend-derived span."""
-    ls = delivery.live_sports if live_sports_applies(delivery) else None
-    if ls is not None and ls.flight_start and ls.flight_end:
-        return _as_day(ls.flight_start), _as_day(ls.flight_end)
-    if sports_attribution is None:
+def export_data_period(attribution):
+    """(start, end) of the dates an export's own data covers: the first
+    weekly (else monthly) bucket's start, and the earlier of the last week's
+    end and the last month's end -- a week bucket can run past the data
+    (week of Oct 26 ends Nov 1 on data pulled through Oct 31) where the month
+    bucket stops. Falls back to the export's flight span. (None, None) when
+    the export has neither."""
+    if attribution is None:
         return None, None
-    return _as_day(sports_attribution.flight_start), _as_day(sports_attribution.flight_end)
+    weeks = [_as_day(_get(p, "day")) for p in (getattr(attribution, "weekly_trend", None) or [])]
+    months = [_as_day(_get(p, "day")) for p in (getattr(attribution, "monthly_trend", None) or [])]
+    weeks, months = [w for w in weeks if w], [m for m in months if m]
+    start = min(weeks) if weeks else (min(months) if months else _as_day(attribution.flight_start))
+    ends = []
+    if weeks:
+        ends.append(max(weeks) + timedelta(days=6))
+    if months:
+        last = max(months)
+        ends.append(date(last.year + (last.month == 12), last.month % 12 + 1, 1) - timedelta(days=1))
+    end = min(ends) if ends else _as_day(attribution.flight_end)
+    return start, end
+
+
+def sports_flight(sports_attribution, delivery=None):
+    """(start, end) the sports slides report on: the sports attribution
+    export's own data dates, held inside the sports package's booked flight
+    when the delivery file carries one. Never the booked flight alone --
+    "Aug 29 - Dec 12" on data through Oct 31 described a period the report
+    doesn't cover (community college review, 2026-11-23)."""
+    ls = delivery.live_sports if live_sports_applies(delivery) else None
+    booked = ((_as_day(ls.flight_start), _as_day(ls.flight_end))
+              if ls is not None and ls.flight_start and ls.flight_end else (None, None))
+    start, end = export_data_period(sports_attribution)
+    if not (start and end):
+        return booked
+    if booked[0] and booked[1]:
+        start, end = max(start, booked[0]), min(end, booked[1])
+        if start > end:
+            return booked
+    return start, end
 
 
 def sports_delivered(sports_attribution, delivery=None):
@@ -8821,13 +9652,29 @@ def campaign_comparison_facts(standard, sports, delivery=None, sports_label=None
 
     rate = lambda v: _pct(v, 2)
     share = lambda v: _pct(v, 0)
-    compare("attributed_rate", "Attributed rate", standard.attributed_rate, sports.attributed_rate,
-            rate, "More website response per impression: {lead} attributed rate, against {other}.")
     if same:
+        # Same data dates (community college review, 2026-11-23): unique
+        # visitors and their rate sit beside the attributed rate, and the
+        # attributed rate alone is never "more response per impression" --
+        # it counts every exposure behind a visit, so a campaign showing the
+        # same households more often earns a higher one.
+        measures.append({"key": "unique_visitors", "label": "Unique website visitors",
+                         "standard": standard.attributed_unique_visitors,
+                         "sports": sports.attributed_unique_visitors,
+                         "standard_display": _int(standard.attributed_unique_visitors),
+                         "sports_display": _int(sports.attributed_unique_visitors),
+                         "difference": False, "leader": None, "display_only": True})
         compare("unique_visitor_rate", "Unique visitor rate",
                 standard.attributed_unique_visitor_rate, sports.attributed_unique_visitor_rate,
                 lambda v: _pct(v, 2),
-                "More unique visitors per impression: {lead}, against {other}.")
+                "More unique visitors per impression: a {lead} unique visitor rate, against {other}.")
+    uv = next((m for m in measures if m["key"] == "unique_visitor_rate"), None)
+    exposures = bool(uv and uv["difference"]) and (
+        (standard.attributed_rate or 0) > (sports.attributed_rate or 0)) != (uv["leader"] == "standard")
+    compare("attributed_rate", "Attributed rate", standard.attributed_rate, sports.attributed_rate,
+            rate, ("A higher attributed rate ({lead} vs. {other}), reflecting more ad exposures "
+                   "behind each visit." if exposures else
+                   "A higher attributed rate: {lead}, against {other}."))
     std_dev, sp_dev = _share_map(standard.by_device), _share_map(sports.by_device)
     if std_dev and sp_dev:
         compare("smartphone_share", "Visits from smartphones", std_dev.get("smartphone", 0.0),
@@ -8877,7 +9724,7 @@ def campaign_comparison_facts(standard, sports, delivery=None, sports_label=None
                 "sports_only": [z for z in sp_zips if z not in std_zips]}
 
     if same:
-        period_note = f"Same period: {_date_range_label(*std_period)}."
+        period_note = f"Both campaigns measured over the same period: {_date_range_label(*std_period)}."
     else:
         period_note = (f"Different periods: {std_label} {_date_range_label(*std_period)}; "
                        f"{sports_label} {_date_range_label(*sp_period)}. Whole-flight attributed "
@@ -8889,6 +9736,7 @@ def campaign_comparison_facts(standard, sports, delivery=None, sports_label=None
         for text in strengths[side]:
             lines.append({"campaign": label, "text": text})
     similar = [m["label"].lower() for m in measures if not m["difference"]
+               and not m.get("display_only")
                and m["standard"] is not None and m["sports"] is not None]
     if similar:
         lines.append({"campaign": None, "text": "Similar on " + _join_words(similar) + "."})
@@ -9473,7 +10321,8 @@ def frequency_gap_sentence(gap):
             f"{_the(lo['label'], True)} delivered the broader reach{reach}.")
 
 
-def audience_comparison_facts(attribution, ott=None, client_name=None, delivery=None):
+def audience_comparison_facts(attribution, ott=None, client_name=None, delivery=None,
+                              min_points=None):
     """{"units": [...], "headline", "narrative", "caveats", "footnote",
     "creatives_separate"} -- the audience comparison, computed. Each unit:
     label, delivered, attributed, rate, impression_share, attributed_share,
@@ -9540,8 +10389,45 @@ def audience_comparison_facts(attribution, ott=None, client_name=None, delivery=
     caveats = [AUDIENCE_CREATIVE_CAVEAT] if separate else []
     if gap:
         caveats.append(frequency_gap_sentence(gap))
+    # Community college review, 2026-11-23: each audience's own run dates
+    # (an audience whose lines all ended before the data's last day has
+    # ended); audiences within `min_points` of each other "responded at
+    # nearly the same rate" -- never a gap worth shifting weight over; and
+    # an audience that saw one creative alone can't be split from it.
+    last_day = data_end(attribution, delivery)
+    for u in units:
+        start, end = audience_line_dates(delivery, u["raw"])
+        u["ran_from"], u["ran_to"] = start, end
+        u["ended"] = bool(end and last_day and end < last_day)
+    even = even_audience_pairs(
+        units, AUDIENCE_SHIFT_MIN_POINTS if min_points is None else min_points)
+    single = single_creative_units(attribution.by_creative, units)
+    for i, creative in single.items():
+        units[i]["only_creative"] = plain_creative_name(creative.label, client_name)
+    if even:
+        a, b, _points = even[0]
+        if not gap or not (gap[0] is hi and gap[1] is lo):
+            headline = f"{_the(a, True)} and {_the(b)} responded at nearly the same rate."
+        pair = [u for u in units if u["label"] in (a, b)]
+        if len(pair) == 2 and abs(pair[0]["attributed_share"] - pair[1]["attributed_share"]) < 0.05:
+            narrative = [f"{_the(a, True)} ({_pct(pair[0]['rate'])}) and {_the(b)} "
+                         f"({_pct(pair[1]['rate'])}) each drove about "
+                         f"{_pct((pair[0]['attributed_share'] + pair[1]['attributed_share']) / 2, 0)} "
+                         f"of the response on "
+                         f"{_pct((pair[0]['impression_share'] + pair[1]['impression_share']) / 2, 0)} "
+                         f"of the impressions."]
+    for i, u in enumerate(units):
+        if not u["ended"] or not u["ran_from"]:
+            continue
+        spot = f" with the {u['only_creative']} spot" if u.get("only_creative") else ""
+        narrative.append(f"{_the(u['label'], True)} ran {_day_span_label(u['ran_from'], u['ran_to'])}"
+                         f"{spot} and reached {_pct(u['rate'])}.")
+    single_caveats = [f"{_the(u['label'], True)} saw only the {u['only_creative']} spot, so its "
+                      f"rate reflects audience and creative together."
+                      for u in units if u.get("only_creative") and not separate]
     return {"units": units, "headline": headline, "narrative": " ".join(narrative + caveats),
-            "caveats": caveats, "creatives_separate": separate, "frequency_gap": bool(gap),
+            "caveats": caveats + single_caveats, "creatives_separate": separate,
+            "frequency_gap": bool(gap), "even_pairs": even,
             "footnote": AUDIENCE_PAGES_FOOTNOTE if any(u["offer"] for u in units) else None}
 
 def _fill_key_pages(slide, attribution):
@@ -9552,9 +10438,11 @@ def _fill_key_pages(slide, attribution):
     facts = key_pages_facts(attribution)
     if not facts["rows"]:
         raise MissingTokenError("report:key_pages: no page on the site falls in a page group")
+    creatives = [humanize_creative_name(c.label) or c.label
+                 for c in (getattr(attribution, "by_creative", None) or [])]
     _fill_tokens(slide, {"KEY_PAGES_HEADLINE": key_pages_headline(facts),
-                         "KEY_PAGES_NARRATIVE": key_pages_narrative(facts),
-                         "KEY_PAGES_FOOTNOTE": KEY_PAGES_FOOTNOTE})
+                         "KEY_PAGES_NARRATIVE": key_pages_narrative(facts, creatives),
+                         "KEY_PAGES_FOOTNOTE": facts.get("footnote") or KEY_PAGES_FOOTNOTE})
     rows = [{"group": r["group"], "visits": _int(r["page_visits"]), "why": r["why"]}
             for r in facts["rows"]]
     warnings = _fill_named_table(slide, "KeyPagesTable", "KEY_PAGE_ROWS", rows,
@@ -9565,6 +10453,138 @@ def _fill_key_pages(slide, attribution):
     if footnote is not None:
         footnote.top = Emu(bottom + int(0.12 * 914400))
     return warnings
+
+
+# ---------------------------------------------------------------------------
+# Audience evenness, ended lines, one-creative audiences and the creative
+# performance slide (community college review, 2026-11-23).
+# ---------------------------------------------------------------------------
+
+# Audiences whose attributed rates sit within this many percentage points are
+# "responding at nearly the same rate": no recommendation shifts weight
+# between them. A setting (app_settings `report_rules`,
+# {"audience_shift_min_points": N}); this is the default when it's missing.
+AUDIENCE_SHIFT_MIN_POINTS = 1.0
+
+
+def _segment_key(text):
+    return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
+
+
+def audience_line_dates(delivery, raw_label):
+    """(first start, last end) of the delivery file's campaign lines whose
+    name carries this audience's segment, or (None, None)."""
+    key = _segment_key(raw_label)
+    if not key or delivery is None:
+        return None, None
+    lines = [l for l in (_get(delivery, "booked_lines") or [])
+             if key in _segment_key(_get(l, "campaign"))]
+    starts = [_as_day(_get(l, "start")) for l in lines if _as_day(_get(l, "start"))]
+    ends = [_as_day(_get(l, "end")) for l in lines if _as_day(_get(l, "end"))]
+    return (min(starts) if starts else None), (max(ends) if ends else None)
+
+
+def single_creative_units(creatives, units):
+    """{unit index: creative row} for each audience that saw exactly one
+    creative which ran to it alone -- the creative's delivered impressions
+    equal the audience's exactly. Then the audience's rate is its creative's
+    rate too, and the two can't be told apart."""
+    out = {}
+    for i, u in enumerate(units):
+        match = [c for c in creatives or [] if c.delivered_impressions == u["delivered"]
+                 and u["delivered"]]
+        if len(match) == 1:
+            out[i] = match[0]
+    return out
+
+
+def even_audience_pairs(units, min_points=AUDIENCE_SHIFT_MIN_POINTS):
+    """[(label, label, gap in points)] for audiences whose attributed rates
+    are within `min_points` percentage points of each other."""
+    out = []
+    for i in range(len(units)):
+        for j in range(i + 1, len(units)):
+            gap = abs((units[i]["rate"] or 0) - (units[j]["rate"] or 0)) * 100
+            if gap < min_points:
+                out.append((units[i]["label"], units[j]["label"], round(gap, 2)))
+    return out
+
+
+def _points_phrase(points):
+    if points <= 0.5:
+        return "half a point"
+    if points < 1:
+        return "a point"
+    return f"{points:.1f} points"
+
+
+def creative_performance_facts(attribution, delivery=None, client_name=None, campaign_label=None):
+    """The creative performance slide (the breakdown slide re-pointed at
+    creatives when the audience comparison slide carries the audiences):
+    {"rows", "headline", "narrative", "single_creative"}. Every sentence is
+    written here from the attributed-rate-by-creative tab; None when fewer
+    than two creatives are substantive or their rates aren't comparable."""
+    if not creative_rates_comparable(attribution, delivery):
+        return None
+    # Every spot that delivered, not just the substantive ones: a creative
+    # isn't spillover, and a small spot's rate still describes the spot.
+    creatives = sorted((c for c in attribution.by_creative or [] if c.delivered_impressions),
+                       key=lambda c: -c.attributed_rate)[:6]
+    if len(creatives) < 2:
+        return None
+    units = [{"raw": r.label, "label": audience_name(attribution, r.label),
+              "delivered": r.delivered_impressions} for r in attribution.by_audience]
+    single = single_creative_units(creatives, units) if len(units) >= 2 else {}
+    confounded = {c.label: units[i] for i, c in single.items()}
+    rest = sorted((c for c in creatives if c.label not in confounded),
+                  key=lambda c: -c.attributed_rate)
+    name = lambda c: plain_creative_name(c.label, client_name)
+    bits = []
+    if len(rest) >= 2:
+        lo, hi = rest[-1].attributed_rate, rest[0].attributed_rate
+        noun = "other spots" if confounded else "spots"
+        bits.append(f"The {_number_word(len(rest))} {noun} performed within "
+                    f"{_points_phrase((hi - lo) * 100)} of each other "
+                    f"({_pct(lo, 1)} to {_pct(hi, 1)}).")
+        volume = sorted(c.delivered_impressions for c in rest)[len(rest) // 2]
+        lead = max((c for c in rest if c.delivered_impressions >= volume),
+                   key=lambda c: c.attributed_rate)
+        tied = [p for p in campaign_pages(key_pages_facts(attribution),
+                                          [humanize_creative_name(lead.label, client_name)])]
+        bits.append(f"{name(lead)} led the high-volume spots"
+                    + (f", and its page drew {_int(tied[0]['visitors'])} page visits." if tied
+                       else "."))
+    for label, unit in confounded.items():
+        row = next(c for c in creatives if c.label == label)
+        bits.append(f"The {name(row)} spot ran only to the {unit['label']} audience, so its "
+                    f"{_pct(row.attributed_rate)} reflects audience and creative together.")
+    return {"rows": creatives,
+            "headline": (f"How each spot performed in {campaign_label}." if campaign_label
+                         else "How each spot performed."),
+            "narrative": " ".join(bits),
+            "single_creative": [{"creative": name(next(c for c in creatives if c.label == l)),
+                                 "audience": u["label"]} for l, u in confounded.items()]}
+
+
+_BREAKDOWN_CREATIVE_TITLES = {"Website Attribution": "Creative Performance",
+                              "ATTRIBUTED RATE BY DIMENSION": "ATTRIBUTED RATE BY CREATIVE",
+                              "HOW THE DIMENSIONS COMPARE": "HOW THE SPOTS COMPARE"}
+
+
+def _retitle_breakdown_for_creatives(slide):
+    for shape in slide.shapes:
+        if shape.has_text_frame and shape.text_frame.text.strip() in _BREAKDOWN_CREATIVE_TITLES:
+            _set_shape_text(shape, _BREAKDOWN_CREATIVE_TITLES[shape.text_frame.text.strip()])
+
+
+def move_slide_after(prs, index, after_index):
+    """Move the slide at `index` to sit immediately after `after_index`.
+    Reorder only -- parts and relationships untouched."""
+    sld_id_lst = prs.slides._sldIdLst
+    entry = sld_id_lst[index]
+    anchor = sld_id_lst[after_index]
+    sld_id_lst.remove(entry)
+    anchor.addnext(entry)
 
 
 def _fill_audience_comparison(slide, facts):
@@ -9629,12 +10649,12 @@ def _attribution_breakdown_vcr_by_creative(delivery, client_name):
     delivery file at all."""
     if delivery is None:
         return {}
-    return {clean_creative_name(name, client_name): vcr
+    return {plain_creative_name(name, client_name): vcr
             for name, _count, _length, _hours, vcr in (delivery.by_creative or [])}
 
 
 def attribution_breakdown_display(attribution, dimension_override=None, delivery=None,
-                                  client_name=None):
+                                  client_name=None, creative_rows=None):
     """(dimension, table_rows, show_vcr) -- the exact dimension and DISPLAY-
     ready rows report:attribution_breakdown's own table shows, factored out
     of `_fill_attribution_breakdown` (item 2, 2026-09-22 review) so a
@@ -9645,8 +10665,15 @@ def attribution_breakdown_display(attribution, dimension_override=None, delivery
     attribution_breakdown`'s own docstring for the merged-creative-table
     design (item 1) this display logic implements.
     """
-    dimension, rows = pick_breakdown_dimension(attribution, dimension_override, delivery)
+    if creative_rows:
+        # The creative performance slide (`creative_performance_facts`).
+        dimension, rows = "Creative", list(creative_rows)
+    else:
+        dimension, rows = pick_breakdown_dimension(attribution, dimension_override, delivery)
     table_rows = breakdown_rows(rows, limit=MARKET_ROW_LIMIT if dimension == "Market" else 6)
+    if creative_rows:
+        rate_of = {r.label: r.attributed_rate for r in creative_rows}
+        table_rows.sort(key=lambda r: -(rate_of.get(r["label"]) or 0))
     show_vcr = False
     if dimension == "Market":
         for row in table_rows:
@@ -9656,7 +10683,7 @@ def attribution_breakdown_display(attribution, dimension_override=None, delivery
             row["label"] = audience_name(attribution, row["label"])
     elif dimension == "Creative":
         for row in table_rows:
-            row["label"] = clean_creative_name(row["label"], client_name)
+            row["label"] = plain_creative_name(row["label"], client_name)
         vcr_by_creative = _attribution_breakdown_vcr_by_creative(delivery, client_name)
         for row in table_rows:
             vcr = vcr_by_creative.get(row["label"])
@@ -9670,7 +10697,7 @@ def attribution_breakdown_display(attribution, dimension_override=None, delivery
 
 def _fill_attribution_breakdown(slide, attribution, headline_note, narrative_override=None,
                                 dimension_override=None, include_conversions=False,
-                                delivery=None, client_name=None):
+                                delivery=None, client_name=None, creative_performance=None):
     """item 1 (2026-09-22 review): when the picked dimension is Creative,
     BreakdownTable is now the ONE creative table in the whole deck --
     Creative | Impressions | VCR | Attributed | Rate -- merging what used to
@@ -9694,7 +10721,15 @@ def _fill_attribution_breakdown(slide, attribution, headline_note, narrative_ove
     `attribution_breakdown_display` for the actual computation.
     """
     dimension, table_rows, show_vcr = attribution_breakdown_display(
-        attribution, dimension_override, delivery, client_name)
+        attribution, dimension_override, delivery, client_name,
+        creative_rows=(creative_performance or {}).get("rows"))
+    if creative_performance:
+        # Community college review, 2026-11-23: with the audience comparison
+        # slide carrying the audiences, this slide is Creative Performance --
+        # titled for it, every sentence code-written.
+        _retitle_breakdown_for_creatives(slide)
+        headline_note = creative_performance["headline"]
+        narrative_override = creative_performance["narrative"]
     _fill_tokens(slide, {
         "ATTRIBUTION_HEADLINE_NOTE": headline_note or (
             f"Attribution broke out by {dimension.lower()} -- "

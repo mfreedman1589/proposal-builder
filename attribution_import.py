@@ -909,9 +909,9 @@ _DELIVERY_MAP = ("delivered impressions", "zipcode")
 # would be fragile in a way the header text isn't. The one header that looks
 # almost identical to the OTT side's own KPI tab is the actual proof the two
 # blocks are separable at all: this tab reads "VCR %" where the OTT one reads
-# bare "VCR" -- confirmed against a real Prince George's Community College
-# export (RFPID-266713, a PREM TV live-sports package riding alongside the
-# OTT campaign's RFPID-266710).
+# bare "VCR" -- confirmed against a real community college
+# export (RFPID-900113, a PREM TV live-sports package riding alongside the
+# OTT campaign's RFPID-900110).
 #
 # The 2026-11 export format broke all of that silently (live_sports came back
 # None, no warning): the event tab lost "league" and gained client/RFPID/
@@ -1075,6 +1075,7 @@ class LiveSportsEvent:
     completed_impressions: int
     vcr: float
     rfpid: str = ""          # the 2026-11 format names each row's RFPID; "" on the older one
+    package: str = ""        # the row's own Package Type, when the tab names one
 
 
 # A matchup names two teams ("Green Bay Packers - Dallas Cowboys"). An event
@@ -1097,10 +1098,13 @@ def aggregate_games(events):
     Sorted by delivered impressions, largest first."""
     games, order = {}, []
     for index, e in enumerate(events):
+        if not is_game(e):
+            continue
         key = (e.day, e.event) if _is_matchup(e.event) else ("row", index)
         if key not in games:
             games[key] = {"day": e.day, "league": e.league, "event": e.event, "networks": {},
-                          "delivered": 0, "completed": 0, "rfpids": []}
+                          "delivered": 0, "completed": 0, "rfpids": [],
+                          "package": getattr(e, "package", "")}
             order.append(key)
         game = games[key]
         game["networks"][e.network] = game["networks"].get(e.network, 0) + e.delivered_impressions
@@ -1116,8 +1120,60 @@ def aggregate_games(events):
             day=g["day"], league=g["league"], network=" / ".join(networks), event=g["event"],
             delivered_impressions=g["delivered"], completed_impressions=g["completed"],
             vcr=g["completed"] / g["delivered"] if g["delivered"] else 0.0,
-            rfpid=" + ".join(g["rfpids"])))
+            rfpid=" + ".join(g["rfpids"]), package=g["package"]))
     return sorted(out, key=lambda e: -e.delivered_impressions)
+
+
+def is_game(event):
+    """A row with an event name is a game. A network-only row (no event name)
+    is delivery the export couldn't tie to a game -- its impressions count
+    toward the package total, but it is never a game (community college
+    review, 2026-11-23: 29 of 69 rows had no event, so "All 69 games" was 40
+    games and 29 unnamed slots)."""
+    return bool(str(getattr(event, "event", "") or "").strip())
+
+
+def sport_name(package):
+    """The sport a package carries, as a client reads it mid-sentence --
+    "NFL", "college football" -- or "" when the package names none."""
+    label = sports_label_from_package(package)
+    if label == DEFAULT_SPORTS_LABEL:
+        return ""
+    name = label[len("Live "):] if label.startswith("Live ") else label
+    return name if name.isupper() else name.lower()
+
+
+def plain_package_names(package_type):
+    """"PREM TV - LIVE NCAAF REGULAR SEASON + PREM TV - LIVE NFL REGULAR
+    SEASON" -> ["Live College Football", "Live NFL"]: each package by its
+    client-facing name, duplicates dropped. A package naming no league reads
+    "Live Sports"."""
+    out = []
+    for package in str(package_type or "").split(" + "):
+        if package.strip():
+            name = sports_label_from_package(package)
+            if name not in out:
+                out.append(name)
+    return out
+
+
+def event_display_name(event_name, package=""):
+    """A game as the table names it: a matchup as listed; the export's generic
+    league label ("NFL", "College Football") as "NFL game" / "College
+    football game", since it names a broadcast the export didn't identify."""
+    name = str(event_name or "").strip()
+    if not name or _is_matchup(name):
+        return name
+    words = re.sub(r"[^A-Za-z0-9 ]", " ", name).upper().split()
+    league = (" ".join(_LEAGUE_NAMES.get(w) or w for w in words)
+              if words and all(w in _LEAGUE_NAMES or w in _LEAGUE_ACRONYMS for w in words)
+              else None)
+    if league is None and name.lower() in {"college football", "college basketball"}:
+        league = name.title()
+    if league is None:
+        return name
+    league = league if league.isupper() else league[:1].upper() + league[1:].lower()
+    return f"{league} game"
 
 
 @dataclass
@@ -1154,8 +1210,21 @@ class LiveSportsDelivery:
                                                       # the geo tab ("Markets" or "Delivered Geo")
 
     def games(self):
-        """The event rows aggregated per game -- see aggregate_games."""
+        """The event rows aggregated per game -- see aggregate_games. Rows
+        with no event name are not games (`is_game`)."""
         return aggregate_games(self.events)
+
+    def games_by_sport(self):
+        """[(sport, game count)] in first-seen order -- "NFL", "college
+        football" -- from each game's own package, else the block's single
+        package. Empty when no game names a sport."""
+        counts = {}
+        single = self.package_type if " + " not in (self.package_type or "") else ""
+        for game in self.games():
+            sport = sport_name(game.package or single) or sport_name(game.league)
+            if sport:
+                counts[sport] = counts.get(sport, 0) + 1
+        return list(counts.items())
 
 
 @dataclass
@@ -1197,6 +1266,8 @@ class DeliveryExport:
                                                       # which is why the label is editable at
                                                       # Generate rather than trusted here.
     booked_impressions: int = None
+    booked_lines: list = field(default_factory=list)  # [{"campaign", "start", "end", "booked",
+                                                       #   "delivered"}] per campaign line
     flights: list = field(default_factory=list)      # [{"start","end","impressions","uniques",
                                                       #   "booked","frequency"}] -- merged on-air
                                                       # runs (`merge_flights`); 2+ only when the
@@ -1379,6 +1450,16 @@ def parse_delivery_export(path, source_name=None):
         rows = [r for r in _sheet_rows(ws) if str(r.get("campaign name") or "").strip()]
         if rows:
             result.booked_impressions = sum(_clean_int(r.get("booked impressions")) for r in rows)
+            # Each line's own goal and dates -- what a pacing sentence has to
+            # prorate against (a full-flight total set against mid-flight
+            # delivery reads as a shortfall).
+            result.booked_lines = [
+                {"campaign": str(r.get("campaign name") or "").strip(),
+                 "start": _as_date(r.get("flight start date")),
+                 "end": _as_date(r.get("flight end date")),
+                 "booked": _clean_int(r.get("booked impressions")),
+                 "delivered": _clean_int(r.get("delivered impressions"))}
+                for r in rows]
             # Per-geo VCR lives ONLY here -- the "TOP 10 GEO BY IMPRESSIONS"
             # tab that by_geo comes from carries impressions and nothing
             # else. Verified against both real files that this tab's
@@ -1545,6 +1626,7 @@ def _parse_live_sports(wb, index, event_ws):
             completed_impressions=_clean_int(row.get("completed impressions")),
             vcr=_clean_float(row.get(vcr_col)),
             rfpid=str(row.get("rfpid") or "").strip(),
+            package=str(row.get("package type") or "").strip(),
         ))
     events.sort(key=lambda e: e.day)
 

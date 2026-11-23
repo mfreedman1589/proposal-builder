@@ -1400,6 +1400,29 @@ def load_coviewing_settings():
     return value, None
 
 
+def report_vertical_hint(client_name, goals_text=None):
+    """A report's default vertical from the client's name and goals ("...
+    Community College" -> "education"), or None. The same trade-name table
+    draft-from-notes uses (`_detect_vertical_hint`)."""
+    text = " ".join(str(t) for t in (client_name, goals_text) if t)
+    return _detect_vertical_hint(text) if text.strip() else None
+
+
+def report_audience_shift_min_points():
+    """Audiences whose attributed rates are within this many points respond
+    at nearly the same rate -- no recommendation shifts weight between them
+    (community college review, 2026-11-23). app_settings key `report_rules`,
+    {"audience_shift_min_points": N}; the default stands whenever the row is
+    missing, unreachable or not a positive number."""
+    value, _warning = db.fetch_setting("report_rules")
+    points = (value or {}).get("audience_shift_min_points") if isinstance(value, dict) else None
+    try:
+        points = float(points)
+    except (TypeError, ValueError):
+        return report_assembly.AUDIENCE_SHIFT_MIN_POINTS
+    return points if points > 0 else report_assembly.AUDIENCE_SHIFT_MIN_POINTS
+
+
 def auto_report_store_lead():
     """How a group auto report leads: "combined" (the group's total, then the
     client store's own figures) or "store_first". Matt's call for the
@@ -3572,7 +3595,13 @@ How to write about it:
 - **Creatives compare over shared dates only.** When "creative"."lifetime_rates_comparable" is false, the creatives ran on different dates; compare them only with "creative_comparison" (the dates both ran, each creative's rate over those dates). When "creative_comparison"."directional" is true, call the comparison directional IN THE FINDING and say the smaller creative ran on a small share of impressions; the head states the finding ("Anniversary Spot Outperformed") and the caveat stays in the finding. **Name each creative by its "display" name** ("the Anniversary :30", "the main spot") -- never its raw "name" or a trafficking code.
 - **Day of week** is a finding only when "response_profile"."day_of_week"."material_swing" is true, and it never carries an action -- a weekday pattern informs, it doesn't drive What's Next.
 - **Spillover markets** ("market"."spillover") are outside the bought area; they're never a finding, a comparison or a recommendation.
-- **Still-accruing weeks ("export"."accruing_weeks"):** the export was pulled within 15 days of those weeks' end, and attributed visits keep arriving for 15 days after an ad, so their rates are incomplete and will rise. Never call a lower figure in those weeks a drop, a decline, a dip or a slowdown, and never build a takeaway or a What's Next item on it. When "export"."accrual_complete" is false, say plainly that the latest weeks are still coming in.
+- **Still-accruing weeks ("export"."accruing_weeks"):** the export was pulled within 15 days of those weeks' end, and attributed visits keep arriving for 15 days after an ad, so their rates are incomplete and will rise. Never call a lower figure in those weeks a drop, a decline, a dip or a slowdown, and never build a takeaway or a What's Next item on it. When "export"."accrual_complete" is false, say plainly that the latest weeks are still coming in. When it is true, the data is final: never write that figures will rise, are still arriving or are still coming in. "export"."campaign_running" means only that the campaign is still on air -- it never makes the figures provisional.
+- **Audiences responding evenly ("audiences_compared"."responding_evenly"):** audiences listed together there responded at nearly the same rate (within "shift_min_points" points). Say both are working; recommend keeping both, never shifting weight from one to the other.
+- **Ended lines ("audiences_compared"."audiences"[]."ended" true):** report that audience's result with when it ran ("ran"), and recommend nothing about it -- no refining, reviewing, testing or shifting a line that is no longer running.
+- **One audience, one spot ("audiences_compared"."audiences"[]."only_creative"):** that audience saw only that spot, so its rate is audience and creative together. Say so in those words; attribute the difference to neither the audience nor the creative alone.
+- **Visitors from two campaigns ("visitor_overlap_unknown" true):** how many visitors the campaigns share is unknown, so describe what each campaign brought in its own figures; the word for its visitors is "visitors", never incremental or additional.
+- **Levers to recommend:** audiences, creative, flighting, geography (ZIPs/markets) and products. Daypart and publisher/channel mix are optimized by the platform already, so What's Next leaves them to it.
+- **Campaign comparison:** an attributed rate counts every ad exposure behind a visit, so a higher attributed rate alone means more exposures per visit, not more response per impression. When "campaign_comparison"."same_period" is true, compare response with the unique visitor rate.
 - **When "market"."audience_basis" is present, the audiences responded at different rates**, so a market's rate mostly reflects which audience ran there. Never compare a market with the campaign average, rank markets against each other, or recommend cutting or shifting spend between markets -- except a market in "judged_markets", which you may compare only with its own audience's rate ("audience_rate"). For the rest ("not_comparable"), describe each audience's own results instead.
 - **ZIPs.** "zip"."rows" is exactly the slide's table: ZIPs at 1.2x the average or better on real volume, by multiple (or, with "qualified" false, the highest-volume ZIPs). Name only ZIPs in that list.
 - **Cost per visitor** is cited only when facts."cost_per_visit" is present.
@@ -3601,7 +3630,8 @@ Rules for the remaining fields (unchanged from before this rework):
   - Day of week ("response_profile"."day_of_week") is only worth naming when its own "uneven" flag is true -- with it false, the week is flat and there is no weekday story to manufacture from the noise. When "uneven" IS true, name the best/worst day by their real rates. Earlier-week strength (Mon/Tue leading) tends to fit home services, medical and insurance; later-week strength (Thu-Sun leading) tends to fit retail and travel -- use "vertical" (above) when it's a real, resolved value, and only connect the pattern to the vertical when the spread itself clears the threshold, never as a claim the numbers don't support. When one day's own "delivered_impressions" in that same "days" list sits far below the rest, that is the media plan's own choice to limit delivery that day, not a response pattern -- with a linked proposal, say so plainly (the plan already runs at reduced weight that day) rather than presenting the day's rate as something newly discovered.
 - "breakdown_dimension": null outright when facts."breakdown"."applies" is false -- the slide itself doesn't exist this report (every dimension topped out at one row), so there's nothing to pick between. Otherwise ONLY meaningful when facts."breakdown"."dimension_forced" is null -- that's the real judgment call, between showing the breakdown by audience or by creative. Return null when "dimension_forced" is already set (there's nothing to judge), or when neither "audience_available" nor "creative_available" is true. Pick "creative" only when it is GENUINELY the story -- one creative dramatically outperforming another -- not a marginal difference; default to "audience" otherwise. Same "applies" gate covers "attribution_narrative" below -- when false, that field describes nothing (there's no comparison to make), so leave it as a bare one-sentence statement of the campaign's own rate rather than a comparison across a dimension that isn't shown.
 - **"url_intent_narrative" is the point of this whole report.** Connect the pages and goal-path steps that match the stated goals to those goals by name, with their own counts: "1,399 visitors explored the Springfield club page and 627 started the Bethesda free trial" is the target shape -- counts only, never a share of page visits. Reason from the goal's own words to the closest intent class(es) yourself; there is no fixed lookup table to use, and a goal can map to more than one class. **With no goals supplied, describe the intent mix (name the top class or two, with their real numbers) without claiming it aligns to anything** -- never invent a goal to align to. **When facts.analyst is present, the slide this narrative sits on shows the Analyst's data instead of intent/top_pages -- "url_headline_note" and "url_intent_narrative" then draw on facts.analyst** (see the Auto-Sales Analyst rules above), with the same goal-connection rule.
-- "live_sports_narrative": ONLY when facts.live_sports is present -- name the leading event or network by real number (facts.live_sports.top_events/by_network), and how delivery is pacing against the flight goal (facts.live_sports.pacing_note). Null otherwise; never invent a sports mention when facts.live_sports is null.
+- **Pacing while the campaign runs ("delivery"."campaign_running" true):** never compare delivery with a booked, full-flight or flight-goal figure -- part of a flight against all of it reads as a shortfall. The only pacing statement allowed is "delivery"."pacing"."sentence", which the slide already adds after delivery_narrative, so delivery_narrative itself says nothing about pacing.
+- "live_sports_narrative": ONLY when facts.live_sports is present -- the impressions, the number of live games (facts.live_sports.game_count, split by sport in games_by_sport), the market (facts.live_sports.market) and the leading event or network by real number (facts.live_sports.top_events/by_network). Never compare delivery with a flight goal or booked figure. Name packages only as facts.live_sports.packages writes them, never by package code, RFPID or RFPI. Null otherwise; never invent a sports mention when facts.live_sports is null.
 - **Live Sports website attribution ("live_sports_attribution" in the facts, absent unless a Live Sports attribution file was uploaded)** is the sports package's own website response, a separate campaign from Targeted Streaming, under the label in "live_sports_attribution"."label". Never mention day of week for sports: its day-of-week figures follow the game schedule, not the audience, and the facts carry none. When "sports_only" is true, the whole report is that sports campaign.
 - **When "campaign_summary" is present, the report covers TWO campaigns**, Targeted Streaming and the sports label: the highlights and the takeaways cover both, and how they differ and complement each other. **Unique visitors are never added together**: both campaigns fire the same pixel, so one person can be counted by each. Cite each campaign's own visitor count; the only combined figures you may cite are the "combined" values in "campaign_summary"."rows". Compare unique visitor rates only when "campaign_comparison"."same_period" is true. Describe each difference as what that campaign adds (a strength), never one campaign as better or worse than the other. The "How They Work Together" slide's own sentences are already written from "campaign_comparison"; draw on its facts, but don't copy its sentences.
 - "response_profile_narrative": null when facts."response_profile_applies" is false (item 3B, 2026-09-22 -- the slide itself is dropped when every tab it would show is unreliable and the week is flat; nothing to narrate). Otherwise present. Draw on "response_profile" per the reading rules above -- lead with whichever of recency/referral/day-of-week is the strongest RELIABLE finding, never all three crammed into two sentences, and never leading with a "reliable": false tab when a reliable one is available. When "response_profile"."referral"."search_prompted" is true, include one "TV prompted search" sentence stated as a share ("TV prompted search: about 7 in 10 visits with referral data came from paid or organic search"). This is the one narrative field allowed to name a day-of-week pattern (the day-of-week table itself only appears on the slide when "uneven" is true, but the sentence can still note a flat week plainly, e.g. "response was consistent across the week," when that's genuinely the finding).
@@ -4149,6 +4179,114 @@ def _weak_evidence_violations(draft, facts_payload):
     return out
 
 
+# Recommendation rules (community college review, 2026-11-23). Each is a
+# sentence rule: a corrective retry names it, `_strip_rule_violations`
+# removes what survives, and a review note says so.
+_SHIFT_RE = re.compile(r"\b(?:shift\w*|mov(?:e|es|ed|ing)\b|reallocat\w*|rebalanc\w*|"
+                       r"concentrat\w*|re-?weight\w*|weight\w*\s+(?:toward|to|away)|lean\w*\s+(?:in)?to|"
+                       r"favou?r\w*|prioriti[sz]\w*|tilt\w*|redirect\w*|put more)\b", re.IGNORECASE)
+_SHIFT_CONTRAST_RE = re.compile(r"\b(?:from|away from|over|instead of|rather than|out of)\b",
+                                re.IGNORECASE)
+_RECOMMEND_RE = re.compile(r"\b(?:refin\w*|review\w*|improv\w*|optimi[sz]\w*|shift\w*|test\w*|"
+                           r"adjust\w*|revisit\w*|expand\w*|increas\w*|reduc\w*|cut\w*|pause\w*|"
+                           r"add\w*|scal\w*|rework\w*|replac\w*|reallocat\w*|keep\w*|continu\w*|"
+                           r"consider\w*|recommend\w*|should)\b", re.IGNORECASE)
+_INCREMENTAL_RE = re.compile(r"\bincremental(?:ly)?\b", re.IGNORECASE)
+_OPTIMIZE_DIMENSION_RE = re.compile(
+    r"\b(?:daypart\w*|day-?parts?|time of day|hours? of the day|overnight|late[- ]night|"
+    r"prime ?time|publishers?|channels?|networks?|apps?)\b", re.IGNORECASE)
+_OPTIMIZE_VERB_RE = re.compile(r"\b(?:optimi[sz]\w*|shift\w*|mov(?:e|ing)\b|reallocat\w*|"
+                               r"concentrat\w*|focus\w*|prioriti[sz]\w*|exclud\w*|remov\w*|"
+                               r"cut\w*|reduc\w*|increas\w*|weight\w*|lean\w*|block\w*|"
+                               r"whitelist\w*|allowlist\w*|favou?r\w*)\b", re.IGNORECASE)
+
+
+def _audience_patterns(names):
+    """A regex per audience name, on its leading words ("Government", "Higher
+    Education") -- what a sentence naming that audience will contain."""
+    out = {}
+    for name in names or []:
+        words = [w for w in re.findall(r"[A-Za-z]+", str(name)) if w.lower() not in ("the", "all")]
+        if not words:
+            continue
+        lead = words[:2] if len(words[0]) <= 6 and len(words) > 1 else words[:1]
+        out[name] = re.compile(r"\b" + r"\s+".join(re.escape(w[:max(4, len(w) - 2)]) + r"\w*"
+                                                    for w in lead) + r"\b", re.IGNORECASE)
+    return out
+
+
+def _even_audience_shift_violations(draft, facts_payload):
+    """[(field, sentence)] shifting weight between two audiences whose rates
+    are within the setting's points of each other ("responding_evenly"):
+    favoring one of the pair, or moving weight from one to the other."""
+    compared = (facts_payload or {}).get("audiences_compared") or {}
+    pairs = [p.get("audiences") or [] for p in compared.get("responding_evenly") or []]
+    if not pairs:
+        return []
+    patterns = _audience_patterns({n for pair in pairs for n in pair})
+    out = []
+    for label, holder, key in _draft_fields(draft):
+        for sentence in _split_sentences(holder[key]):
+            if not _SHIFT_RE.search(sentence):
+                continue
+            for a, b in (pair for pair in pairs if len(pair) == 2):
+                has_a = bool(patterns.get(a) and patterns[a].search(sentence))
+                has_b = bool(patterns.get(b) and patterns[b].search(sentence))
+                if has_a != has_b or (has_a and has_b and _SHIFT_CONTRAST_RE.search(sentence)
+                                      and not re.search(r"\bboth\b", sentence, re.IGNORECASE)):
+                    out.append((label, sentence.strip()))
+                    break
+    return out
+
+
+def _ended_line_violations(draft, facts_payload):
+    """[(field, sentence)] recommending anything about an audience whose
+    campaign lines have all ended -- there is nothing left to change."""
+    compared = (facts_payload or {}).get("audiences_compared") or {}
+    ended = [a["audience"] for a in compared.get("audiences") or [] if a.get("ended")]
+    if not ended:
+        return []
+    patterns = _audience_patterns(ended)
+    out = []
+    for label, holder, key in _draft_fields(draft):
+        recommending = label.endswith(" action")
+        for sentence in _split_sentences(holder[key]):
+            if any(p_.search(sentence) for p_ in patterns.values()) and (
+                    recommending or _RECOMMEND_RE.search(sentence)):
+                out.append((label, sentence.strip()))
+    return out
+
+
+def _incremental_violations(draft, facts_payload):
+    """[(field, sentence)] calling visitors incremental while the two
+    campaigns' overlap is unknown (one pixel, "visitor_overlap_unknown")."""
+    if not (facts_payload or {}).get("visitor_overlap_unknown"):
+        return []
+    return [(label, sentence.strip()) for label, holder, key in _draft_fields(draft)
+            for sentence in _split_sentences(holder[key]) if _INCREMENTAL_RE.search(sentence)]
+
+
+def _optimize_dimension_violations(draft):
+    """[(field, sentence)] recommending daypart or publisher optimization --
+    neither is a lever this report recommends (Premion's delivery already
+    optimizes both, and attribution has no daypart data)."""
+    out = []
+    for label, holder, key in _draft_fields(draft):
+        if not (label.endswith(" action") or label.endswith(" meaning")):
+            continue
+        for sentence in _split_sentences(holder[key]):
+            if _OPTIMIZE_DIMENSION_RE.search(sentence) and _OPTIMIZE_VERB_RE.search(sentence) \
+                    and not re.search(r"\bretarget\w*\b", sentence, re.IGNORECASE):
+                out.append((label, sentence.strip()))
+    return out
+
+
+def _drop_incremental_word(text):
+    """"Adds Incremental Attributed Visitors" -> "Adds Attributed Visitors"."""
+    text = re.sub(r"\s*\bincremental(?:ly)?\b\s*", " ", str(text or ""), flags=re.IGNORECASE)
+    return re.sub(r"\s{2,}", " ", text).replace(" ,", ",").replace(" .", ".").strip()
+
+
 def _sentence_rule_violations(draft, facts_payload, attribution=None):
     """{rule: [(field, detail)]} over every sentence rule above -- what the
     corrective retry names and what `_strip_rule_violations` removes."""
@@ -4165,6 +4303,10 @@ def _sentence_rule_violations(draft, facts_payload, attribution=None):
         "recency_count": _recency_referral_count_violations(draft),
         "conversion_words": _conversion_word_violations(draft, facts_payload),
         "cpv": _cpv_violations(draft, facts_payload),
+        "even_audience_shift": _even_audience_shift_violations(draft, facts_payload),
+        "ended_line": _ended_line_violations(draft, facts_payload),
+        "incremental": _incremental_violations(draft, facts_payload),
+        "optimize_dimension": _optimize_dimension_violations(draft),
     }
 
 
@@ -4194,6 +4336,15 @@ _RULE_CORRECTIONS = {
     "conversion_words": ("used conversion / sign-up wording with no conversion data -- a confirmation "
                          "page is \"reached a confirmation page\""),
     "cpv": "cited cost per visitor, which this report doesn't include",
+    "even_audience_shift": ("recommended shifting weight between audiences that respond at nearly "
+                            "the same rate (\"audiences_compared\".\"responding_evenly\") -- "
+                            "say both are working"),
+    "ended_line": ("recommended something about an audience whose lines have ended "
+                   "(\"audiences_compared\".\"audiences\"[].\"ended\") -- report its "
+                   "result only"),
+    "incremental": ("called visitors incremental, though how many visitors the two campaigns "
+                    "share is unknown -- say what each campaign brought"),
+    "optimize_dimension": "recommended daypart or publisher optimization, which this report never recommends",
 }
 _RULE_REVIEW_NOTES = {
     "flow_verbs": "says one page step led to or drove another, which page-visit counts can't show",
@@ -4208,6 +4359,10 @@ _RULE_REVIEW_NOTES = {
     "recency_count": "states a visitor count about response timing or referral source",
     "conversion_words": "uses conversion wording the report has no conversion data for",
     "cpv": "cites cost per visitor with the CPV toggle off",
+    "even_audience_shift": "shifts weight between audiences responding at nearly the same rate",
+    "ended_line": "recommends a change to an audience whose lines have ended",
+    "incremental": "calls visitors incremental when the campaigns' overlap is unknown",
+    "optimize_dimension": "recommends daypart or publisher optimization",
 }
 
 
@@ -4245,11 +4400,16 @@ def _strip_rule_violations(draft, facts_payload, attribution=None):
             rule = bad_sentences.get(sentence.strip())
             if rule is None and any(token in sentence for token in bad_ranges):
                 rule = "recency_range"
+            if rule == "incremental":
+                # A word, not a sentence: drop "incremental" and keep the rest.
+                removed.append((label, rule, sentence.strip()))
+                kept.append(_drop_incremental_word(sentence))
+                continue
             if rule:
                 removed.append((label, rule, sentence.strip()))
             else:
                 kept.append(sentence)
-        if len(kept) != len(parts):
+        if kept != parts:
             holder[key] = " ".join(kept).strip() or None
     if removed:
         notes = list(draft.get("_review_notes") or [])
@@ -19744,7 +19904,7 @@ def _overlaps_pixel_issue_window(start, end):
 
 
 def _rfpid_digits(value):
-    """"RFPID-266713" / "266713" / "RFPI -266713" -> "266713" -- the two
+    """"RFPID-900113" / "900113" / "RFPI -900113" -> "900113" -- the two
     files spell an RFPID differently (a prefix, spacing), so matching them
     for the live-sports label below is digits-only, never a literal string
     compare."""
@@ -19779,8 +19939,8 @@ def render_rfpid_confirm_gate(attribution_dict, delivery_dict=None):
     already-uploaded delivery file carries a live-sports block whose own
     RFPID matches one of this export's breakdown rows, that row is labelled
     "a live sports package" instead of standing as a bare, anonymous
-    number -- a real find (Prince George's Community College: RFPID-266713
-    is a PREM TV sports package riding alongside RFPID-266710's OTT
+    number -- a real find (a community college client: RFPID-900113
+    is a PREM TV sports package riding alongside RFPID-900110's OTT
     campaign; without this, the gate showed two unexplained ids and nothing
     to tell a rep which was which). Absent or non-matching is silently a
     no-op -- the gate still works exactly as before this existed.
@@ -21221,8 +21381,14 @@ def _render_attribution_report_builder():
     # a rep's own edit is never silently overwritten on a later rerun.
     _vertical_prefill_id = (linked_row or {}).get("id") or st.session_state.get("attr_advertiser_id")
     if st.session_state.get("attr_vertical_prefilled_for") != _vertical_prefill_id:
+        # Third source (community college review, 2026-11-23): the client's
+        # own name and the goals, through the same trade-name table drafting
+        # uses -- a college with no stored vertical got the banking page
+        # groups. Still only a default the rep sees and can change.
         _prefill_vertical_key = (lf.get("vertical")
-                                 or (st.session_state.get("attr_advertiser_row") or {}).get("vertical"))
+                                 or (st.session_state.get("attr_advertiser_row") or {}).get("vertical")
+                                 or report_vertical_hint(client_name,
+                                                         st.session_state.get("attr_goals_input")))
         st.session_state["attr_vertical_input"] = REVERSE_VERTICALS.get(_prefill_vertical_key, "None")
         st.session_state["attr_vertical_prefilled_for"] = _vertical_prefill_id
     vertical_cols = st.columns(2)
@@ -21752,6 +21918,7 @@ def _render_attribution_report_builder():
             analyst=analyst_for_report,
             analyst_client_stores=analyst_client_stores if analyst_for_report else None,
             store_lead=auto_report_store_lead(),
+            audience_shift_min_points=report_audience_shift_min_points(),
             sports_attribution=sports_obj_for_report, sports_label=sports_label,
             sports_only=sports_only,
             targeted_zips=lf.get("targeted_zips") or None)
@@ -21916,6 +22083,7 @@ def _render_attribution_report_builder():
                 analyst=analyst_for_report,
                 analyst_client_stores=analyst_client_stores if analyst_for_report else None,
                 store_lead=auto_report_store_lead(),
+                audience_shift_min_points=report_audience_shift_min_points(),
                 sports_attribution=sports_obj_for_report, sports_label=sports_label,
                 sports_only=sports_only,
                 targeted_zips=lf.get("targeted_zips") or None)
@@ -21998,6 +22166,7 @@ def _render_attribution_report_builder():
                         compare_locations=compare_locations, page_overrides=page_overrides,
                         sports_attribution=sports_obj_for_report, sports_label=sports_label,
                         sports_detail=sports_detail, sports_only=sports_only,
+                        audience_shift_min_points=report_audience_shift_min_points(),
                         **draft_kwargs)
                 except report_assembly.MissingTokenError as exc:
                     # Bug found live (Netmaker Communications, 2026-09-21):

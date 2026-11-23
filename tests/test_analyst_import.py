@@ -816,10 +816,16 @@ PRECHANGE_ALLOWED_CHANGES = {
     "AUTO Ford Intenders": "Ford Intenders",
     "AUTO Make Chevrolet": "Make Chevrolet",
     "AUTO Make Lincoln": "Make Lincoln",
+    # ZIP areas come from the postal lookup table, not the nearest Census
+    # place (community college review, 2026-11-23).
+    "Herndon": "Chantilly",
+    "Leesburg": "Ashburn",
+    "Vienna": "McLean",
 }
 # ...and the one in-sentence change: Look-to-Book is a rate, not a speed
 # (Matt, 2026-10-27), so the new-vs-used sentence and its payload key changed.
 PRECHANGE_ALLOWED_PHRASES = {"Used inventory is moving fastest:": "Used vehicles sold at a higher rate:",
+                             "20151 (Herndon)": "20151 (Chantilly)",
                              # Currency in prose is rounded; tiles keep the exact figure (2026-10-27).
                              "Est. value sold: $39,168,431.": "Est. value sold: $39.2M.",
                              # Several audiences: the default bullet names the strongest by

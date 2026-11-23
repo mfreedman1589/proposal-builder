@@ -188,6 +188,7 @@ LOCAL_ONLY = {
     "test_avails_plan_basis.py": (CLIENT,),
     "test_avails_reach.py": (CLIENT, DATA),
     "test_broadcast_e2e.py": (CLIENT,),
+    "test_college_report_real.py": (CLIENT, DECK),
     "test_case_study_import.py": (CLIENT,),
     "test_draft_group_ownership.py": (CLIENT,),
     "test_draft_regression.py": (CLIENT, DECK, DATA),  # Wide Orbit file; brochure-only segments; vault

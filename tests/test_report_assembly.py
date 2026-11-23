@@ -551,15 +551,15 @@ def check_phase4_override_plumbing(rep):
              default_dimension in text2)
 
 
-DELIVERY_PGCC = REPO / "Premion OTT (2).xlsx"
+DELIVERY_SPORTS = REPO / "Premion OTT (2).xlsx"
 
 
 def check_live_sports(rep):
     """Live sports as a distinct block inside a delivery workbook (2026-09-08
-    addition) -- a real Prince George's Community College export, RFPID-
-    266713 (a PREM TV live-sports package) riding inside the same workbook
-    as RFPID-266710's OTT campaign. **Cross-paired with MW's real attribution
-    file on purpose** -- there is no real PGCC attribution export on hand,
+    addition) -- a real community college export, RFPID-
+    900113 (a PREM TV live-sports package) riding inside the same workbook
+    as RFPID-900110's OTT campaign. **Cross-paired with MW's real attribution
+    file on purpose** -- there is no real attribution export for that client on hand,
     and this project's own rule (see this file's own header) is never to
     fabricate a fixture; pairing two genuinely real exports from different
     campaigns is honest about what's being tested (the sports-block
@@ -576,13 +576,13 @@ def check_live_sports(rep):
     reason otherwise; this activates automatically the moment Matt's
     template update lands, no test change required.
     """
-    print("\nLive sports block -- Prince George's Community College delivery export")
-    for path in (TEMPLATE, ATTRIBUTION_MW, DELIVERY_PGCC):
+    print("\nLive sports block -- a community college client delivery export")
+    for path in (TEMPLATE, ATTRIBUTION_MW, DELIVERY_SPORTS):
         if not path.exists():
             rep.skip(f"{path.name} not present")
             return
     attribution = ai.parse_attribution_export(str(ATTRIBUTION_MW))
-    delivery = ai.parse_delivery_export(str(DELIVERY_PGCC))
+    delivery = ai.parse_delivery_export(str(DELIVERY_SPORTS))
     rep.check("this fixture genuinely carries a live-sports block "
              "(otherwise this proves nothing)",
              ra.live_sports_applies(delivery), delivery.live_sports)
@@ -602,14 +602,16 @@ def check_live_sports(rep):
     ls_facts = facts.get("live_sports")
     rep.check("facts payload carries a live_sports section", bool(ls_facts))
     if ls_facts:
-        rep.check("live_sports facts carry the real package type",
-                 ls_facts["package_type"] == delivery.live_sports.package_type)
-        rep.check("live_sports pacing note matches Matt's own example shape",
-                 ls_facts["pacing_note"] == f"{delivery.live_sports.delivered_impressions:,} of "
-                                            f"{delivery.live_sports.flight_goal:,}",
-                 ls_facts["pacing_note"])
+        rep.check("live_sports facts carry the packages by their client-facing names",
+                 ls_facts["packages"] == ai.plain_package_names(delivery.live_sports.package_type))
+        # Community college review, 2026-11-23: a full-flight goal against
+        # mid-flight delivery reads as a shortfall -- the count of live games
+        # replaced Matt's original "55,674 of 625,000" pacing tile.
+        rep.check("live_sports facts carry the game count, never a flight goal",
+                 ls_facts["game_count"] == len(delivery.live_sports.games())
+                 and "flight_goal" not in ls_facts and "pacing_note" not in ls_facts, ls_facts)
 
-    out_path = REPO / "tests" / "_manual_output" / "PGCC_live_sports.pptx"
+    out_path = REPO / "tests" / "_manual_output" / "college_live_sports.pptx"
     out_path.parent.mkdir(exist_ok=True)
     path, warnings = ra.build_report_deck(
         str(TEMPLATE), attribution, delivery, str(out_path),
@@ -629,11 +631,11 @@ def check_live_sports(rep):
     ls = delivery.live_sports
     rep.check("the sports package's own delivered figure appears on the slide",
              f"{ls.delivered_impressions:,}" in text)
-    rep.check("the pacing note's flight-goal figure appears",
-             f"{ls.flight_goal:,}" in text)
-    top_event = max(ls.events, key=lambda e: e.delivered_impressions)
-    rep.check("the top event by impressions appears in the event table",
-             top_event.event in text)
+    rep.check("no flight-goal figure on the slide; the live-game count instead",
+             f"{ls.flight_goal:,}" not in text and "Live games" in text)
+    top_event = ls.games()[0]
+    rep.check("the top game by impressions appears in the event table",
+             ai.event_display_name(top_event.event) in text)
     rep.check("a single-league export has NO league breakdown table "
              "(SportsByLeagueTable deleted, matching the single-value-"
              "dimension rule elsewhere)",
@@ -1838,10 +1840,14 @@ def check_zip_area_fallback_and_drop(rep):
     # to the DMA/market name only when no place resolves -- this zip used
     # to assert the DMA name directly; "Washington" (the place) is now the
     # correct, MORE specific answer for a zip this central.
+    # Community college review, 2026-11-23: the place is the ZIP's POSTAL
+    # city (zip_cities.json.gz), not the nearest Census place -- a DC ZIP
+    # reads "Washington, DC", and 20149, which has no ZCTA centroid, is
+    # still a postal ZIP (Ashburn) rather than a market fallback.
     rep.check("20001 (a normal, resolvable zip) resolves to a real place, not blank",
-             by_zip.get("20001", {}).get("area") == "Washington", by_zip.get("20001"))
-    rep.check("20149 (no county, but its prefix agrees) gets the market fallback, "
-             "never a blank Area cell", by_zip.get("20149", {}).get("area") == "Washington-Hagerstown",
+             by_zip.get("20001", {}).get("area") == "Washington, DC", by_zip.get("20001"))
+    rep.check("20149 (no county, but a postal ZIP) gets its postal city, "
+             "never a blank Area cell", by_zip.get("20149", {}).get("area") == "Ashburn",
              by_zip.get("20149"))
     rep.check("00000 (a prefix no real zip anywhere shares) is DROPPED, not shown blank",
              "00000" not in by_zip and "00000" in dropped, (by_zip, dropped))
