@@ -930,6 +930,7 @@ _LABEL_ACRONYMS = {
     "atm", "apr", "heloc", "ira", "hsa", "fsa", "suv", "vin", "cpa", "dui", "dwi", "llc", "ada",
     "nfl", "ncaa", "usa", "dc", "ev", "ac", "hr", "pga", "mba", "phd", "ce", "cte", "esol",
     "aas", "aa", "aos", "bas", "bsw", "msw", "lmsw", "ccna", "dmv",
+    "gmc", "cdjr", "cjdr", "bmw", "vw",
 }
 _LABEL_ACRONYM_PLURALS = {"faqs": "FAQs", "cnas": "CNAs", "lpns": "LPNs", "rns": "RNs",
                           "suvs": "SUVs", "evs": "EVs", "atms": "ATMs", "iras": "IRAs"}
@@ -997,6 +998,119 @@ def _bare_segment(segment):
             and seg not in _GENERIC_PATH_WRAPPERS)
 
 
+# Vehicle brands a dealer's URLs run together ("tysonschevygmc"): split on,
+# and cased by `_label_word` (GMC, CDJR, BMW, VW are in _LABEL_ACRONYMS).
+_LABEL_BRANDS = {"chevy", "chevrolet", "gmc", "cdjr", "cjdr", "ford", "toyota", "honda", "nissan",
+                 "hyundai", "kia", "subaru", "mazda", "jeep", "dodge", "chrysler", "ram", "buick",
+                 "cadillac", "lincoln", "bmw", "audi", "vw", "volkswagen", "lexus", "acura",
+                 "infiniti", "volvo", "mitsubishi", "genesis", "porsche", "mercedes", "benz",
+                 "fiat", "jaguar", "mini"}
+# Words a page label may hold even when the site never writes them apart.
+_KNOWN_LABEL_WORDS = (set(_COMMON_PAGE_WORDS) | _LABEL_BRANDS | _READABLE_SHORT_SEGMENTS
+                      | {"campaign", "landing", "inventory", "used", "search", "vehicle", "vehicles",
+                         "location", "locations", "trade", "sell", "buy", "finance", "lease",
+                         "parts", "certified", "staff", "work", "with", "under", "all", "and",
+                         "the", "for", "our", "your", "you", "us", "my", "of", "to", "in", "at",
+                         "map", "buy", "car", "new", "now", "pre", "own", "via", "all"})
+# An ID, not a word: a VIN, a hash, a long number ("1g1yu3d65g5611106").
+# Letters and digits interleaved, or a long number; a word then a number
+# ("america250", "sierra1500") is a name, not an ID.
+_ID_TOKEN_RE = re.compile(r"^(?=[a-z0-9]{6,}$)(?:[a-z]*\d+[a-z]+\d|\d+[a-z]+[a-z]*\d)[a-z0-9]*$"
+                          r"|^\d{6,}$", re.IGNORECASE)
+_CAMPAIGN_PATH_RE = re.compile(r"campaign|landing|(?:^|/)lp(?:/|$|[-_])|promo", re.IGNORECASE)
+
+
+def _split_known(text, words, min_len=3):
+    """`text` split wholly into `words` with the fewest parts, or None."""
+    text = text.lower()
+    best = {0: []}
+    for i in range(len(text)):
+        if i not in best:
+            continue
+        for j in range(len(text), i, -1):
+            part = text[i:j]
+            if part in words and (len(part) >= min_len or part in _LABEL_BRANDS
+                                  or part in _LABEL_ACRONYMS):
+                if j not in best or len(best[j]) > len(best[i]) + 1:
+                    best[j] = best[i] + [part]
+    return best.get(len(text))
+
+
+# Brands that split a run-together store name on their own; the others
+# ("ford", "ram", "kia") end ordinary names ("Stratford", "Cranford") and
+# split only beside a second brand ("...chevygmc").
+_STRONG_BRANDS = {"chevy", "chevrolet", "gmc", "cdjr", "cjdr", "toyota", "honda", "nissan", "hyundai",
+                  "subaru", "mazda", "chrysler", "cadillac", "volkswagen", "lexus", "acura",
+                  "infiniti", "mitsubishi", "bmw", "vw"}
+
+
+def _token_label(token, vocab, whole=False):
+    """(label, readable) for one hyphen-separated URL token: a known word as
+    it is; a whole segment run together split as before ("newspecials" ->
+    "New Specials"); a store name run into brand words ("clarksvillechevygmc"
+    -> "Clarksville Chevy GMC"); an ID, or a word behind a stray code
+    ("fdcampaign"), is not readable."""
+    low = token.lower()
+    if not low.isalnum():
+        return _label_title(token), True
+    if low.isdigit():
+        # A number in words is a number ("awarded-870000-..."); a segment
+        # that is only a long number is an ID.
+        return token, not (whole and len(low) >= 6)
+    if _ID_TOKEN_RE.match(low):
+        return token, False
+    if not low.isalpha() or low in _KNOWN_LABEL_WORDS or low in _LABEL_ACRONYMS:
+        return _label_word(token), True
+    words = (set(vocab or ()) | _KNOWN_LABEL_WORDS) - {low}
+    if whole and len(low) >= 8:
+        # The site's own words first, longest match first, as before; then
+        # only everyday words, fewest parts ("newspecials" -> "New Specials",
+        # where "news" first leaves "pecials").
+        split = _split_words(low, words)
+        if " " in split:
+            return split, True
+        parts = _split_known(low, _KNOWN_LABEL_WORDS)
+        if parts and len(parts) > 1:
+            return " ".join(_label_word(w) for w in parts), True
+    if len(low) >= 7:
+        # A store name ahead of brand words ("tysons" + chevy gmc).
+        for i in range(4, len(low) - 1):
+            tail = _split_known(low[i:], _LABEL_BRANDS, min_len=2)
+            if tail and (len(tail) >= 2 or tail[0] in _STRONG_BRANDS):
+                return " ".join([_label_word(low[:i])] + [_label_word(w) for w in tail]), True
+    if len(low) >= 6 and token == low:   # "TDClient": capitals the site wrote on purpose
+        # A known word behind a stray code of 2-3 consonants ("fd" + campaign);
+        # never a plural or suffix ("trucks", "finder"), never one letter
+        # ("p" + lease).
+        for n in (2, 3):
+            word, code = low[n:], low[:n]
+            if len(word) >= 4 and word in words and code not in words \
+                    and code not in _LABEL_ACRONYMS and not set(code) & set("aeiouy"):
+                return token, False
+    return _label_word(token), True
+
+
+def _segment_label(segment, vocab=None):
+    """(label, readable) for one path segment; see `_token_label`. An ID
+    beside real words is a tracking leftover and is dropped ("...-gt-<VIN>");
+    a plain number stays ("donates-250000")."""
+    seg = re.sub(r"-{2,}", " & ", str(segment or ""))
+    seg = re.sub(r"\s+", " ", seg.replace("-", " ").replace("_", " ")).strip()
+    tokens = [t for t in seg.split(" ") if t]
+    worded = [t for t in tokens if t.isdigit() or not _ID_TOKEN_RE.match(t)]
+    if any(t.isalpha() and len(t) >= 3 for t in worded) and len(worded) < len(tokens):
+        tokens = worded
+    out, readable = [], True
+    for token in tokens:
+        if token == "&":
+            out.append(token)
+            continue
+        label, ok = _token_label(token, vocab, whole=len(tokens) == 1)
+        readable = readable and ok
+        out.append(label)
+    return " ".join(out), readable
+
+
 def _segment_title(segment, vocab=None):
     """"records--registration" -> "Records & Registration" (a CMS writes "&"
     as a double hyphen); "enrollmentsteps" -> "Enrollment Steps" when the
@@ -1024,8 +1138,44 @@ def _path_label(path, vocab=None, hub_label=None):
         segments = segments[1:]
         if len(segments) == 1 and _bare_segment(segments[0]):
             return path
-    titled = [_segment_title(s, vocab) for s in segments]
+    if len(segments) > 1 and _ID_TOKEN_RE.match(segments[-2]) and len(segments[-1]) <= 3:
+        return None                      # "/inventory/<VIN>/cta": a code under an ID
+    shown = [segments[0]] if len(segments) == 1 else [segments[0], segments[-1]]
+    titled = [_segment_label(seg, vocab) for seg in shown]
+    if not all(ok for _, ok in titled):
+        return None                      # a raw slug: page_labels falls back
+    titled = [label for label, _ in titled]
     return titled[0] if len(titled) == 1 else f"{titled[0]} / {titled[-1]}"
+
+
+# A 17-character VIN (no I, O or Q) in a vehicle page's address.
+_VIN_RE = re.compile(r"(?<![a-z0-9])(?=[a-hj-npr-z0-9]*\d)[a-hj-npr-z0-9]{17}(?![a-z0-9])", re.IGNORECASE)
+
+
+def _vin_vehicle_label(url):
+    """The vehicle a page with a VIN in its address shows, or None (a year
+    in a news story's address is not a vehicle)."""
+    return _auto_vehicle_label(url) if _VIN_RE.search(_page_source_path(url)) else None
+
+
+def slug_fallback_label(url, vocab=None):
+    """A page whose address reads as no words ("Fdcampaign Do", a VIN):
+    the vehicle it shows, "Campaign landing page" for a campaign URL, its
+    readable folder ("Inventory page"), else "Website page" -- never the raw
+    slug (Matt, 2026-11-24). The page's own title, once read, wins over all
+    of these (`page_rows`)."""
+    vehicle = _vin_vehicle_label(url)
+    if vehicle:
+        return vehicle
+    path = _page_source_path(url)
+    if _CAMPAIGN_PATH_RE.search(path):
+        return "Campaign landing page"
+    for seg in [_PAGE_FILE_EXT_RE.sub("", x) for x in path.split("/") if x][:-1]:
+        label, ok = _segment_label(seg, vocab)
+        if ok and any(c.isalpha() for c in seg) and not _bare_segment(seg) \
+                and seg.lower() not in _GENERIC_PATH_WRAPPERS:
+            return f"{label} page"
+    return "Website page"
 
 
 def _hub_labels(paths, vocab=None):
@@ -1050,6 +1200,11 @@ def _hub_labels(paths, vocab=None):
 
 
 def page_labels(urls, extra_words=()):
+    """{page_key: label}; see `page_labels_with_slugs`."""
+    return page_labels_with_slugs(urls, extra_words)[0]
+
+
+def page_labels_with_slugs(urls, extra_words=()):
     """{page_key: label} for every page in `urls` -- a path-derived label,
     qualified by the subdomain only where two different pages would
     otherwise read the same (two sites' homepages: "Homepage" and
@@ -1063,7 +1218,35 @@ def page_labels(urls, extra_words=()):
     for u in urls:
         source.setdefault(_page_key(u), _page_source_path(u))
     hubs = _hub_labels({k[1] for k in keys}, vocab)
-    base = {k: _path_label(source.get(k) or k[1], vocab, hubs.get(k[1])) for k in keys}
+    url_of = {}
+    for u in urls:
+        url_of.setdefault(_page_key(u), u)
+    base, slugs, fallback = {}, set(), set()
+    for k in keys:
+        label = _path_label(source.get(k) or k[1], vocab, hubs.get(k[1]))
+        if label is None:             # the address reads as no words
+            label = slug_fallback_label(url_of[k], vocab)
+            fallback.add(k)
+            # A vehicle page is named by its vehicle; anything else wants
+            # its own title read.
+            if label != _vin_vehicle_label(url_of[k]):
+                slugs.add(k)
+        base[k] = label
+    # Two pages a fallback would name alike: each wants its title, and
+    # until one is read they're numbered so no two rows read the same.
+    groups = {}
+    for k in sorted(fallback):
+        if k in slugs:                # vehicle pages share their model's name, as the Analyst's do
+            groups.setdefault(base[k], []).append(k)
+    for label, members in groups.items():
+        taken = any(v == label for kk, v in base.items() if kk not in fallback)
+        if len(members) + taken < 2:
+            continue
+        for n, k in enumerate(members, 2 if taken else 1):
+            slugs.add(k)
+            if n > 1:
+                base[k] = f"{label} ({n})"
+
     counts = {}
     for label in base.values():
         counts[label] = counts.get(label, 0) + 1
@@ -1074,7 +1257,7 @@ def page_labels(urls, extra_words=()):
             if words:
                 label = f"{words} homepage" if label == "Homepage" else f"{label} ({words})"
         out[key] = label
-    return out
+    return out, slugs
 
 
 def page_rows(attribution, vertical=None):
@@ -1096,14 +1279,21 @@ def page_rows(attribution, vertical=None):
     # (a "Bright Scholarship" spot -> "/go/brightscholarship").
     creative_words = [w for c in (getattr(attribution, "by_creative", None) or [])
                       for w in re.findall(r"[A-Za-z]{3,}", str(c.label))]
-    labels = page_labels(list(url_for.values()), extra_words=creative_words)
+    labels, slugs = page_labels_with_slugs(list(url_for.values()), extra_words=creative_words)
     if vertical == "auto":
         for key, url in url_for.items():
             intent = classify_url_intent(url, "auto")
             labels[_page_key(url)] = ((_auto_vehicle_label(url) if intent.endswith("_vdp") else None)
                                       or url_intent_label(intent))
-    rows = [{"key": k, "url": url_for[k], "label": labels[_page_key(url_for[k])], "visitors": v}
-            for k, v in by_key.items()]
+    # A page whose address reads as no words takes its own title once the
+    # stage classifier has read it ("slug": the classifier should read it).
+    titles = (getattr(attribution, "page_stages", None) or {}).get("titles") or {}
+    rows = []
+    for k, v in by_key.items():
+        slug = _page_key(url_for[k]) in slugs
+        title = titles.get(page_stages.page_id(k)) if slug else None
+        rows.append({"key": k, "url": url_for[k], "label": title or labels[_page_key(url_for[k])],
+                     "visitors": v, **({"slug": True} if slug and not title else {})})
     return sorted(rows, key=lambda r: (-r["visitors"], r["label"]))
 
 
@@ -2487,7 +2677,7 @@ def _classify_auto_url(url):
 
 _AUTO_LABEL_JUNK = {"new", "used", "preowned", "inventory", "parts", "service", "finance",
                     "incentives", "offers", "suv", "truck", "coupe", "sedan", "vehicle",
-                    "vehicles", "htm", "html", "aspx"}
+                    "vehicles", "htm", "html", "aspx", "cta"}
 
 
 def _auto_vehicle_label(url):
@@ -10539,9 +10729,13 @@ def page_stages_payload(result):
     page_stages.classify_site result."""
     if not result:
         return None
+    titles = {pid: e["title"] for pid, e in ((result.get("map") or {}).get("pages") or {}).items()
+              if e.get("title")}
+    titles.update({pid: t for pid, t in (result.get("fetched") or {}).items() if t})
     return {"labels": dict(result["labels"]),
             "pages": {page_stages.page_id(k): s for k, s in result["stage_of"].items()},
-            "vertical": result.get("vertical")}
+            "vertical": result.get("vertical"),
+            **({"titles": titles} if titles else {})}
 
 
 def page_stages_active(attribution):

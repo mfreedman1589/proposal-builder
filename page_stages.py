@@ -497,7 +497,9 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
 
     # Opaque URLs: read the page title first (in parallel, capped).
     fetched, failed_fetch = {}, set()
-    opaque = [r for r in todo if is_opaque_path(r["key"][1])][:MAX_TITLE_FETCHES]
+    # ... and a page whose address reads as no words (report_assembly marks
+    # it "slug"), so its title can name it on the slides.
+    opaque = [r for r in todo if is_opaque_path(r["key"][1]) or r.get("slug")][:MAX_TITLE_FETCHES]
     if opaque and fetch:
         # The whole step is bounded: a site that drips its HTML slowly can
         # hold one GET far past its socket timeout. Unfinished = failed.
@@ -524,7 +526,7 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
             path = r["key"][1] or "/"
             pages.append({"id": i, "path": (f"{r['key'][0]}{path}" if multi_host else path),
                           "visits": r["visitors"], "title": fetched.get(r["key"]),
-                          "opaque": is_opaque_path(r["key"][1]),
+                          "opaque": is_opaque_path(r["key"][1]) or bool(r.get("slug")),
                           "landing": r["key"] in landing_set})
         landing_paths = [by_key[k]["key"][1] or "/" for k in landing_keys if k in by_key]
         response, error = call(build_classify_prompt(pages, site, vertical, goals, landing_paths,

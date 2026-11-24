@@ -19,6 +19,9 @@ stages come from page_stages.classify_site with a stub model, then:
   5. The app: a failed classification leaves the attribution as it was; a
      good one is attached and the map saved; a logged report rebuilds with
      its stages.
+  6. Page labels: a URL slug never reaches a slide -- run-together words
+     split, brands cased, an unreadable address named by its title, its
+     vehicle, "Campaign landing page" or its folder (QA R90).
 """
 import os
 import re
@@ -279,7 +282,67 @@ def check_app():
         app.st, app.db.save_page_stage_map = real_st, real_save
 
 
+def check_page_labels():
+    print("\n6. Page labels never show a raw slug (QA R90)")
+    host = "https://www.qa-test-motors.com"
+    by_url = {f"{host}/": 500, f"{host}/tysonschevygmc": 40, f"{host}/clarksvillechevygmc": 39,
+              f"{host}/newspecials.html": 30, f"{host}/fdcampaign-do.aspx": 7,
+              f"{host}/locations/qa-test-tysons-toyota": 3,
+              f"{host}/inventory/used/2016/chevrolet/corvette/1g1yu3d65g5611106": 37,
+              f"{host}/inventory/1gt4upey8sf209502": 8,
+              f"{host}/used-trucks": 6, f"{host}/stratford-location": 5, f"{host}/pathways": 5,
+              f"{host}/please_login_through_online_banking": 4, f"{host}/america250": 4,
+              f"{host}/tire-finder.aspx": 3, f"{host}/TDClient/portal": 2}
+    a = SimpleNamespace(by_url=by_url, by_creative=[], page_stages=None)
+    labels = {r["key"][1]: r for r in ra.page_rows(a)}
+    want = {"/tysonschevygmc": "Tysons Chevy GMC", "/clarksvillechevygmc": "Clarksville Chevy GMC",
+            "/newspecials": "New Specials", "/fdcampaign-do.aspx": "Campaign landing page"}
+    check("the four examples: run-together words split, brands cased, a code-like slug falls "
+          "back to \"Campaign landing page\"",
+          {p: labels[p]["label"] for p in want} == want, {p: labels[p]["label"] for p in want})
+    check("a VIN page is named by its vehicle", labels["/inventory/used/2016/chevrolet/corvette/"
+                                                    "1g1yu3d65g5611106"]["label"] == "2016 Chevrolet Corvette")
+    check("a VIN with no year falls back to its readable folder, never the VIN",
+          labels["/inventory/1gt4upey8sf209502"]["label"] == "Inventory page")
+    keep = {"/used-trucks": "Used Trucks", "/stratford-location": "Stratford Location",
+            "/pathways": "Pathways", "/please_login_through_online_banking":
+            "Please Login Through Online Banking", "/america250": "America250",
+            "/tire-finder.aspx": "Tire Finder", "/tdclient/portal": "TDClient / Portal"}
+    check("real words stay as they are (plurals, names ending in a brand, word + number, "
+          "capitals the site wrote)", {p: labels[p]["label"] for p in keep} == keep,
+          {p: labels[p]["label"] for p in keep})
+    flagged = sorted(p for p, r in labels.items() if r.get("slug"))
+    check("only fallback pages (not vehicles) are marked for a title read",
+          flagged == ["/fdcampaign-do.aspx", "/inventory/1gt4upey8sf209502"], flagged)
+
+    fetched = []
+
+    def fetch(url):
+        fetched.append(url)
+        return {"title": "Ford Truck Month Event | QA-TEST Motors"} if "fdcampaign" in url else None
+
+    def call(prompt, label, usage_out, max_tokens):
+        pages = [__import__("json").loads(line) for line in prompt.splitlines()
+                 if line.startswith('{"id"')]
+        if label != "page_stages":
+            return {"disagree": []}, None
+        return {"stages": {"explore": [p["id"] for p in pages]}}, None
+    result = ps.classify_site(ra.page_rows(a), site="qa-test-motors", call=call, fetch=fetch,
+                              coverage=1.0, min_pages=0, site_words=["qa-test", "motors"])
+    check("the classifier reads a slug page's title", any("fdcampaign" in u for u in fetched), fetched)
+    titled = ra.with_page_stages(a, ra.page_stages_payload(result))
+    rows = {r["key"][1]: r for r in ra.page_rows(titled)}
+    check("... and the title names the page on every slide (page_rows)",
+          rows["/fdcampaign-do.aspx"]["label"] == "Ford Truck Month Event"
+          and not rows["/fdcampaign-do.aspx"].get("slug"), rows["/fdcampaign-do.aspx"])
+    f = ra.stage_facts(titled)
+    shown = [p["label"] for s in f["stages"] for p in s["pages"]] + [p["label"] for p in f["top_pages"]]
+    check("no stage table or top-10 label is a raw slug",
+          not any(re.search(r"fdcampaign|1g1yu3d|1gt4upey", x, re.I) for x in shown), shown)
+
+
 def main():
+    check_page_labels()
     check_counting()
     check_facts()
     check_sentence_rule()
