@@ -27,6 +27,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import urlparse
 
+import analyst_categories
+
 STAGES = ("entry", "explore", "evaluate", "act", "existing", "other")
 STAGE_NAMES = {"entry": "Entry", "explore": "Explore", "evaluate": "Evaluate", "act": "Act",
                "existing": "Existing customer", "other": "Other"}
@@ -177,36 +179,46 @@ def inherit_stage(key, known):
     return None
 
 
-# A dealer's service pages on a sales campaign are existing customers (Matt,
-# 2026-11-24): the review pass once sent Koons' "Service" and "Schedule
-# Service" to Other on a sales goal. A rule, not a prompt line, so it holds
-# run to run. A service or fixed-ops goal leaves them to the model (Act).
+# Dealer sites (Matt, 2026-11-24): the Auto-Sales Analyst's own page
+# categories decide the stage (analyst_categories), so the report and the
+# Analyst agree; a page the Analyst files under "Other" keeps the
+# classifier's stage, and a store's own page on a group site is Act. One
+# rule: it replaced the earlier "service in the address" rule. A rep's move
+# in the Page groups panel still wins.
 _DEALER_WORDS = re.compile(r"\b(auto|automotive|dealer|dealership|car|cars|vehicles?)\b", re.I)
-_SERVICE_GOAL = re.compile(r"\b(service|parts|fixed[ -]ops|maintenance|oil change|tires?|repair)\b", re.I)
-_SERVICE_PAGE = re.compile(r"(?<![a-z])services?(?![a-z])", re.I)
-
-
-def drop_service_from_label(label):
-    """"Contact, directions & service" -> "Contact & directions": the Act
-    label once the dealer rule has moved the service pages out of it."""
-    parts = [p.strip() for p in re.split(r",|&|and", str(label or "")) if p.strip()]
-    kept = [p for p in parts if not _SERVICE_PAGE.search(p)]
-    if not kept or len(kept) == len(parts):
-        return label
-    text = kept[0] if len(kept) == 1 else ", ".join(kept[:-1]) + " & " + kept[-1]
-    return label_case(text)
+DEALER_MIN_VINS = 5          # vehicle pages with a VIN before a site reads as a dealer's
+DEALER_LABELS = {"explore": "Inventory search", "evaluate": "Vehicle details & offers",
+                 "act": "Contact & online forms", "existing": "Service"}
+STORE_ACT_LABEL = "Store locations & contact"
 
 
 def is_dealer(*verticals):
     return any(_DEALER_WORDS.search(str(v or "").replace("_", " ")) for v in verticals)
 
 
-def dealer_sales_service_stage(key, dealer, goals):
-    """"existing" for a dealer's service page when the goal isn't service,
-    else None (the classification stands)."""
-    if not dealer or any(_SERVICE_GOAL.search(str(g or "")) for g in goals or ()):
-        return None
-    return "existing" if _SERVICE_PAGE.search(key[1] or "") else None
+def dealer_site(rows, *verticals):
+    """A dealer's site: the vertical says so, or its pages carry VINs."""
+    if is_dealer(*verticals):
+        return True
+    vins = 0
+    for r in rows:
+        if analyst_categories.extract_vin(r["url"]) != "N/A":
+            vins += 1
+            if vins >= DEALER_MIN_VINS:
+                return True
+    return False
+
+
+def dealer_stage(row, goals=()):
+    """(stage, why) for a dealer page by rule, or (None, None) when the
+    classifier decides (the Analyst's "Other", not a store page)."""
+    category = analyst_categories.categorize(row["url"])
+    stage = analyst_categories.category_stage(category, goals)
+    if stage:
+        return stage, category
+    if analyst_categories.is_store_page(row["url"]):
+        return "act", "store"
+    return None, None
 
 
 _PREFIX_SIBLINGS = 2      # classified pages sharing a prefix before a flat page inherits
@@ -492,8 +504,10 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
 
     landing_set = set(landing_keys or ())
     chosen = pages_to_classify(rows, coverage, cap, must=landing_set, floor=min_pages)
+    dealer = dealer_site(rows, saved.get("vertical"), vertical, saved.get("vertical_guess"))
     todo = [r for r in chosen
-            if known.get(page_id(r["key"]), {}).get("source") not in CLASSIFIED_SOURCES]
+            if known.get(page_id(r["key"]), {}).get("source") not in CLASSIFIED_SOURCES
+            and not (dealer and dealer_stage(r, goals)[0])]
 
     # Opaque URLs: read the page title first (in parallel, capped).
     fetched, failed_fetch = {}, set()
@@ -597,13 +611,17 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
     # stage its URL prefix's classified pages share, or Other.
     stage_of, inherited, by_prefix = {}, 0, 0
     prefix_index = prefix_stage_index(known)
-    dealer = is_dealer(saved.get("vertical"), vertical, saved.get("vertical_guess"))
+    dealer = dealer or is_dealer(saved.get("vertical_guess"))
+    store_pages = []
     for r in rows:
         entry = known.get(page_id(r["key"]))
-        rule = dealer_sales_service_stage(r["key"], dealer, goals)
-        if rule and not (entry and entry.get("source") == "rep"):
-            stage_of[r["key"]] = rule
-            continue
+        if dealer and r["key"][1] and not (entry and entry.get("source") == "rep"):
+            rule, why = dealer_stage(r, goals)
+            if rule:
+                stage_of[r["key"]] = rule
+                if why == "store":
+                    store_pages.append(page_id(r["key"]))
+                continue
         # A low-confidence page isn't a guess either way: it takes what its
         # confidently classified parent or prefix siblings agree on, else
         # Other (a dealer's vehicle pages came back "low" in bulk on one run).
@@ -618,9 +636,21 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
         stage_of[r["key"]] = parent or "other"
         inherited += bool(parent)
 
-    if dealer and "act" not in rep_labels and any(
-            dealer_sales_service_stage(r["key"], dealer, goals) for r in rows):
-        labels["act"] = drop_service_from_label(labels["act"])
+    if dealer:
+        # A page the Analyst files under "Other" is Act (a contact or
+        # directions page the classifier found) or stays Other, so every
+        # Analyst category sits wholly in one stage and the slide's
+        # category rows add up to the stage figures.
+        for r in rows:
+            entry = known.get(page_id(r["key"])) or {}
+            if r["key"][1] and entry.get("source") != "rep" and stage_of[r["key"]] != "act" \
+                    and not dealer_stage(r, goals)[0]:
+                stage_of[r["key"]] = "other"
+
+    if dealer:
+        # Two or more store pages: a group site's store locations.
+        dealer_labels = {**DEALER_LABELS, **({"act": STORE_ACT_LABEL} if len(store_pages) >= 2 else {})}
+        labels.update({k: v for k, v in dealer_labels.items() if k not in rep_labels})
     rollup = stage_rollup(rows, stage_of, labels)
     if rollup["other_share"] > other_note_share:
         notes.append(f"{rollup['other_share']:.0%} of page visits are in Other (over "
@@ -638,6 +668,7 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
             "failed_fetch": [page_id(k) for k in failed_fetch],
             "low_confidence": [page_id(k) for k in low_confidence],
             "classified": len(todo), "inherited": inherited, "inherited_by_prefix": by_prefix,
+            "dealer": dealer, "store_pages": store_pages,
             # The first call failed: the caller keeps its old page groups
             # rather than ship a report with every new page in Other.
             "failed": failed}

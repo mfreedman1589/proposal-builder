@@ -19,6 +19,9 @@ stages come from page_stages.classify_site with a stub model, then:
   5. The app: a failed classification leaves the attribution as it was; a
      good one is attached and the map saved; a logged report rebuilds with
      its stages.
+  7. Dealer reports: the slide's groups are the Auto-Sales Analyst's page
+     types, new and used apart; store and contact pages are Act under
+     "Store locations & contact"; every slide shows the same figures.
   6. Page labels: a URL slug never reaches a slide -- run-together words
      split, brands cased, an unreadable address named by its title, its
      vehicle, "Campaign landing page" or its folder (QA R90).
@@ -302,8 +305,8 @@ def check_page_labels():
           {p: labels[p]["label"] for p in want} == want, {p: labels[p]["label"] for p in want})
     check("a VIN page is named by its vehicle", labels["/inventory/used/2016/chevrolet/corvette/"
                                                     "1g1yu3d65g5611106"]["label"] == "2016 Chevrolet Corvette")
-    check("a VIN with no year falls back to its readable folder, never the VIN",
-          labels["/inventory/1gt4upey8sf209502"]["label"] == "Inventory page")
+    check("a VIN with no year is a \"Vehicle page\", never the VIN",
+          labels["/inventory/1gt4upey8sf209502"]["label"] == "Vehicle page")
     keep = {"/used-trucks": "Used Trucks", "/stratford-location": "Stratford Location",
             "/pathways": "Pathways", "/please_login_through_online_banking":
             "Please Login Through Online Banking", "/america250": "America250",
@@ -341,8 +344,71 @@ def check_page_labels():
           not any(re.search(r"fdcampaign|1g1yu3d|1gt4upey", x, re.I) for x in shown), shown)
 
 
+def check_dealer_slide():
+    print("\n7. Dealer reports: the Auto-Sales Analyst's page types are the groups (QA R91-R92)")
+    host = "https://www.qa-test-motors.com"
+    by_url = {f"{host}/": 500, f"{host}/searchnew.aspx": 120, f"{host}/searchused.aspx": 90,
+              f"{host}/new-city-2026-ford-f250-1ft8w2bt4ted90600": 60,
+              f"{host}/new-city-2026-ford-bronco-1fmee9bp6sla49867": 55,
+              f"{host}/inventory/used/2021/toyota/4runner/jtedu5jr1m5241909": 70,
+              f"{host}/inventory/used/2016/chevrolet/corvette/1g1yu3d65g5611106": 40,
+              f"{host}/inventory/used/2018/chevrolet/corvette/1g1y13d77j5104863": 30,
+              f"{host}/newspecials.html": 20, f"{host}/thank-you": 4,
+              f"{host}/tysonschevygmc": 40, f"{host}/clarksvillechevygmc": 39,
+              f"{host}/contact-us": 12, f"{host}/tires-program.html": 3,
+              f"{host}/schedule-service": 25, f"{host}/staff": 9}
+    a = SimpleNamespace(by_url=by_url, by_creative=[], page_stages=None)
+
+    def call(prompt, label, usage_out, max_tokens):
+        pages = [__import__("json").loads(line) for line in prompt.splitlines()
+                 if line.startswith('{"id"')]
+        if label != "page_stages":
+            return {"disagree": []}, None
+        stages = {"act": [p["id"] for p in pages if "contact" in p["page"]],
+                  "other": [p["id"] for p in pages if "contact" not in p["page"]]}
+        return {"vertical": "Ford dealer", "stages": stages}, None
+    result = ps.classify_site(ra.page_rows(a), site="qa-test-motors", vertical="auto",
+                              goals=["Sell new vehicles"], call=call, fetch=None, coverage=1.0,
+                              min_pages=0)
+    staged = ra.with_page_stages(a, ra.page_stages_payload(result))
+    f = ra.stage_facts(staged)
+    groups = [c["group"] for c in f["categories"]]
+    check("the rows are the Analyst's categories, new and used apart, in the Analyst's order",
+          groups == ["Homepage", "New Car Search", "Used Car Search", "New VDP", "Used VDP",
+                     "Incentives/Offers", "Online Conversions", "Store locations & contact",
+                     "Service", "Other"], groups)
+    store = next(c for c in f["categories"] if c["group"] == "Store locations & contact")
+    check("store pages and contact pages are Act, under \"Store locations & contact\"",
+          store["stage"] == "act" and [p["label"] for p in store["pages"]]
+          == ["Tysons Chevy GMC", "Clarksville Chevy GMC", "Contact Us"], store)
+    check("the rows add up to the page total and each sits in one stage",
+          sum(c["visits"] for c in f["categories"]) == f["total"]
+          and all(f["stage_of"][k] == c["stage"] for c in f["categories"] for k in c["keys"]))
+    table = ra.stage_table_rows(f)
+    check("the slide's table: one row per page type plus All pages, top pages under each",
+          [r["group"] for r in table] == groups + ["All pages"]
+          and table[4]["why"].startswith("2021 Toyota 4Runner (70)"), table[4])
+    check("the headline still reads the stages (VDPs and offers are Evaluate)",
+          ra.stage_headline(f).endswith("went to vehicle details & offers and store locations & "
+                                        "contact pages."), ra.stage_headline(f))
+    figures = {c["group"]: ra._int(c["visits"]) for c in f["categories"]}
+    side = ra.stage_sidebar_rows(staged)
+    check("the one-sheet sidebar shows the slide's own page-type figures",
+          all(figures[label] == value for value, label in side[1:]) and len(side) >= 2, side)
+    top = {p["label"]: p["stage_label"] for p in f["top_pages"]}
+    check("the top-10 slide names each page's page type",
+          top["Search New"] == "New Car Search" and top["2021 Toyota 4Runner"] == "Used VDP", top)
+    payload = ra.stage_payload(staged)
+    check("the drafting facts carry the page types", [t["page_type"] for t in payload["page_types"]]
+          == groups)
+    plain = ra.stage_facts(with_stages())
+    check("a non-dealer report is unchanged: stage rows, no page types",
+          "categories" not in plain and ra.stage_table_rows(plain)[0]["group"] == "Homepage")
+
+
 def main():
     check_page_labels()
+    check_dealer_slide()
     check_counting()
     check_facts()
     check_sentence_rule()

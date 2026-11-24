@@ -72,6 +72,7 @@ import assembly
 import attribution_benchmarks
 import geo_resolver
 import market_lookup
+import analyst_categories
 import page_stages
 import report_charts
 import slide_map
@@ -1011,7 +1012,11 @@ _KNOWN_LABEL_WORDS = (set(_COMMON_PAGE_WORDS) | _LABEL_BRANDS | _READABLE_SHORT_
                          "location", "locations", "trade", "sell", "buy", "finance", "lease",
                          "parts", "certified", "staff", "work", "with", "under", "all", "and",
                          "the", "for", "our", "your", "you", "us", "my", "of", "to", "in", "at",
-                         "map", "buy", "car", "new", "now", "pre", "own", "via", "all"})
+                         "map", "buy", "car", "new", "now", "pre", "own", "via", "all",
+                         "thank", "saved", "payment", "calc", "calculator", "qualify", "hours",
+                         "value", "trade", "credit", "test", "drive", "directions"})
+# Two-letter words a run-together page name ends with ("contactus", "mysaved...").
+_SHORT_LABEL_WORDS = {"us", "my"}
 # An ID, not a word: a VIN, a hash, a long number ("1g1yu3d65g5611106").
 # Letters and digits interleaved, or a long number; a word then a number
 # ("america250", "sierra1500") is a name, not an ID.
@@ -1030,6 +1035,7 @@ def _split_known(text, words, min_len=3):
         for j in range(len(text), i, -1):
             part = text[i:j]
             if part in words and (len(part) >= min_len or part in _LABEL_BRANDS
+                                  or part in _SHORT_LABEL_WORDS
                                   or part in _LABEL_ACRONYMS):
                 if j not in best or len(best[j]) > len(best[i]) + 1:
                     best[j] = best[i] + [part]
@@ -1161,13 +1167,15 @@ def _vin_vehicle_label(url):
 def slug_fallback_label(url, vocab=None):
     """A page whose address reads as no words ("Fdcampaign Do", a VIN):
     the vehicle it shows, "Campaign landing page" for a campaign URL, its
-    readable folder ("Inventory page"), else "Website page" -- never the raw
+    readable folder ("Programs page"), else "Website page" -- never the raw
     slug (Matt, 2026-11-24). The page's own title, once read, wins over all
     of these (`page_rows`)."""
     vehicle = _vin_vehicle_label(url)
     if vehicle:
         return vehicle
     path = _page_source_path(url)
+    if _VIN_RE.search(path):
+        return "Vehicle page"              # a VIN and no model year to name it by
     if _CAMPAIGN_PATH_RE.search(path):
         return "Campaign landing page"
     for seg in [_PAGE_FILE_EXT_RE.sub("", x) for x in path.split("/") if x][:-1]:
@@ -1223,7 +1231,11 @@ def page_labels_with_slugs(urls, extra_words=()):
         url_of.setdefault(_page_key(u), u)
     base, slugs, fallback = {}, set(), set()
     for k in keys:
-        label = _path_label(source.get(k) or k[1], vocab, hubs.get(k[1]))
+        # A vehicle page (a VIN in its address) is named the Analyst's way --
+        # "2020 Lexus GX 460 Premium Pkg", not the URL's "Used Fairfax 2020
+        # Lexus GX 460++Premium+Pkg".
+        label = _vin_vehicle_label(url_of[k]) \
+            or _path_label(source.get(k) or k[1], vocab, hubs.get(k[1]))
         if label is None:             # the address reads as no words
             label = slug_fallback_label(url_of[k], vocab)
             fallback.add(k)
@@ -1245,7 +1257,7 @@ def page_labels_with_slugs(urls, extra_words=()):
         for n, k in enumerate(members, 2 if taken else 1):
             slugs.add(k)
             if n > 1:
-                base[k] = f"{label} ({n})"
+                base[k] = f"{label} #{n}"     # "(n)" would read as a visitor count
 
     counts = {}
     for label in base.values():
@@ -7120,12 +7132,21 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
         _stages = stage_payload(attribution)
         facts["page_stages"] = _stages
         facts["key_pages"] = None
-        _steps = [s for s in _stages["stages"] if s["stage"] not in ("Entry", "Other")]
-        facts["goal_path"] = [{"step": s["label"], "page_visits": s["page_visits"],
-                               "top_pages": s["top_pages"]} for s in _steps]
-        facts["intent"] = {"classes": [{"intent": s["stage"], "label": s["label"],
-                                        "pages": s["top_pages"]} for s in _stages["stages"]],
-                           "noise_visits": None}
+        if _stages.get("page_types"):
+            # A dealer: the page types are the groups (and the only figures).
+            facts["goal_path"] = [{"step": t["page_type"], "page_visits": t["page_visits"],
+                                   "top_pages": t["top_pages"]} for t in _stages["page_types"]
+                                  if t["page_type"] not in ("Homepage", "Other")]
+            facts["intent"] = {"classes": [{"intent": t["stage"], "label": t["page_type"],
+                                            "pages": t["top_pages"]} for t in _stages["page_types"]],
+                               "noise_visits": None}
+        else:
+            _steps = [s for s in _stages["stages"] if s["stage"] not in ("Entry", "Other")]
+            facts["goal_path"] = [{"step": s["label"], "page_visits": s["page_visits"],
+                                   "top_pages": s["top_pages"]} for s in _steps]
+            facts["intent"] = {"classes": [{"intent": s["stage"], "label": s["label"],
+                                            "pages": s["top_pages"]} for s in _stages["stages"]],
+                               "noise_visits": None}
         facts["goal_path_details"] = [d for d in (stage_narrative(stage_facts(
             attribution, _creatives)),) if d]
     _sites = site_facts(attribution, analyst, client_name) if not sports_only else None
@@ -10702,6 +10723,9 @@ def audience_comparison_facts(attribution, ott=None, client_name=None, delivery=
 STAGE_FOOTNOTE = ("Page visits add each page's own visitor count, so a visitor who viewed two "
                   "pages counts twice. Pages are grouped by what they're for, from each page's "
                   "address and title.")
+DEALER_FOOTNOTE = ("Page types are the Auto-Sales Analyst's own categories. Page visits add each "
+                   "page's own visitor count, so a visitor who viewed two pages counts twice. "
+                   "Service pages are existing customers, not new interest.")
 TOP_PAGES_FOOTNOTE = ("Visitors: each page's own count of unique visitors. Stage: what the page "
                       "is for, as on the previous slide.")
 TOP_PAGES_KEY = "report:top_pages"
@@ -10735,7 +10759,10 @@ def page_stages_payload(result):
     return {"labels": dict(result["labels"]),
             "pages": {page_stages.page_id(k): s for k, s in result["stage_of"].items()},
             "vertical": result.get("vertical"),
-            **({"titles": titles} if titles else {})}
+            **({"titles": titles} if titles else {}),
+            # A dealer's site: the slide's groups are the Auto-Sales Analyst's
+            # page categories (`dealer_category_rows`).
+            **({"dealer": True} if result.get("dealer") else {})}
 
 
 def page_stages_active(attribution):
@@ -10793,7 +10820,46 @@ def stage_facts(attribution, creative_names=None):
     rollup["campaign_pages"] = campaign
     rollup["labels"] = label_of
     rollup["stage_of"] = stage_of
+    if stored.get("dealer"):
+        rollup["categories"] = dealer_category_rows(rows, stage_of, label_of)
+        group_of = {key: c["group"] for c in rollup["categories"] for key in c["keys"]}
+        for p in rollup["top_pages"]:
+            p["stage_label"] = group_of.get(p["key"], p["stage_label"])
     return rollup
+
+
+def dealer_group(row, stage, act_label):
+    """A dealer page's group on the slide: its Auto-Sales Analyst category
+    ("New VDP", "Used Car Search", ...), except that a page the Analyst files
+    under "Other" which is Act (a store page, contact, directions) is shown
+    under the Act label ("Store locations & contact")."""
+    if not row["key"][1]:
+        return "Homepage"
+    category = analyst_categories.categorize(row["url"])
+    if category == "Other" and stage == "act":
+        return act_label
+    return category
+
+
+def dealer_category_rows(rows, stage_of, label_of):
+    """[{"group", "stage", "visits", "page_count", "pages", "keys"}] in the
+    Analyst's order (the Act row after Online Conversions), groups with page
+    visits only -- the dealer slide's rows, which add up to the page total."""
+    act_label = label_of.get("act") or "Act"
+    order = list(analyst_categories.CATEGORIES)
+    order.insert(order.index("Online Conversions") + 1, act_label)
+    groups = {}
+    for r in rows:
+        group = dealer_group(r, stage_of[r["key"]], act_label)
+        groups.setdefault(group, []).append(r)
+    out = []
+    for group in sorted(groups, key=lambda g: order.index(g) if g in order else len(order)):
+        members = sorted(groups[group], key=lambda r: -r["visitors"])
+        out.append({"group": group, "stage": stage_of[members[0]["key"]],
+                    "visits": sum(r["visitors"] for r in members), "page_count": len(members),
+                    "pages": [{"label": r["label"], "visits": r["visitors"]} for r in members[:3]],
+                    "keys": [r["key"] for r in members]})
+    return [c for c in out if c["visits"]]
 
 
 def stage_rows_shown(facts):
@@ -10846,7 +10912,8 @@ def stage_table_rows(facts):
     """The stage table: one row per stage with page visits and its top 2-3
     pages (each with its own visitor count), then the total."""
     rows = []
-    for s in stage_rows_shown(facts):
+    groups = facts.get("categories") or [{**s, "group": s["label"]} for s in stage_rows_shown(facts)]
+    for s in groups:
         pages = ", ".join(f"{_page_leaf(p['label'])} ({_int(p['visits'])})" for p in s["pages"][:3])
         if s["stage"] == "entry" and s["page_count"] > 1:
             # Two hosts' homepages share the label "Homepage": name the main
@@ -10855,7 +10922,7 @@ def stage_table_rows(facts):
             lead = s["pages"][0]
             pages = (f"{lead['label']} ({_int(lead['visits'])}), other sites' homepages "
                      f"({_int(s['visits'] - lead['visits'])})")
-        rows.append({"group": s["label"], "visits": _int(s["visits"]), "why": pages})
+        rows.append({"group": s["group"], "visits": _int(s["visits"]), "why": pages})
     rows.append({"group": "All pages", "visits": _int(facts["total"]), "why": ""})
     return rows
 
@@ -10883,14 +10950,25 @@ def _fill_key_pages_stages(slide, attribution):
     """report:key_pages with page stages: the stage table (page visits, top
     pages, a total row), the Evaluate & Act headline and the narrative."""
     facts = stage_facts(attribution, _creative_names_of(attribution))
+    dealer = bool(facts.get("categories"))
     _fill_tokens(slide, {"KEY_PAGES_HEADLINE": stage_headline(facts),
-                         "KEY_PAGES_NARRATIVE": stage_narrative(facts),
-                         "KEY_PAGES_FOOTNOTE": STAGE_FOOTNOTE})
+                         "KEY_PAGES_NARRATIVE": "" if dealer else stage_narrative(facts),
+                         "KEY_PAGES_FOOTNOTE": DEALER_FOOTNOTE if dealer else STAGE_FOOTNOTE})
+    if dealer:
+        # The Analyst's page types run to a dozen rows: the table takes the
+        # narrative panel's room (its busiest pages are in the table already)
+        # and the footnote waits below while it's sized, as on the top-10 slide.
+        _remove_narrative_panel(slide)
+        footnote = _shape_or_none(slide, "KeyPagesFootnote")
+        if footnote is not None:
+            footnote.top = Emu(int(6.75 * 914400))
     header = _shape_or_none(slide, "KeyPagesHeader")
     if header is not None:
-        _set_shape_text(header, "WHERE VISITORS WENT, BY STAGE")
+        _set_shape_text(header, "WHERE VISITORS WENT, BY PAGE TYPE" if facts.get("categories")
+                        else "WHERE VISITORS WENT, BY STAGE")
     table_shape = _shape(slide, "KeyPagesTable")
-    _set_header_cells(table_shape.table, ["Stage", "Page visits", "Top pages (visitors)"])
+    _set_header_cells(table_shape.table, ["Page type" if facts.get("categories") else "Stage",
+                                          "Page visits", "Top pages (visitors)"])
     warnings = _fill_named_table(slide, "KeyPagesTable", "KEY_PAGE_ROWS", stage_table_rows(facts),
                                  ["group", "visits", "why"])
     _bold_last_row(table_shape.table)
@@ -10943,7 +11021,8 @@ def _fill_top_pages(slide, attribution):
     if header is not None:
         _set_shape_text(header, f"TOP {len(facts['top_pages'])} PAGES")
     table_shape = _shape(slide, "KeyPagesTable")
-    _set_header_cells(table_shape.table, ["Page", "Visitors", "Stage"])
+    _set_header_cells(table_shape.table, ["Page", "Visitors",
+                                          "Page type" if facts.get("categories") else "Stage"])
     rows = [{"page": p["label"], "visits": _int(p["visits"]), "stage": p["stage_label"]}
             for p in facts["top_pages"]]
     warnings = _fill_named_table(slide, "KeyPagesTable", "KEY_PAGE_ROWS", rows,
@@ -10965,6 +11044,8 @@ def stage_payload(attribution):
     """The drafting facts for page stages: the only page-group numbers the
     highlights and takeaways may cite."""
     facts = stage_facts(attribution, _creative_names_of(attribution))
+    if facts.get("categories"):
+        return _dealer_stage_payload(facts)
     return {
         "stages": [{"stage": s["name"], "label": s["label"], "page_visits": s["visits"],
                     "share_of_page_visits": round(s["share"], 4),
@@ -10977,12 +11058,45 @@ def stage_payload(attribution):
         "headline": stage_headline(facts),
         "top_pages": [{"label": p["label"], "visitors": p["visits"], "stage": p["stage_label"]}
                       for p in facts["top_pages"]],
+        **({"page_types": [{"page_type": c["group"], "page_visits": c["visits"],
+                            "top_pages": [{"label": p["label"], "visitors": p["visits"]}
+                                          for p in c["pages"]]}
+                           for c in facts["categories"]]} if facts.get("categories") else {}),
         "campaign_pages": [{**{k: p[k] for k in ("label", "visitors", "stage")},
                             **({"creative": p["creative"]} if p.get("creative") else {})}
                            for p in facts["campaign_pages"] if p["visitors"] >= CAMPAIGN_PAGE_MIN],
         "note": ("Page visits add each page's own visitors; a stage's figure is page visits, "
                  "never visitors. Existing-customer pages are existing customers, never new "
-                 "interest. Cite page groups only by these stages."),
+                 "interest. Cite page groups only by these stages" + (
+                     " or, on this dealer site, by these page types (the Auto-Sales Analyst's "
+                     "own categories)." if facts.get("categories") else ".")),
+    }
+
+
+def _dealer_stage_payload(facts):
+    """stage_payload for a dealer's site: the page types (the Auto-Sales
+    Analyst's categories, the slide's rows) are the only page-group figures;
+    the stages go by name, for the headline's wording."""
+    return {
+        "page_types": [{"page_type": c["group"], "stage": page_stages.STAGE_NAMES[c["stage"]],
+                        "page_visits": c["visits"],
+                        "top_pages": [{"label": p["label"], "visitors": p["visits"]}
+                                      for p in c["pages"]]}
+                       for c in facts["categories"]],
+        "stages": [{"stage": s["name"], "label": s["label"]} for s in stage_rows_shown(facts)],
+        "total_page_visits": facts["total"],
+        "evaluate_act_page_visits": facts["evaluate_act_visits"],
+        "evaluate_act_share_of_page_visits": round(facts["evaluate_act_share"], 4),
+        "headline": stage_headline(facts),
+        "top_pages": [{"label": p["label"], "visitors": p["visits"], "page_type": p["stage_label"]}
+                      for p in facts["top_pages"]],
+        "campaign_pages": [{**{k: p[k] for k in ("label", "visitors", "stage")},
+                            **({"creative": p["creative"]} if p.get("creative") else {})}
+                           for p in facts["campaign_pages"] if p["visitors"] >= CAMPAIGN_PAGE_MIN],
+        "note": ("A dealer's site: cite page groups only by these page types (the Auto-Sales "
+                 "Analyst's own categories, named exactly), each with its own page_visits -- the "
+                 "slide's rows. Page visits add each page's own visitors; never visitors. Service "
+                 "pages are existing customers, never new interest."),
     }
 
 
@@ -10990,6 +11104,13 @@ def stage_sidebar_rows(attribution):
     """The one-sheet sidebar under page stages: the Evaluate & Act share,
     then each stage's page visits -- the key-pages slide's own numbers."""
     facts = stage_facts(attribution, _creative_names_of(attribution))
+    if facts.get("categories"):
+        # A dealer: the slide's own page-type rows, busiest first.
+        shown = sorted((c for c in facts["categories"] if c["group"] not in ("Homepage", "Other")),
+                       key=lambda c: -c["visits"])[:3]
+        rows = [(_pct(facts["evaluate_act_share"], 0), STAGE_SIDEBAR_SHARE_LABEL)] \
+            if facts["evaluate_act_visits"] else []
+        return rows + [(_int(c["visits"]), c["group"]) for c in shown]
     shown = [s for s in stage_rows_shown(facts) if s["stage"] not in ("entry", "other")]
     rows = []
     ea = [s for s in shown if s["stage"] in ("evaluate", "act")]
@@ -13454,11 +13575,12 @@ def fill_summary_slide(slide, attribution, delivery, client_name, threads,
     stat_rows = [(_int(step["page_visits"]), step["step"]) for step in path][:4]
     caption = "Goal path (page visits)"
     stages_on = page_stages_active(attribution) and not compare_locations and not analyst_facts
-    if stages_on and not auto:
+    dealer_types = stages_on and bool((getattr(attribution, "page_stages", None) or {}).get("dealer"))
+    if stages_on and (not auto or dealer_types):
         # Page stages (phase 1): the sidebar shows the key-pages slide's own
         # stage numbers, so no two slides give the same pages two figures.
         stat_rows = stage_sidebar_rows(attribution)[:4]
-        caption = STAGE_SIDEBAR_CAPTION
+        caption = "Page visits by page type" if dealer_types else STAGE_SIDEBAR_CAPTION
     lead_thread = (next((t for t in threads if _is_confirmation_thread(t)), None)
                    or next((t for t in threads if not _is_trend_thread(t)), None))
     by_location = True   # the path rows: one size for every row (see the layout below)

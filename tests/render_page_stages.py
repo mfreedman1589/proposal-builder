@@ -40,6 +40,9 @@ def main():
     parser.add_argument("--live-draft", action="store_true")
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--reclassify", action="store_true")
+    parser.add_argument("--host", default=None,
+                        help="keep only this website's pages (a single store cut from a group "
+                             "export), e.g. the host without www. and its TLD")
     args = parser.parse_args()
 
     import app
@@ -57,6 +60,11 @@ def main():
     delivery = ai.parse_delivery_export(args.delivery) if args.delivery else None
     sports = ai.parse_attribution_export(args.sports, slot="sports") if args.sports else None
     attribution = ra.merge_spanish_audience(attribution, delivery)
+    if args.host:
+        import copy
+        attribution = copy.copy(attribution)
+        attribution.by_url = {u: v for u, v in (attribution.by_url or {}).items()
+                              if ra._page_key(u)[0] == args.host}
     client = attribution.client_name or ""
     goals = [g.strip() for g in args.goals.split(";") if g.strip()]
     vertical = app.report_vertical_hint(client, " ".join(goals)) or None
@@ -83,6 +91,14 @@ def main():
     for note in result["notes"]:
         print("  note:", note)
     attribution = ra.with_page_stages(attribution, ra.page_stages_payload(result))
+    stage_facts = ra.stage_facts(attribution)
+    print(f"dealer: {result.get('dealer')}; store pages: {len(result.get('store_pages') or [])}")
+    print("stages:", "; ".join(f"{s['name']} ({s['label']}) {s['visits']:,} {s['share']:.1%}"
+                               for s in stage_facts["stages"] if s["visits"]))
+    print("headline:", ra.stage_headline(stage_facts))
+    for c in stage_facts.get("categories") or []:
+        print(f"  {c['group']:<28} {c['visits']:>7,}  {c['visits'] / stage_facts['total']:6.1%}  "
+              f"[{c['stage']}]  " + ", ".join(f"{p['label']} ({p['visits']})" for p in c["pages"]))
 
     # --- the facts, the draft and the deck ----------------------------------
     facts = ra.build_facts_payload(

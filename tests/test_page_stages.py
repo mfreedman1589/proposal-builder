@@ -163,9 +163,10 @@ def check_four_verticals():
                       "/hs": "other",               # opaque, title fetch failed: never a guess
                       "/programs/nursing-lpn-certificate/requirements": "explore",   # inherited
                       "/zz9/q1": "other"},          # beyond coverage, no classified parent
-        "auto": {"/new-inventory": "explore", "/vehicle/3c4nj": "explore", "/financing": "evaluate",
-                 "/schedule-service": "existing",   # dealer, sales goal: by rule
-                 "/service-department": "existing", "/my-account": "existing",
+        # A dealer: the Analyst's categories; its "Other" pages are Act or Other.
+        "auto": {"/new-inventory": "explore", "/vehicle/3c4nj": "other", "/financing": "other",
+                 "/schedule-service": "existing",   # sales goal: the Analyst's Service
+                 "/service-department": "existing", "/my-account": "other",
                  "/used-inventory/suv": "explore"},
         "legal": {"/practice-areas/car-accidents": "explore", "/results": "evaluate",
                   "/free-consultation": "act", "/client-portal": "existing", "/p/48213": "explore",
@@ -183,8 +184,9 @@ def check_four_verticals():
         got = {p: stage_of_path(result, rows, p) for p in wants}
         check(f"{vertical}: every page in its stage", got == wants,
               {p: (got[p], wants[p]) for p in wants if got[p] != wants[p]})
-        check(f"{vertical}: labels in the client's words",
-              result["rollup"]["stages"][1]["label"] == LABELS[vertical]["explore"])
+        check(f"{vertical}: labels in the client's words (a dealer's are the dealer labels)",
+              result["rollup"]["stages"][1]["label"]
+              == (ps.DEALER_LABELS if vertical == "auto" else LABELS[vertical])["explore"])
         roll = result["rollup"]
         check(f"{vertical}: stage totals reconcile with the page total",
               sum(s["visits"] for s in roll["stages"]) == roll["total"]
@@ -199,39 +201,84 @@ def check_four_verticals():
 
 
 def check_auto_goal():
-    print("\n2. The campaign goal decides a dealer's service pages")
+    print("\n2. Dealer sites: the Auto-Sales Analyst's categories decide the stage (QA R91-R92)")
+    import analyst_categories as ac
+    cats = {"https://www.qa-test-motors.com/": "Homepage",
+            "https://www.qa-test-motors.com/searchnew.aspx": "New Car Search",
+            "https://www.qa-test-motors.com/used-inventory/index.htm": "Used Car Search",
+            "https://www.qa-test-motors.com/inventory/index.htm": "General Search",
+            "https://www.qa-test-motors.com/new-baltimore-2026-ford-f150-1ftew2l53tfb67512": "New VDP",
+            "https://www.qa-test-motors.com/inventory/used/2016/chevrolet/corvette/1g1yu3d65g5611106": "Used VDP",
+            "https://www.qa-test-motors.com/newspecials.html": "Incentives/Offers",
+            "https://www.qa-test-motors.com/thank-you": "Online Conversions",
+            "https://www.qa-test-motors.com/schedule-service": "Service",
+            "https://www.qa-test-motors.com/tysonschevygmc": "Other"}
+    got = {u: ac.categorize(u) for u in cats}
+    check("the ported categorize gives the Analyst's category names",
+          got == cats, {u: (got[u], cats[u]) for u in cats if got[u] != cats[u]})
+    check("the category set is the Analyst's own Traffic Mix names",
+          set(ac.CATEGORIES) == {"Homepage", "New Car Search", "Used Car Search", "General Search",
+                                 "New VDP", "Used VDP", "Incentives/Offers", "Online Conversions",
+                                 "Service", "Other"})
+    check("mapping: search Explore, VDPs and offers Evaluate, conversions Act, service Existing "
+          "customer (sales goal) or Act (service goal), Other left to the classifier",
+          [ac.category_stage(c) for c in ("New Car Search", "Used Car Search", "General Search",
+                                           "New VDP", "Used VDP", "Incentives/Offers",
+                                           "Online Conversions", "Service", "Other")]
+          == ["explore", "explore", "explore", "evaluate", "evaluate", "evaluate", "act",
+              "existing", None]
+          and ac.category_stage("Service", ["Grow service department visits"]) == "act")
+    check("store pages on a group site: a store name run into a brand, or under /locations/",
+          all(ac.is_store_page("https://x.com" + p) for p in ("/tysonschevygmc", "/clarksvillechevygmc",
+                                                              "/locations/qa-test-tysons-toyota"))
+          and not any(ac.is_store_page("https://x.com" + p) for p in ("/stratford-location", "/sell-trade",
+                                                                      "/used-trucks", "/service",
+                                                                      "/tires-program.html",
+                                                                      "/annapolisford")))
+
     rows = rows_for("auto")
-    call, _ = make_stub("auto")
-    fixed_ops = ps.classify_site(rows, site="qa-test-auto", goals=["Grow service department visits"],
-                                 call=call, fetch=fetch, coverage=COV, min_pages=0)
-    check("service pages are Act for a fixed-ops campaign",
-          stage_of_path(fixed_ops, rows, "/service-department") == "act")
-    sales = ps.classify_site(rows, site="qa-test-auto", goals=["Sell new vehicles"], call=call, fetch=fetch,
-                             coverage=COV, min_pages=0)
-    check("... and Existing customer otherwise",
-          stage_of_path(sales, rows, "/service-department") == "existing")
-    call, _ = make_stub("auto", review_disagree=("/schedule-service", "/service-department"))
-    doubted = ps.classify_site(rows, site="qa-test-auto", vertical="auto", goals=["Sell new vehicles"],
-                               call=call, fetch=fetch, coverage=COV, min_pages=0)
-    check("dealer, sales goal: service and schedule-service are Existing customer even when the "
-          "review sends them to Other",
-          stage_of_path(doubted, rows, "/schedule-service") == "existing"
-          and stage_of_path(doubted, rows, "/service-department") == "existing")
-    no_goal = ps.classify_site(rows, site="qa-test-auto", vertical="auto", goals=[],
-                               call=call, fetch=fetch, coverage=COV, min_pages=0)
-    check("... a dealer with no stated goal is a sales campaign",
-          stage_of_path(no_goal, rows, "/schedule-service") == "existing")
+    call, seen = make_stub("auto", review_disagree=("/schedule-service", "/service-department"))
+    sales = ps.classify_site(rows, site="qa-test-auto", vertical="auto", goals=["Sell new vehicles"],
+                             call=call, fetch=fetch, coverage=COV, min_pages=0)
+    check("sales goal: service pages are Existing customer whatever the review says",
+          stage_of_path(sales, rows, "/schedule-service") == "existing"
+          and stage_of_path(sales, rows, "/service-department") == "existing")
+    sent = {p["page"] for p in seen["classify"][0]}
+    check("only the Analyst's Other pages go to the model",
+          "/new-inventory" not in sent and "/schedule-service" not in sent and "/financing" in sent, sent)
+    check("dealer stage labels", sales["labels"]["evaluate"] == "Vehicle details & offers"
+          and sales["labels"]["existing"] == "Service" and sales["dealer"] is True, sales["labels"])
     call, _ = make_stub("auto")
     fixed = ps.classify_site(rows, site="qa-test-auto", vertical="auto", goals=["Grow service department visits"],
                              call=call, fetch=fetch, coverage=COV, min_pages=0)
-    check("... a service goal leaves them to the model (Act)",
-          stage_of_path(fixed, rows, "/schedule-service") == "act")
-    check("... and the Act label stops naming service once its pages have moved",
-          ps.drop_service_from_label("Contact, directions & service") == "Contact & directions"
-          and ps.drop_service_from_label("Book a test drive") == "Book a test drive")
-    check("the rule is the dealer's only",
-          ps.dealer_sales_service_stage(("h", "/services/ac-repair"), ps.is_dealer("home_services"), []) is None
-          and ps.is_dealer("auto") and ps.is_dealer(None, None, "Car dealership"))
+    check("service goal: service pages are Act", stage_of_path(fixed, rows, "/schedule-service") == "act")
+    one_store = rows + [{"key": ("qa-test-auto", "/tysonschevygmc"), "visitors": 40,
+                         "label": "Tysons Chevy GMC", "url": "https://www.qa-test-auto.com/tysonschevygmc"}]
+    single = ps.classify_site(one_store, site="qa-test-auto", vertical="auto", goals=[], call=call,
+                              fetch=fetch, coverage=COV, min_pages=0)
+    check("one store page: Act, but a single store's site keeps the plain Act label",
+          stage_of_path(single, one_store, "/tysonschevygmc") == "act"
+          and single["labels"]["act"] == ps.DEALER_LABELS["act"], single["labels"])
+    stores = one_store + [{"key": ("qa-test-auto", "/clarksvillechevygmc"), "visitors": 39,
+                           "label": "Clarksville Chevy GMC",
+                           "url": "https://www.qa-test-auto.com/clarksvillechevygmc"}]
+    grouped = ps.classify_site(stores, site="qa-test-auto", vertical="auto", goals=[], call=call, fetch=fetch,
+                               coverage=COV, min_pages=0)
+    check("two store pages (a group site): Act, and the group is labelled \"Store locations & contact\"",
+          stage_of_path(grouped, stores, "/tysonschevygmc") == "act"
+          and grouped["labels"]["act"] == "Store locations & contact", grouped["labels"])
+    moved = ps.apply_corrections(grouped["map"], moves={ps.page_id(next(r["key"] for r in stores if r["key"][1] == "/schedule-service")): "act"})
+    again = ps.classify_site(stores, site="qa-test-auto", vertical="auto", goals=[], saved_map=moved,
+                             call=call, fetch=fetch, coverage=COV, min_pages=0)
+    check("a rep's move still wins over the category", stage_of_path(again, stores, "/schedule-service") == "act")
+    vin_rows = [{"key": ("qa-test-x", f"/v/{v}"), "visitors": 1, "label": "x",
+                 "url": f"https://qa-test-x.com/v/{v}"} for v in
+                ("1g1yu3d65g5611106", "1fa6p8cf0t5413036", "3tykd5hn2tt042105", "jtedu5jr1m5241909",
+                 "1g1y13d77j5104863")]
+    check("a site whose pages carry VINs reads as a dealer's with no vertical given",
+          ps.dealer_site(vin_rows) and not ps.dealer_site(vin_rows[:4]))
+    check("the dealer rule is the dealer's only",
+          not ps.is_dealer("home_services") and ps.is_dealer("auto") and ps.is_dealer(None, None, "Car dealership"))
     check("the prompt carries the goal",
           "Campaign goal: Grow service department visits" in ps.build_classify_prompt(
               [], "x", goals=["Grow service department visits"]))
@@ -425,7 +472,9 @@ def check_prefix_inheritance():
             stages["act" if "service" in p["page"] else "evaluate" if "certified" in p["page"]
                    else "explore"].append(p["id"])
         low = [p["id"] for p in pages if p["page"] == "/used-2020-kia-soul-c3"]
-        return {"vertical": "auto", "labels": LABELS["auto"], "stages": stages, "low": low}, None
+        # Not "auto": a dealer's pages follow the Analyst's categories (section 2);
+        # this section tests prefix inheritance on its own.
+        return {"vertical": "marketplace", "labels": LABELS["auto"], "stages": stages, "low": low}, None
     classified = [p for p in paths if paths[p] >= 150 and p != "/"]
     result = ps.classify_site(rows, site="qa-test-ridgeway-motors.com", call=call, fetch=None,
                               coverage=0.97, min_pages=0)
