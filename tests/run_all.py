@@ -81,7 +81,9 @@ again without looking at why.
 import argparse
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -326,13 +328,27 @@ def parse_chunk(value):
     return index, count
 
 
+def suite_temp_env(path):
+    """(env, temp dir): the child's own temp folder (TMP/TEMP/TMPDIR).
+
+    The app's download caches, scratch dirs and test outputs live under
+    tempfile.gettempdir(), so two suites running at once (two chunks, or two
+    files run by hand side by side) shared them, and one suite's cleanup
+    deleted a report template another had just cached
+    (test_attribution_reports_page, 2026-11-24). A suite now downloads what
+    it needs into its own folder, removed when it finishes."""
+    temp = tempfile.mkdtemp(prefix=f"run_all_{Path(path).stem}_")
+    return {**os.environ, "TMP": temp, "TEMP": temp, "TMPDIR": temp}, temp
+
+
 def run_one(path, timeout):
     start = time.time()
+    env, temp = suite_temp_env(path)
     try:
         proc = subprocess.run(
             [sys.executable, str(path)], cwd=str(REPO),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout)
+            timeout=timeout, env=env)
         elapsed = time.time() - start
         output = proc.stdout + proc.stderr
         if proc.returncode != 0:
@@ -349,6 +365,8 @@ def run_one(path, timeout):
         if isinstance(stderr, bytes):
             stderr = stderr.decode("utf-8", "replace")
         return "TIMEOUT", elapsed, stdout + stderr
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
 
 
 def run_chunked(args, chunks):

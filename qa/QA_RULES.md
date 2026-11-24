@@ -191,6 +191,7 @@ Rates are net CPM, from `qa/ANSWER_KEY.md` "sports lineup". Dev and the public a
 | R86 | **Top 10 pages slide** right after Where Visitors Went: page, its own visitors, its stage label. | The slide after Where Visitors Went. | report_assembly `_fill_top_pages` |
 | R87 | **No two slides give the same pages different numbers**: a page's figure is its own visitor count everywhere; the one-sheet sidebar shows the stage table's figures; highlights and takeaways cite page groups only as stages. The one page-visit share a sentence may cite is the Evaluate & Act share. | Where Visitors Went, Top 10, one-sheet, highlights. | report_assembly `stage_sidebar_rows`, `stage_payload`; app `_page_share_violations` |
 | R88 | **Page groups panel is optional**: collapsed, never required; a moved page or renamed stage applies to the report and is kept for the website's later reports; a classification failure leaves the report on its standard page groups. | Attribution reports page. | app `_render_page_groups`, `attach_page_stages` |
+| R89 | **A doubted page moves to the stage that fits**: the review pass moves a page it disagrees with to the stage it names, and to Other only when no stage fits. On a dealer site with a sales goal, service and schedule-service pages are Existing customer (never Other), and the Act label doesn't name service. | Where Visitors Went (stages). | `page_stages.classify_site`, `dealer_sales_service_stage` |
 
 ## Everywhere
 

@@ -137,8 +137,10 @@ def make_stub(vertical, review_disagree=(), fail_first=False):
             return {"vertical": vertical, "labels": LABELS[vertical], "stages": stages,
                     "medium": medium, "low": low}, None
         seen["review"].append(pages)
-        return {"disagree": [{"id": p["id"], "stage": "other"} for p in pages
-                             if p["page"] in review_disagree]}, None
+        # `review_disagree`: paths (the review says Other) or {path: stage}.
+        wanted = review_disagree if isinstance(review_disagree, dict) else             {path: "other" for path in review_disagree}
+        return {"disagree": [{"id": p["id"], "stage": wanted[p["page"]]} for p in pages
+                             if p["page"] in wanted]}, None
     return call, seen
 
 
@@ -162,7 +164,8 @@ def check_four_verticals():
                       "/programs/nursing-lpn-certificate/requirements": "explore",   # inherited
                       "/zz9/q1": "other"},          # beyond coverage, no classified parent
         "auto": {"/new-inventory": "explore", "/vehicle/3c4nj": "explore", "/financing": "evaluate",
-                 "/schedule-service": "act", "/service-department": "existing", "/my-account": "existing",
+                 "/schedule-service": "existing",   # dealer, sales goal: by rule
+                 "/service-department": "existing", "/my-account": "existing",
                  "/used-inventory/suv": "explore"},
         "legal": {"/practice-areas/car-accidents": "explore", "/results": "evaluate",
                   "/free-consultation": "act", "/client-portal": "existing", "/p/48213": "explore",
@@ -207,6 +210,28 @@ def check_auto_goal():
                              coverage=COV, min_pages=0)
     check("... and Existing customer otherwise",
           stage_of_path(sales, rows, "/service-department") == "existing")
+    call, _ = make_stub("auto", review_disagree=("/schedule-service", "/service-department"))
+    doubted = ps.classify_site(rows, site="qa-test-auto", vertical="auto", goals=["Sell new vehicles"],
+                               call=call, fetch=fetch, coverage=COV, min_pages=0)
+    check("dealer, sales goal: service and schedule-service are Existing customer even when the "
+          "review sends them to Other",
+          stage_of_path(doubted, rows, "/schedule-service") == "existing"
+          and stage_of_path(doubted, rows, "/service-department") == "existing")
+    no_goal = ps.classify_site(rows, site="qa-test-auto", vertical="auto", goals=[],
+                               call=call, fetch=fetch, coverage=COV, min_pages=0)
+    check("... a dealer with no stated goal is a sales campaign",
+          stage_of_path(no_goal, rows, "/schedule-service") == "existing")
+    call, _ = make_stub("auto")
+    fixed = ps.classify_site(rows, site="qa-test-auto", vertical="auto", goals=["Grow service department visits"],
+                             call=call, fetch=fetch, coverage=COV, min_pages=0)
+    check("... a service goal leaves them to the model (Act)",
+          stage_of_path(fixed, rows, "/schedule-service") == "act")
+    check("... and the Act label stops naming service once its pages have moved",
+          ps.drop_service_from_label("Contact, directions & service") == "Contact & directions"
+          and ps.drop_service_from_label("Book a test drive") == "Book a test drive")
+    check("the rule is the dealer's only",
+          ps.dealer_sales_service_stage(("h", "/services/ac-repair"), ps.is_dealer("home_services"), []) is None
+          and ps.is_dealer("auto") and ps.is_dealer(None, None, "Car dealership"))
     check("the prompt carries the goal",
           "Campaign goal: Grow service department visits" in ps.build_classify_prompt(
               [], "x", goals=["Grow service department visits"]))
@@ -243,7 +268,7 @@ def check_review_pass():
     rows = rows_for("legal")
     call, seen = make_stub("legal", review_disagree=("/results",))
     result = ps.classify_site(rows, site="qa-test-harbor-law", call=call, fetch=fetch, coverage=COV, min_pages=0)
-    check("a page the review disagrees with moves to Other",
+    check("a page the review says fits no stage moves to Other",
           stage_of_path(result, rows, "/results") == "other", result["map"]["pages"].get("qa-test-harbor-law:/results"))
     entry = result["map"]["pages"]["qa-test-harbor-law:/results"]
     check("... recorded as the review's call, the first stage kept for the panel",
@@ -253,6 +278,15 @@ def check_review_pass():
           and all(p["stage"] != "other" for p in seen["review"][0]))
     check("an agreeing review changes nothing",
           stage_of_path(result, rows, "/reviews") == "evaluate")
+    call, seen = make_stub("legal", review_disagree={"/results": "act", "/reviews": "entry"})
+    result = ps.classify_site(rows, site="qa-test-harbor-law", call=call, fetch=fetch, coverage=COV, min_pages=0)
+    check("a page the review puts in another stage moves to that stage, not Other",
+          stage_of_path(result, rows, "/results") == "act"
+          and result["map"]["pages"]["qa-test-harbor-law:/results"]["first_stage"] == "evaluate")
+    check("... and a review naming Entry for a page that isn't the homepage sends it to Other",
+          stage_of_path(result, rows, "/reviews") == "other")
+    check("the review prompt asks for the stage that fits, Other only when none does",
+          "Use \"other\" only when no stage fits" in ps.build_review_prompt([], "x"))
     landing = [r["key"] for r in rows if r["key"][1] == "/free-consultation"]
     call, seen = make_stub("legal", review_disagree=("/free-consultation",))
     result = ps.classify_site(rows, site="qa-test-harbor-law", call=call, fetch=fetch, coverage=COV,

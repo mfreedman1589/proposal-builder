@@ -177,6 +177,38 @@ def inherit_stage(key, known):
     return None
 
 
+# A dealer's service pages on a sales campaign are existing customers (Matt,
+# 2026-11-24): the review pass once sent Koons' "Service" and "Schedule
+# Service" to Other on a sales goal. A rule, not a prompt line, so it holds
+# run to run. A service or fixed-ops goal leaves them to the model (Act).
+_DEALER_WORDS = re.compile(r"\b(auto|automotive|dealer|dealership|car|cars|vehicles?)\b", re.I)
+_SERVICE_GOAL = re.compile(r"\b(service|parts|fixed[ -]ops|maintenance|oil change|tires?|repair)\b", re.I)
+_SERVICE_PAGE = re.compile(r"(?<![a-z])services?(?![a-z])", re.I)
+
+
+def drop_service_from_label(label):
+    """"Contact, directions & service" -> "Contact & directions": the Act
+    label once the dealer rule has moved the service pages out of it."""
+    parts = [p.strip() for p in re.split(r",|&|and", str(label or "")) if p.strip()]
+    kept = [p for p in parts if not _SERVICE_PAGE.search(p)]
+    if not kept or len(kept) == len(parts):
+        return label
+    text = kept[0] if len(kept) == 1 else ", ".join(kept[:-1]) + " & " + kept[-1]
+    return label_case(text)
+
+
+def is_dealer(*verticals):
+    return any(_DEALER_WORDS.search(str(v or "").replace("_", " ")) for v in verticals)
+
+
+def dealer_sales_service_stage(key, dealer, goals):
+    """"existing" for a dealer's service page when the goal isn't service,
+    else None (the classification stands)."""
+    if not dealer or any(_SERVICE_GOAL.search(str(g or "")) for g in goals or ()):
+        return None
+    return "existing" if _SERVICE_PAGE.search(key[1] or "") else None
+
+
 _PREFIX_SIBLINGS = 2      # classified pages sharing a prefix before a flat page inherits
 _PREFIX_AGREEMENT = 0.67  # ... and this share of them on one stage
 
@@ -239,7 +271,7 @@ _STAGE_GUIDE = """Stages (use these keys):
 - "entry": the homepage only.
 - "explore": what the business offers -- programs, courses, products, inventory, services, practice areas, menus, locations as offerings.
 - "evaluate": weighing it up -- prices, tuition, rates, financing, specials, reviews, testimonials, results, comparisons, FAQs about cost or fit.
-- "act": taking a step -- apply, enroll, register, schedule, book, request a quote, contact, directions, visit, buy, checkout, confirmation/thank-you pages. Any page that serves the campaign goal is "act" (a dealer's service pages are "act" for a service or fixed-ops campaign, "existing" otherwise).
+- "act": taking a step -- apply, enroll, register, schedule, book, request a quote, contact, directions, visit, buy, checkout, confirmation/thank-you pages. Any page that serves the campaign goal is "act" (a dealer's service and schedule-service pages are "act" for a service or fixed-ops campaign and "existing" for a sales campaign -- never "other").
 - "existing": existing customers -- login, account, online banking, student portals, current students, support, pay a bill, returns.
 - "other": careers, news, blog, policies, unrelated content, or ANY page you are not sure about.
 
@@ -304,8 +336,10 @@ def build_review_prompt(pages, site, goals=()):
     return (
         f"Check page classifications for {site}. Campaign goal: {goal_text}\n\n{_STAGE_GUIDE}\n\n"
         "Pages:\n" + "\n".join(lines) + "\n\n"
-        "List ONLY the ids whose stage you disagree with or doubt. Return JSON only: "
-        '{"disagree": [{"id": <id>, "stage": "<your stage>"}]} -- an empty list when all are right.')
+        "List ONLY the ids whose stage you disagree with, each with the stage that fits it "
+        "better. Use \"other\" only when no stage fits the page. Return JSON only: "
+        '{"disagree": [{"id": <id>, "stage": "<the stage that fits>"}]} -- an empty list when '
+        "all are right.")
 
 
 def label_case(label):
@@ -548,16 +582,26 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
                     if key is None:
                         continue
                     entry = known[page_id(key)]
-                    if _norm_stage((item or {}).get("stage")) != entry["stage"]:
-                        known[page_id(key)] = {**entry, "stage": "other", "source": "review",
-                                               "first_stage": entry["stage"]}
+                    # The review names the stage that fits; Other only when
+                    # it says none does (or names no real stage).
+                    suggested = _norm_stage((item or {}).get("stage"))
+                    if suggested == "entry":
+                        suggested = "other" if key[1] else "entry"
+                    if suggested != entry["stage"]:
+                        known[page_id(key)] = {**entry, "stage": suggested or "other",
+                                               "source": "review", "first_stage": entry["stage"]}
 
     # Every page gets a stage: its own, its nearest classified parent's, the
     # stage its URL prefix's classified pages share, or Other.
     stage_of, inherited, by_prefix = {}, 0, 0
     prefix_index = prefix_stage_index(known)
+    dealer = is_dealer(saved.get("vertical"), vertical, saved.get("vertical_guess"))
     for r in rows:
         entry = known.get(page_id(r["key"]))
+        rule = dealer_sales_service_stage(r["key"], dealer, goals)
+        if rule and not (entry and entry.get("source") == "rep"):
+            stage_of[r["key"]] = rule
+            continue
         # A low-confidence page isn't a guess either way: it takes what its
         # confidently classified parent or prefix siblings agree on, else
         # Other (a dealer's vehicle pages came back "low" in bulk on one run).
@@ -572,6 +616,9 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
         stage_of[r["key"]] = parent or "other"
         inherited += bool(parent)
 
+    if dealer and "act" not in rep_labels and any(
+            dealer_sales_service_stage(r["key"], dealer, goals) for r in rows):
+        labels["act"] = drop_service_from_label(labels["act"])
     rollup = stage_rollup(rows, stage_of, labels)
     if rollup["other_share"] > other_note_share:
         notes.append(f"{rollup['other_share']:.0%} of page visits are in Other (over "

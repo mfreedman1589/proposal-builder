@@ -10519,7 +10519,7 @@ CAMPAIGN_PAGE_MIN = 10   # visitors, for a campaign page to be named in the narr
 STAGE_SIDEBAR_CAPTION = "Page visits by stage"
 # The sidebar's first row: the Evaluate & Act share (the stage labels joined
 # run past the row's width and shrink to unreadable).
-STAGE_SIDEBAR_SHARE_LABEL = "Of page visits: weighing up & acting"
+STAGE_SIDEBAR_SHARE_LABEL = "Planning + action page visits"   # short: fits the sidebar at its normal size
 
 
 def with_page_stages(attribution, stages):
