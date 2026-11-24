@@ -72,6 +72,7 @@ import assembly
 import attribution_benchmarks
 import geo_resolver
 import market_lookup
+import page_stages
 import report_charts
 import slide_map
 import targeting_map
@@ -6919,6 +6920,24 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
             for r in _kp["rows"]], "noise_visits": facts["intent"].get("noise_visits")
             if isinstance(facts.get("intent"), dict) else None}
         facts["goal_path_details"] = [d for d in (key_pages_narrative(_kp, _creatives),) if d]
+    # Page stages (phase 1, 2026-11-24): when the report carries them, the
+    # stages ARE the page groups the highlights and takeaways cite -- the
+    # key-pages slide shows them, and no other page-group figure reaches
+    # the model (goal_path/intent/key_pages become the stages). The goal
+    # path slide, its bars and its confirmation rules don't read this.
+    if page_stages_active(attribution) and not analyst and not compare_locations \
+            and not sports_only:
+        _stages = stage_payload(attribution)
+        facts["page_stages"] = _stages
+        facts["key_pages"] = None
+        _steps = [s for s in _stages["stages"] if s["stage"] not in ("Entry", "Other")]
+        facts["goal_path"] = [{"step": s["label"], "page_visits": s["page_visits"],
+                               "top_pages": s["top_pages"]} for s in _steps]
+        facts["intent"] = {"classes": [{"intent": s["stage"], "label": s["label"],
+                                        "pages": s["top_pages"]} for s in _stages["stages"]],
+                           "noise_visits": None}
+        facts["goal_path_details"] = [d for d in (stage_narrative(stage_facts(
+            attribution, _creatives)),) if d]
     _sites = site_facts(attribution, analyst, client_name) if not sports_only else None
     facts["sites"] = None if _sites is None else {
         "sites": [{k: s[k] for k in ("label", "visitors", "page_visits", "attributed", "is_group")}
@@ -7915,6 +7934,12 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
     if "report:site_comparison" in keys and sites is not None:
         warnings += _fill_site_comparison(prs.slides[keys["report:site_comparison"]], sites)
     if "report:key_pages" in keys:
+        if page_stages_active(attribution):
+            # The top-10 pages table doesn't fit beside the stage table: its
+            # own slide, right after (Matt, 2026-11-24).
+            top_slide = add_top_pages_slide(prs, keys["report:key_pages"])
+            warnings += _fill_top_pages(top_slide, attribution)
+            keys = _slide_by_key(prs)
         warnings += _fill_key_pages(prs.slides[keys["report:key_pages"]], attribution)
     if "report:response_profile" in keys:
         warnings += _fill_response_profile(prs.slides[keys["report:response_profile"]], attribution,
@@ -10476,11 +10501,318 @@ def audience_comparison_facts(attribution, ott=None, client_name=None, delivery=
             "frequency_gap": bool(gap), "even_pairs": even,
             "footnote": AUDIENCE_PAGES_FOOTNOTE if any(u["offer"] for u in units) else None}
 
+# ---------------------------------------------------------------------------
+# Page stages (universal page groups, phase 1 -- 2026-11-24). The stage
+# classifier (page_stages.py) gives every page a stage; when a report carries
+# them (`with_page_stages`), the key-pages slide, a top-10 pages slide, the
+# drafting facts and the one-sheet sidebar all read stage numbers, every one
+# counted here from page_rows. The goal path (bars, confirmation rules) is
+# untouched; replacing it with stages is phase 2.
+# ---------------------------------------------------------------------------
+STAGE_FOOTNOTE = ("Page visits add each page's own visitor count, so a visitor who viewed two "
+                  "pages counts twice. Pages are grouped by what they're for, from each page's "
+                  "address and title.")
+TOP_PAGES_FOOTNOTE = ("Visitors: each page's own count of unique visitors. Stage: what the page "
+                      "is for, as on the previous slide.")
+TOP_PAGES_KEY = "report:top_pages"
+CAMPAIGN_PAGE_MIN = 10   # visitors, for a campaign page to be named in the narrative
+STAGE_SIDEBAR_CAPTION = "Page visits by stage"
+# The sidebar's first row: the Evaluate & Act share (the stage labels joined
+# run past the row's width and shrink to unreadable).
+STAGE_SIDEBAR_SHARE_LABEL = "Of page visits: weighing up & acting"
+
+
+def with_page_stages(attribution, stages):
+    """A copy of `attribution` carrying its page stages: {"labels": {stage:
+    label}, "pages": {page_id: stage}} (`page_stages_payload`), keyed by
+    page id so it stores as JSON and a logged report rebuilds with the same
+    stages. None clears them."""
+    if attribution is None:
+        return None
+    out = copy.copy(attribution)
+    out.page_stages = stages or None
+    return out
+
+
+def page_stages_payload(result):
+    """What `with_page_stages` and the logged report keep from a
+    page_stages.classify_site result."""
+    if not result:
+        return None
+    return {"labels": dict(result["labels"]),
+            "pages": {page_stages.page_id(k): s for k, s in result["stage_of"].items()},
+            "vertical": result.get("vertical")}
+
+
+def page_stages_active(attribution):
+    return bool(getattr(attribution, "page_stages", None))
+
+
+def _label_in_sentence(label):
+    """"Tuition & aid" -> "tuition & aid"; "HVAC services" and "FAQs" keep
+    their capitals."""
+    text = str(label or "")
+    if len(text) > 1 and text[1:2].isupper():
+        return text
+    return text[:1].lower() + text[1:]
+
+
+def _creative_names_of(attribution):
+    return [humanize_creative_name(c.label) or c.label
+            for c in (getattr(attribution, "by_creative", None) or [])]
+
+
+def stage_facts(attribution, creative_names=None):
+    """The stage numbers every slide and the narrative read, counted from
+    page_rows: page_stages.stage_rollup plus "campaign_pages" (the
+    campaign's landing pages, then pages a creative points to, each with its
+    own visitors and stage). A page the stored map doesn't name is Other, so
+    the totals always reconcile."""
+    stored = getattr(attribution, "page_stages", None) or {}
+    labels = {**page_stages.DEFAULT_LABELS, **(stored.get("labels") or {})}
+    by_page = stored.get("pages") or {}
+    rows = page_rows(attribution)
+    stage_of = {}
+    for r in rows:
+        stage = by_page.get(page_stages.page_id(r["key"]))
+        stage_of[r["key"]] = stage if stage in page_stages.STAGES else "other"
+    rollup = page_stages.stage_rollup(rows, stage_of, labels, top_n=3, top_pages=10)
+    label_of = {s["stage"]: s["label"] for s in rollup["stages"]}
+    campaign, seen = [], set()
+    for lp in landing_pages_for(attribution):
+        for r in rows:
+            if r["key"] not in seen and landing_page_matches(r["url"], lp["pattern"]):
+                seen.add(r["key"])
+                campaign.append({"label": r["label"], "visitors": r["visitors"],
+                                 "stage": label_of[stage_of[r["key"]]], "why": "landing page"})
+    by_url = {r["url"]: r for r in rows}
+    tied = campaign_pages({"rows": [{"key": "all", "pages": [
+        {"label": r["label"], "visitors": r["visitors"], "url": r["url"]}
+        for r in rows if r["key"] not in seen]}]}, creative_names or [])
+    for p in tied:
+        r = next((r for r in by_url.values()
+                  if r["label"] == p["label"] and r["visitors"] == p["visitors"]), None)
+        if r is not None:
+            campaign.append({"label": r["label"], "visitors": r["visitors"],
+                             "stage": label_of[stage_of[r["key"]]], "creative": p["creative"],
+                             "why": "creative"})
+    rollup["campaign_pages"] = campaign
+    rollup["labels"] = label_of
+    rollup["stage_of"] = stage_of
+    return rollup
+
+
+def stage_rows_shown(facts):
+    """The stages with any page visits, in path order."""
+    return [s for s in facts["stages"] if s["visits"]]
+
+
+def stage_headline(facts):
+    """The key-pages slide's subtitle -- the headline metric: the share of
+    page visits on Evaluate and Act pages, named in the client's words."""
+    shown = {s["stage"]: s for s in stage_rows_shown(facts)}
+    named = [_label_in_sentence(shown[s]["label"]) for s in ("evaluate", "act") if s in shown]
+    if named:
+        return (f"{_pct(facts['evaluate_act_share'], 0)} of page visits went to "
+                f"{_join_words(named)} pages.")
+    if "explore" in shown:
+        return (f"Visitors moved beyond the homepage to "
+                f"{_label_in_sentence(shown['explore']['label'])} pages.")
+    return ""
+
+
+def stage_narrative(facts):
+    """The panel under the stage table: the specific pages, led by the
+    campaign's own (landing pages, then pages a spot points to), then the
+    busiest pages where visitors weighed up or acted. Existing-customer
+    pages are described as existing customers."""
+    bits = []
+    # A campaign page with almost no visits says nothing worth a line.
+    campaign = [p for p in facts.get("campaign_pages") or [] if p["visitors"] >= CAMPAIGN_PAGE_MIN]
+    if campaign:
+        named = [f"{_page_leaf(p['label'])} ({_int(p['visitors'])} "
+                 f"{'visitor' if p['visitors'] == 1 else 'visitors'})" for p in campaign[:2]]
+        noun = "The campaign's own pages" if len(named) > 1 else "The campaign's own page"
+        bits.append(f"{noun}: {_join_words(named)}.")
+    shown_labels = {p["label"] for p in campaign[:2]}
+    acting = sorted((p for s in facts["stages"] if s["stage"] in ("evaluate", "act")
+                     for p in s["pages"] if p["label"] not in shown_labels),
+                    key=lambda p: -p["visits"])[:3]
+    if acting:
+        bits.append("The busiest pages for weighing up and acting were " + _join_words(
+            [f"{_page_leaf(p['label'])} ({_int(p['visits'])})" for p in acting]) + ".")
+    existing = next((s for s in facts["stages"] if s["stage"] == "existing" and s["visits"]), None)
+    if existing:
+        bits.append(f"{existing['label']} ({_int(existing['visits'])} page visits) are existing "
+                    f"customers, not new interest.")
+    return " ".join(bits)
+
+
+def stage_table_rows(facts):
+    """The stage table: one row per stage with page visits and its top 2-3
+    pages (each with its own visitor count), then the total."""
+    rows = []
+    for s in stage_rows_shown(facts):
+        pages = ", ".join(f"{_page_leaf(p['label'])} ({_int(p['visits'])})" for p in s["pages"][:3])
+        if s["stage"] == "entry" and s["page_count"] > 1:
+            # Two hosts' homepages share the label "Homepage": name the main
+            # one with its own figure and the rest together, so the top-10
+            # slide's "Homepage" figure is never contradicted here.
+            lead = s["pages"][0]
+            pages = (f"{lead['label']} ({_int(lead['visits'])}), other sites' homepages "
+                     f"({_int(s['visits'] - lead['visits'])})")
+        rows.append({"group": s["label"], "visits": _int(s["visits"]), "why": pages})
+    rows.append({"group": "All pages", "visits": _int(facts["total"]), "why": ""})
+    return rows
+
+
+def _set_header_cells(table, texts):
+    for cell, text in zip(table.rows[0].cells, texts):
+        _set_cell_text(cell, text)
+
+
+def _bold_last_row(table):
+    for cell in table.rows[len(table.rows) - 1].cells:
+        for para in cell.text_frame.paragraphs:
+            for run in para.runs:
+                run.font.bold = True
+
+
+def _place_footnote_under(slide, table_shape):
+    bottom = int(table_shape.top) + sum(int(r.height) for r in table_shape.table.rows)
+    footnote = _shape_or_none(slide, "KeyPagesFootnote")
+    if footnote is not None:
+        footnote.top = Emu(bottom + int(0.12 * 914400))
+
+
+def _fill_key_pages_stages(slide, attribution):
+    """report:key_pages with page stages: the stage table (page visits, top
+    pages, a total row), the Evaluate & Act headline and the narrative."""
+    facts = stage_facts(attribution, _creative_names_of(attribution))
+    _fill_tokens(slide, {"KEY_PAGES_HEADLINE": stage_headline(facts),
+                         "KEY_PAGES_NARRATIVE": stage_narrative(facts),
+                         "KEY_PAGES_FOOTNOTE": STAGE_FOOTNOTE})
+    header = _shape_or_none(slide, "KeyPagesHeader")
+    if header is not None:
+        _set_shape_text(header, "WHERE VISITORS WENT, BY STAGE")
+    table_shape = _shape(slide, "KeyPagesTable")
+    _set_header_cells(table_shape.table, ["Stage", "Page visits", "Top pages (visitors)"])
+    warnings = _fill_named_table(slide, "KeyPagesTable", "KEY_PAGE_ROWS", stage_table_rows(facts),
+                                 ["group", "visits", "why"])
+    _bold_last_row(table_shape.table)
+    _place_footnote_under(slide, table_shape)
+    return warnings
+
+
+def top_pages_headline(facts):
+    top = facts["top_pages"]
+    if not top:
+        return ""
+    share = sum(p["visits"] for p in top) / facts["total"] if facts["total"] else 0
+    return (f"The {_number_word(len(top))} most-visited pages drew {_pct(share, 0)} of page "
+            f"visits.")
+
+
+def _remove_narrative_panel(slide):
+    """Drops the key-pages narrative and the empty panel shape drawn behind it."""
+    narrative = _shape_or_none(slide, "KeyPagesNarrative")
+    if narrative is None:
+        return
+    top = int(narrative.top)
+    doomed = [narrative]
+    for shape in slide.shapes:
+        if shape._element is narrative._element or getattr(shape, "has_table", False) \
+                or shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+            continue
+        empty = not shape.has_text_frame or not shape.text_frame.text.strip()
+        if empty and int(shape.top) <= top <= int(shape.top) + int(shape.height) \
+                and int(shape.width) >= int(narrative.width):
+            doomed.append(shape)
+    for shape in doomed:
+        shape._element.getparent().remove(shape._element)
+
+
+def _fill_top_pages(slide, attribution):
+    """The top-10 pages slide (a copy of report:key_pages placed right after
+    it): each page with its own visitors and its stage. No narrative panel
+    -- the table is the slide."""
+    facts = stage_facts(attribution, _creative_names_of(attribution))
+    _fill_tokens(slide, {"KEY_PAGES_HEADLINE": top_pages_headline(facts),
+                         "KEY_PAGES_NARRATIVE": "", "KEY_PAGES_FOOTNOTE": TOP_PAGES_FOOTNOTE})
+    _remove_narrative_panel(slide)
+    footnote = _shape_or_none(slide, "KeyPagesFootnote")
+    if footnote is not None:
+        # Out of the table's way while it's sized (the fit pass stops at the
+        # first shape below it), then placed under the table.
+        footnote.top = Emu(int(6.75 * 914400))
+    header = _shape_or_none(slide, "KeyPagesHeader")
+    if header is not None:
+        _set_shape_text(header, f"TOP {len(facts['top_pages'])} PAGES")
+    table_shape = _shape(slide, "KeyPagesTable")
+    _set_header_cells(table_shape.table, ["Page", "Visitors", "Stage"])
+    rows = [{"page": p["label"], "visits": _int(p["visits"]), "stage": p["stage_label"]}
+            for p in facts["top_pages"]]
+    warnings = _fill_named_table(slide, "KeyPagesTable", "KEY_PAGE_ROWS", rows,
+                                 ["page", "visits", "stage"])
+    _place_footnote_under(slide, table_shape)
+    return warnings
+
+
+def add_top_pages_slide(prs, key_pages_index):
+    """Copies the (still unfilled) key-pages slide to sit right after it,
+    tagged report:top_pages. Returns the new slide."""
+    source = prs.slides[key_pages_index]
+    new = assembly.duplicate_slide(prs, source, insert_at=key_pages_index + 1)
+    new.notes_slide.notes_text_frame.text = f"key: {TOP_PAGES_KEY}"
+    return new
+
+
+def stage_payload(attribution):
+    """The drafting facts for page stages: the only page-group numbers the
+    highlights and takeaways may cite."""
+    facts = stage_facts(attribution, _creative_names_of(attribution))
+    return {
+        "stages": [{"stage": s["name"], "label": s["label"], "page_visits": s["visits"],
+                    "share_of_page_visits": round(s["share"], 4),
+                    "top_pages": [{"label": p["label"], "visitors": p["visits"]}
+                                  for p in s["pages"]]}
+                   for s in stage_rows_shown(facts)],
+        "total_page_visits": facts["total"],
+        "evaluate_act_page_visits": facts["evaluate_act_visits"],
+        "evaluate_act_share_of_page_visits": round(facts["evaluate_act_share"], 4),
+        "headline": stage_headline(facts),
+        "top_pages": [{"label": p["label"], "visitors": p["visits"], "stage": p["stage_label"]}
+                      for p in facts["top_pages"]],
+        "campaign_pages": [{**{k: p[k] for k in ("label", "visitors", "stage")},
+                            **({"creative": p["creative"]} if p.get("creative") else {})}
+                           for p in facts["campaign_pages"] if p["visitors"] >= CAMPAIGN_PAGE_MIN],
+        "note": ("Page visits add each page's own visitors; a stage's figure is page visits, "
+                 "never visitors. Existing-customer pages are existing customers, never new "
+                 "interest. Cite page groups only by these stages."),
+    }
+
+
+def stage_sidebar_rows(attribution):
+    """The one-sheet sidebar under page stages: the Evaluate & Act share,
+    then each stage's page visits -- the key-pages slide's own numbers."""
+    facts = stage_facts(attribution, _creative_names_of(attribution))
+    shown = [s for s in stage_rows_shown(facts) if s["stage"] not in ("entry", "other")]
+    rows = []
+    ea = [s for s in shown if s["stage"] in ("evaluate", "act")]
+    if ea:
+        rows.append((_pct(facts["evaluate_act_share"], 0), STAGE_SIDEBAR_SHARE_LABEL))
+    rows += [(_int(s["visits"]), s["label"]) for s in shown]
+    return rows
+
+
 def _fill_key_pages(slide, attribution):
     """report:key_pages (template v0_18) -- the page groups, their page
     visits and why each matters, all from key_pages_facts. The footnote
     sits under the table's own bottom, so a short table never leaves it
-    floating and a long one never runs into the panel."""
+    floating and a long one never runs into the panel. With page stages,
+    the stage version (`_fill_key_pages_stages`)."""
+    if page_stages_active(attribution):
+        return _fill_key_pages_stages(slide, attribution)
     facts = key_pages_facts(attribution)
     if not facts["rows"]:
         raise MissingTokenError("report:key_pages: no page on the site falls in a page group")
@@ -12927,6 +13259,12 @@ def fill_summary_slide(slide, attribution, delivery, client_name, threads,
                                   overrides=page_overrides)
     stat_rows = [(_int(step["page_visits"]), step["step"]) for step in path][:4]
     caption = "Goal path (page visits)"
+    stages_on = page_stages_active(attribution) and not compare_locations and not analyst_facts
+    if stages_on and not auto:
+        # Page stages (phase 1): the sidebar shows the key-pages slide's own
+        # stage numbers, so no two slides give the same pages two figures.
+        stat_rows = stage_sidebar_rows(attribution)[:4]
+        caption = STAGE_SIDEBAR_CAPTION
     lead_thread = (next((t for t in threads if _is_confirmation_thread(t)), None)
                    or next((t for t in threads if not _is_trend_thread(t)), None))
     by_location = True   # the path rows: one size for every row (see the layout below)
@@ -12980,7 +13318,7 @@ def fill_summary_slide(slide, attribution, delivery, client_name, threads,
         candidates = [(h, d) for h, d in candidates
                       if not is_location_thread(by_head.get(h, {"head": h, "finding": d}),
                                                 locations)]
-        combined = combined_path_takeaway(path, path_noun(goals, notes))
+        combined = None if stages_on else combined_path_takeaway(path, path_noun(goals, notes))
         if combined and locations:
             # A drafted thread restating the whole path ("Membership Path
             # Reached at Every Step") would say the same thing twice.

@@ -76,16 +76,16 @@ def old_groups(a, vertical):
     return group_of_url, totals, kp.get("set") or ra.page_group_set(a, vertical)
 
 
-def run_one(path, a, fetch=True):
+def run_one(path, a, fetch=True, find=()):
     client = a.client_name or ""
     vertical = app.report_vertical_hint(client) or None
     rows = ra.page_rows(a)
     urls = list((a.by_url or {}).items())
     site = ps.site_domain(urls)
     creatives = [ra.plain_creative_name(c.label) for c in (a.by_creative or [])][:12]
+    landing = ra.landing_pages_for(a)      # once: it scans every page
     landing_keys = [r["key"] for r in rows
-                    if any(ra.landing_page_matches(r["url"], lp["pattern"])
-                           for lp in ra.landing_pages_for(a))]
+                    if any(ra.landing_page_matches(r["url"], lp["pattern"]) for lp in landing)]
     result = ps.classify_site(rows, site=site, vertical=vertical, goals=[],
                               landing_keys=landing_keys, creatives=creatives,
                               fetch=ps.fetch_page_title if fetch else None,
@@ -104,7 +104,11 @@ def run_one(path, a, fetch=True):
         "export": Path(path).name, "site": site, "vertical_hint": vertical,
         "vertical_guess": result["map"].get("vertical_guess"), "old_set": old_set,
         "page_total": total, "pages": len(rows), "classified": result["classified"],
-        "inherited": result["inherited"], "fetched_titles": len(result["fetched"]),
+        "inherited": result["inherited"], "inherited_by_prefix": result.get("inherited_by_prefix"),
+        "found": [(r["key"][1], r["visitors"], result["stage_of"][r["key"]]) for r in rows
+                  if find and any(all(w in r["key"][1].lower() for w in t.lower().split())
+                                  for t in find)][:20],
+        "fetched_titles": len(result["fetched"]),
         "failed_fetches": len(result["failed_fetch"]), "low_confidence": len(result["low_confidence"]),
         "review_moved_to_other": sum(1 for e in result["map"]["pages"].values()
                                      if e.get("source") == "review"),
@@ -124,6 +128,9 @@ def main():
     parser.add_argument("filters", nargs="*")
     parser.add_argument("--out", default=None)
     parser.add_argument("--no-fetch", action="store_true")
+    parser.add_argument("--find", action="append", default=[],
+                        help="report the stage of pages whose path has all these words")
+    parser.add_argument("--name", default="comparison.json")
     args = parser.parse_args()
     import deck_render
     out_dir = Path(args.out or (Path(deck_render.render_root()) / "page_stages_migration"))
@@ -132,14 +139,15 @@ def main():
     for path, a in exports(args.filters):
         print(f"... {Path(path).name}", flush=True)
         try:
-            results.append(run_one(path, a, fetch=not args.no_fetch))
+            results.append(run_one(path, a, fetch=not args.no_fetch, find=args.find))
         except Exception as exc:                                        # noqa: BLE001
             results.append({"export": Path(path).name, "error": f"{type(exc).__name__}: {exc}"})
         r = results[-1]
         print(json.dumps({k: r.get(k) for k in ("site", "old_set", "evaluate_act_share",
-                                                "other_share", "cost_usd", "seconds", "error")}))
-    (out_dir / "comparison.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
-    print(f"\nWrote {out_dir / 'comparison.json'}")
+                                                "other_share", "inherited_by_prefix", "cost_usd",
+                                                "seconds", "found", "error")}))
+    (out_dir / args.name).write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
+    print(f"\nWrote {out_dir / args.name}")
 
 
 if __name__ == "__main__":

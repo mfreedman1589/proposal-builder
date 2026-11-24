@@ -11,6 +11,10 @@ explicitly — resolve them before building, not during.
 
 ## Queued
 
+### Page stages phase 2: stages replace the goal path (queued 2026-11-24)
+
+Phase 1 (shipped 2026-11-24) puts stages on the key-pages slide, the top-10 slide, the highlights/takeaways and the one-sheet; the goal path (its bars on the Analyst / "Compare locations" URL slide, the St. James confirmation rules, the rep's "Page grouping" panel) is untouched. Phase 2: the goal path is drawn from the stages, the confirmation step becomes the Act stage's confirmation pages, and "Page grouping" folds into "Page groups". Decide then whether contact/party/kids' pages (excluded from the goal path by the St. James rule, Act in the stages) count toward the goal.
+
 ### Multi-file attribution: one export per RFPID (queued 2026-11-04)
 
 No item for this existed before; this is it. Per-audience pages, markets and ZIPs need one attribution export per RFPID -- the dashboard's single export sums every RFPID, so the audience comparison (template v0_18) can show each audience's totals, creatives and retargeting line but not its own pages, markets or ZIPs, and market judgments can't use the audience mix unless a linked proposal supplies it. Shape when built: one upload slot taking several exports, each matched to an audience by its RFPID; the combined report still built from their sum; the audience slide gains per-audience pages and top ZIPs, and `market_audience_basis` reads the real per-audience market split instead of the proposal's targeting. Open: whether the per-RFPID exports always sum exactly to the combined one (check on the first real pair).

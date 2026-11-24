@@ -325,7 +325,7 @@ def interpret_claude_response(response, label):
 
 
 def _call_claude_json(prompt, label="draft", attempts=2, on_attempt=None, usage_out=None,
-                      max_tokens=None):
+                      max_tokens=None, temperature=None):
     """Sends one prompt to Claude and parses the response as JSON. Returns
     (parsed_dict, error_message) -- exactly one is None.
 
@@ -380,6 +380,7 @@ def _call_claude_json(prompt, label="draft", attempts=2, on_attempt=None, usage_
                 model=ANTHROPIC_MODEL,
                 max_tokens=max_tokens or ANTHROPIC_MAX_TOKENS,
                 messages=[{"role": "user", "content": attempt_prompt}],
+                **({"temperature": temperature} if temperature is not None else {}),
             )
         except Exception as exc:                                 # noqa: BLE001
             log_claude_call({"label": label, "attempt": attempt, "outcome": "api_error",

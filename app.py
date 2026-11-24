@@ -49,6 +49,7 @@ import geo_resolver
 import market_lookup
 import market_profiles
 import notes_file_import
+import page_stages
 import polk_import
 import report_assembly
 import slide_map
@@ -3589,6 +3590,7 @@ How to write about it:
 - **Claims follow the data.** Response claims (attributed rate, visits, "strongest", "most efficient") are made only about dimensions the export carries attribution for: market, audience, creative, ZIP, page, day of week, device, recency, referral, and the weeks/flights in "trend". Daypart, hour and publisher delivery mix are DELIVERY facts -- describe them as delivery ("most impressions ran 7PM–midnight"), and keep every rate/response/targeting recommendation to the dimensions above.
 - **Confirmation pages.** For an auto dealer (facts.vertical "auto", or facts.analyst present) online-conversion pages -- confirmation, thank-you, checkout -- are never a highlight, a takeaway or a thread; the Where Visitors Went slide keeps their data. Otherwise, when "confirmation_pages" is non-empty, one goal thread reports them in the words "reached a confirmation page": the confirmation step's total as confirmation-page visits ("114 confirmation-page visits"), and any single page by its own visitors ("49 visitors reached the Thank You page"). The conversion vocabulary belongs to facts.conversions alone. Python adds the thread if you leave it out.
 - **Goal path.** "goal_path" is ONE column of steps grouped by what a page is for, whatever location it belongs to (location/product pages, sign-up, pricing & purchase, confirmation), each with "page_visits" (a sum) and its "top_pages" (single pages). The slide shows only this table -- no location comparison; compare locations only when "goal_path_by_location" is present (the rep turned it on). **Each step stands on its own count:** write what visitors REACHED ("Attributed visitors reached every step of the membership path, including 114 confirmation-page visits"), joining steps only with "and" or a comma -- the counts are separate pages, so no verb of motion or cause sits between two steps, and the path is called by "path_noun" ("the membership path").
+- **Page stages.** When "page_stages" is present, the site's pages are grouped into stages named in the client's own words (each stage's "label"), and "goal_path" and "intent" ARE those stages. Cite a page group only as one of these stages, with its own "page_visits". The one share of page visits that may be written is "evaluate_act_share_of_page_visits" (as in "page_stages"."headline") -- no other page-visit share. Pages in the Existing customer stage are existing customers, never new interest or prospects. Lead with the campaign's own pages ("campaign_pages") when naming specific pages.
 - **Where Visitors Went lines are about THIS campaign's pages.** Every URL bullet names a real page or step from "goal_path"/"confirmation_pages" with its own figure; "goal_path_details" are Python-written specifics to draw on (the confirmation-step detail first -- e.g. "34 of the 114 confirmation-page visits were tour bookings"). A line that names no page and cites no figure is replaced.
 - **No per-location threads unless "goal_path_by_location" is present.** Without it, every page thread is about the combined path, and the slot a location thread would take goes to the geography/ZIP finding.
 - **Never cite a weak number as evidence of strength.** A page figure far below its step's busiest page (32 visitors beside 627) is reported plainly as a count, with strength words kept for the step's leading pages.
@@ -3943,10 +3945,20 @@ def _page_share_violations(draft, facts_payload=None):
     # definition, on the slide it fills -- the ban is for page groups.
     if (facts_payload or {}).get("analyst") is not None:
         return []
+    # Page stages (2026-11-24): the share of page visits on Evaluate and Act
+    # pages is the key-pages slide's headline metric, and the one page-visit
+    # share a sentence may cite -- at the slide's own rounding.
+    stages = (facts_payload or {}).get("page_stages") or {}
+    allowed = None
+    if stages.get("evaluate_act_share_of_page_visits") is not None:
+        allowed = {f"{round(stages['evaluate_act_share_of_page_visits'] * 100)}%"}
     out = []
     for label, holder, key in _draft_fields(draft):
         for sentence in _split_sentences(holder[key]):
             if _PAGE_SHARE_CLAIM_RE.search(sentence):
+                cited = set(re.findall(r"\d+(?:\.\d+)?%", sentence))
+                if allowed and cited and cited <= allowed:
+                    continue
                 out.append((label, sentence.strip()))
     return out
 
@@ -20120,6 +20132,228 @@ def _render_landing_pages(attribution_obj):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Page stages (universal page groups, phase 1, 2026-11-24). The classifier
+# (page_stages.py: two Claude calls) starts in the background as soon as the
+# export is read, while the rep fills in the rest of the page; Preview and
+# Generate wait only for what's left, then attach the stages to the
+# attribution (report_assembly.with_page_stages). The result is saved per
+# website (db.page_stage_maps), so a later report classifies only new pages.
+# ---------------------------------------------------------------------------
+_PAGE_STAGE_POOL = None
+_PAGE_STAGE_JOBS = {}
+_PAGE_STAGE_LOCK = threading.Lock()
+PAGE_STAGE_WAIT_SECONDS = 120
+
+
+def report_page_stage_other_share():
+    """Other's share of page visits above which the Page groups panel says
+    so (an internal note, never blocking). app_settings `report_rules`,
+    {"page_stages_other_note_share": 0.2}; the default stands otherwise."""
+    value, _warning = db.fetch_setting("report_rules")
+    share = (value or {}).get("page_stages_other_note_share") if isinstance(value, dict) else None
+    try:
+        share = float(share)
+    except (TypeError, ValueError):
+        return page_stages.OTHER_NOTE_SHARE
+    return share if 0 < share < 1 else page_stages.OTHER_NOTE_SHARE
+
+
+def _page_stage_inputs(attribution_obj, goals_text, vertical, client_name):
+    rows = report_assembly.page_rows(attribution_obj)
+    site = page_stages.site_domain(list((attribution_obj.by_url or {}).items()))
+    landing = report_assembly.landing_pages_for(attribution_obj)
+    landing_keys = tuple(r["key"] for r in rows
+                         if any(report_assembly.landing_page_matches(r["url"], lp["pattern"])
+                                for lp in landing))
+    return {"rows": rows, "site": site, "vertical": vertical,
+            "goals": tuple(_goal_lines(goals_text)), "landing_keys": landing_keys,
+            "creatives": tuple(report_assembly._creative_names_of(attribution_obj)[:12]),
+            "site_words": tuple([w for w in (site or "").split(".")[:1]]
+                                + str(client_name or "").split()[:2])}
+
+
+def _page_stage_map_for(site):
+    """The saved map for this website, read once per session."""
+    if not site:
+        return None
+    key = f"attr_stage_map_{site}"
+    if key not in st.session_state:
+        stored, _warning = db.fetch_page_stage_map(site)
+        st.session_state[key] = stored
+    return st.session_state[key]
+
+
+def start_page_stage_job(attribution_obj, goals_text, vertical, client_name, enabled=True,
+                         vertical_override=None):
+    """The background classification for this export and these inputs: a
+    Future, started once per (file, goals, vertical, landing pages) and
+    reused across reruns. None when stages don't apply to this report (the
+    Analyst file, "Compare locations" or a sports-only report) or the export
+    has no pages."""
+    global _PAGE_STAGE_POOL
+    if not enabled or attribution_obj is None or not getattr(attribution_obj, "by_url", None):
+        return None
+    if app_shell.test_mode_active() and not os.environ.get("PROPOSAL_BUILDER_PAGE_STAGES_LIVE"):
+        # AppTest-driven suites run in test mode: two billed calls per page
+        # run otherwise. PROPOSAL_BUILDER_PAGE_STAGES_LIVE=1 turns them on
+        # for a local walkthrough.
+        return None
+    inputs = _page_stage_inputs(attribution_obj, goals_text, vertical_override or vertical,
+                                client_name)
+    if not inputs["rows"] or not inputs["site"]:
+        return None
+    saved = _page_stage_map_for(inputs["site"])
+    if vertical_override and saved:
+        # A rep's new business type re-classifies the site; their own moves
+        # and labels stand.
+        saved = {**saved, "pages": {k: v for k, v in (saved.get("pages") or {}).items()
+                                    if v.get("source") == "rep"}}
+    job_key = (_attr_main_path(), inputs["site"], inputs["vertical"], inputs["goals"],
+               inputs["landing_keys"], json.dumps(saved, sort_keys=True, default=str)[:4000]
+               if saved else None)
+    with _PAGE_STAGE_LOCK:
+        job = _PAGE_STAGE_JOBS.get(job_key)
+        if job is None:
+            if _PAGE_STAGE_POOL is None:
+                from concurrent.futures import ThreadPoolExecutor
+                _PAGE_STAGE_POOL = ThreadPoolExecutor(max_workers=2,
+                                                      thread_name_prefix="page_stages")
+            other_share = report_page_stage_other_share()
+            job = _PAGE_STAGE_POOL.submit(
+                page_stages.classify_site, inputs["rows"], site=inputs["site"],
+                vertical=inputs["vertical"], goals=inputs["goals"],
+                landing_keys=inputs["landing_keys"], creatives=inputs["creatives"],
+                saved_map=saved, other_note_share=other_share,
+                site_words=inputs["site_words"])
+            _PAGE_STAGE_JOBS[job_key] = job
+    st.session_state["attr_page_stage_job_site"] = inputs["site"]
+    return job
+
+
+def _page_stage_result(job, wait=False):
+    """The job's result with the rep's Page groups corrections applied, or
+    None (not finished and not waiting, or failed)."""
+    if job is None:
+        return None
+    if not wait and not job.done():
+        return None
+    try:
+        result = job.result(timeout=PAGE_STAGE_WAIT_SECONDS if wait else 0)
+    except Exception as exc:                                            # noqa: BLE001
+        print(f"[page stages] classification failed or timed out: {type(exc).__name__}: {exc}")
+        return None
+    site = result["map"].get("site")
+    moves = st.session_state.get(f"attr_page_stage_moves_{site}") or {}
+    labels = st.session_state.get(f"attr_page_stage_labels_{site}") or {}
+    if not moves and not labels:
+        return result
+    corrected = page_stages.apply_corrections(result["map"], moves=moves, labels=labels)
+    return {**result, "map": corrected, "_corrected": True}
+
+
+def _log_page_stage_cost(result):
+    tin, tout, dollars = page_stages.usage_cost(result.get("usage"))
+    print(f"[page stages] {result['map'].get('site')}: {result['calls']} call(s), {tin} in / "
+          f"{tout} out tokens, ${dollars:.4f}, {result['seconds']}s, classified "
+          f"{result['classified']}, inherited {result['inherited']}; "
+          + "; ".join(result.get("notes") or []))
+
+
+def attach_page_stages(attribution_obj, job, wait=True):
+    """`attribution_obj` with its page stages attached (Preview/Generate
+    wait for the job, up to PAGE_STAGE_WAIT_SECONDS), corrections applied,
+    and the map saved for this website. Unchanged when there's no job or it
+    failed -- the report then keeps the page groups it had before."""
+    result = _page_stage_result(job, wait=wait)
+    if result is None or result.get("failed"):
+        if result is not None:
+            _log_page_stage_cost(result)
+        return attribution_obj
+    rows = report_assembly.page_rows(attribution_obj)
+    if result.get("_corrected"):
+        result = page_stages.classify_site(
+            rows, site=result["map"].get("site"), saved_map=result["map"],
+            call=lambda *a, **k: (None, "not called"), fetch=None, min_pages=0,
+            coverage=0.0, cap=0)
+    site = result["map"].get("site")
+    saved_key = f"attr_stage_map_saved_{site}"
+    if site and st.session_state.get(saved_key) != result["map"]:
+        ok, error = db.save_page_stage_map(site, result["map"],
+                                           updated_by=st.session_state.get("user_name"))
+        if ok:
+            st.session_state[saved_key] = result["map"]
+            st.session_state[f"attr_stage_map_{site}"] = result["map"]
+        else:
+            print(f"[page stages] couldn't save the map for {site}: {error}")
+    _log_page_stage_cost(result)
+    return report_assembly.with_page_stages(attribution_obj,
+                                            report_assembly.page_stages_payload(result))
+
+
+def _render_page_groups(attribution_obj, job):
+    """"Page groups" (collapsed, optional): the stages the report's
+    where-visitors-went slides use, the business type, each stage's label
+    and the top pages -- every one changeable. Changes apply to this report
+    and are saved for the website. Never a required step."""
+    if job is None:
+        return
+    with st.expander("Page groups", expanded=False):
+        if not job.done():
+            st.caption("Grouping the site's pages -- this finishes in the background; "
+                       "Generate waits for it if needed.")
+            return
+        result = _page_stage_result(job)
+        if result is None:
+            st.caption("The site's pages couldn't be grouped this time -- the report uses its "
+                       "standard page groups.")
+            return
+        attached = attach_page_stages(attribution_obj, job, wait=False)
+        facts = report_assembly.stage_facts(attached)
+        vertical = result["map"].get("vertical") or result["map"].get("vertical_guess") or ""
+        st.caption("How the report groups this site's pages by what they're for. Changes here "
+                   "apply to this report and are saved for the website's later reports.")
+        site = result["map"].get("site")
+        new_vertical = st.text_input("Business type", value=vertical,
+                                     key=f"attr_page_stage_vertical_{site}",
+                                     help="Change it to re-group the site's pages for a "
+                                          "different kind of business.")
+        if new_vertical.strip() and new_vertical.strip() != vertical:
+            st.session_state[f"attr_page_stage_vertical_override_{site}"] = new_vertical.strip()
+        other = facts["other_share"]
+        if other > report_page_stage_other_share():
+            st.info(f"Other holds {other:.0%} of page visits -- worth a look below.")
+        labels = dict(st.session_state.get(f"attr_page_stage_labels_{site}") or {})
+        cols = st.columns(4)
+        for col, stage in zip(cols, ("explore", "evaluate", "act", "existing")):
+            typed = col.text_input(page_stages.STAGE_NAMES[stage],
+                                   value=facts["labels"].get(stage, ""),
+                                   key=f"attr_page_stage_label_{site}_{stage}")
+            if typed.strip() and typed.strip() != facts["labels"].get(stage):
+                labels[stage] = typed.strip()
+        st.session_state[f"attr_page_stage_labels_{site}"] = labels
+        options = [f"{page_stages.STAGE_NAMES[s]}: {facts['labels'][s]}"
+                   for s in page_stages.STAGES]
+        option_stage = dict(zip(options, page_stages.STAGES))
+        rows = sorted(report_assembly.page_rows(attached), key=lambda r: -r["visitors"])[:60]
+        stage_of = facts["stage_of"]
+        frame = pd.DataFrame([{"Page": r["label"], "Visitors": r["visitors"],
+                               "Stage": options[page_stages.STAGES.index(stage_of[r["key"]])]}
+                              for r in rows])
+        edited = st.data_editor(
+            frame, key=f"attr_page_stage_editor_{abs(hash(_attr_main_path())) % 10**8}",
+            hide_index=True, use_container_width=True, disabled=["Page", "Visitors"],
+            column_config={"Visitors": st.column_config.NumberColumn(format="%d"),
+                           "Stage": st.column_config.SelectboxColumn(options=options,
+                                                                     required=True)})
+        moves = dict(st.session_state.get(f"attr_page_stage_moves_{site}") or {})
+        for (_i, row), r in zip(edited.iterrows(), rows):
+            chosen = option_stage.get(row["Stage"])
+            if chosen and chosen != stage_of[r["key"]]:
+                moves[page_stages.page_id(r["key"])] = chosen
+        st.session_state[f"attr_page_stage_moves_{site}"] = moves
+
+
 def _render_page_grouping(attribution_obj, goals_text, notes_text, vertical):
     """"Page grouping" (collapsed): every page with the step it counts
     toward, and a dropdown to move it. Returns {url: step} -- only the pages
@@ -21881,8 +22115,23 @@ def _render_attribution_report_builder():
                                                           package=audience_package)
     landing_pages = _render_landing_pages(attribution_obj)
     attribution_obj = report_assembly.with_landing_pages(attribution_obj, landing_pages)
-    page_overrides = _render_page_grouping(attribution_obj, goals_text, notes_text,
-                                           vertical_for_facts)
+    # Page stages (phase 1, 2026-11-24): the stage classifier starts here,
+    # in the background, for every report whose Where Visitors Went is the
+    # key-pages slide. With stages on, the goal path appears on no slide, so
+    # its "Page grouping" panel is shown only without them (the rep's stored
+    # choices still apply to the confirmation pages).
+    stages_wanted = not analyst_for_report and not compare_locations and not sports_only
+    page_stage_job = start_page_stage_job(
+        attribution_obj, goals_text, vertical_for_facts, client_name, enabled=stages_wanted,
+        vertical_override=st.session_state.get(
+            f"attr_page_stage_vertical_override_"
+            f"{page_stages.site_domain(list((attribution_obj.by_url or {}).items()))}"))
+    if page_stage_job is None:
+        page_overrides = _render_page_grouping(attribution_obj, goals_text, notes_text,
+                                               vertical_for_facts)
+    else:
+        page_overrides = dict(st.session_state.get("attr_page_overrides") or {})
+        _render_page_groups(attribution_obj, page_stage_job)
     creative_names = _render_creative_names(attribution_obj, client_name)
     cpv_on = st.checkbox(
         "Include cost per visit", value=False, key="attr_cpv_on",
@@ -21956,6 +22205,8 @@ def _render_attribution_report_builder():
         # the rep fills it in, so this guards independently too.
         if polk_obj is not None and polk_months:
             polk_obj = polk_import.normalize_for_months(polk_obj, polk_months)
+        with st.spinner("Grouping the site's pages..."):
+            attribution_obj = attach_page_stages(attribution_obj, page_stage_job)
         goals_for_draft = [line.strip() for line in goals_text.splitlines() if line.strip()]
         # Only accepted/edited candidates reach the model -- a declined
         # one is "off the deck entirely," resolved fresh from the
@@ -22130,6 +22381,8 @@ def _render_attribution_report_builder():
             optimizations_for_model = dict(optimizations)
             optimizations_for_model["candidates"] = opt_final_candidates
             zip_final_groups, zip_log_entries = _resolve_zip_group_decisions(zip_groups["groups"])
+            with st.spinner("Grouping the site's pages..."):
+                attribution_obj = attach_page_stages(attribution_obj, page_stage_job)
             facts_payload = report_assembly.build_facts_payload(
                 attribution_obj, delivery_obj, goals=goals, notes=notes_text,
                 ott=ott_obj,
@@ -22279,6 +22532,9 @@ def _render_attribution_report_builder():
                         # Live Sports attribution (2026-11): with sports_only
                         # true, "attribution" above IS the sports file.
                         "sports_attribution": sports_dict, "sports_only": sports_only,
+                        # Page stages (phase 1): the stages this deck was built
+                        # with, so a later one-sheet or rebuild matches it.
+                        "page_stages": getattr(attribution_obj, "page_stages", None),
                         "sports_label": sports_label, "sports_detail": sports_detail,
                         "headline_facts": report_assembly.report_headline_facts(
                             attribution_obj, delivery_obj, include_conversions=include_conversions,
@@ -22493,6 +22749,8 @@ def _report_row_attribution_delivery(report_json):
     already computed, never a second draft call."""
     attribution = report_assembly.rehydrate_attribution(report_json.get("attribution"))
     delivery = report_assembly.rehydrate_delivery(report_json.get("delivery"))
+    if (report_json or {}).get("page_stages") and attribution is not None:
+        attribution = report_assembly.with_page_stages(attribution, report_json["page_stages"])
     return attribution, delivery
 
 

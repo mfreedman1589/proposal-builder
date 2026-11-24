@@ -367,6 +367,68 @@ def check_selection():
           and len(ps.pages_to_classify(home, floor=0)) == len(picked))
 
 
+def check_prefix_inheritance():
+    print("\n11. Flat dealer pages inherit from classified pages sharing a URL prefix")
+    base = "https://www.qa-test-ridgeway-motors.com"
+    paths = {"/": 5000, "/used-2021-honda-civic-a1": 400, "/used-2022-ford-escape-b2": 380,
+             "/used-2020-kia-soul-c3": 360, "/new-2026-jeep-compass-d4": 350,
+             "/new-2026-jeep-cherokee-e5": 340, "/inventory/used/2021/ford/f150/1ft001": 300,
+             "/inventory/used/2023/gmc/sierra/1gt002": 290, "/service-oil-change": 200,
+             "/certified-pre-owned-honda-f6": 150,
+             # the tail, past the classified pages: no parent folder is a page
+             "/used-2019-mazda-cx5-z9": 4, "/new-2026-jeep-wrangler-y8": 4,
+             "/inventory/used/2020/chevy/tahoe/1gn003": 3, "/certified-pre-owned-kia-x7": 3,
+             "/random-tail-page": 2}
+    urls = {f"{base}{p}": v for p, v in paths.items()}
+    rows = ra.page_rows(SimpleNamespace(by_url=urls, by_creative=[]))
+
+    def call(prompt, label, usage_out, max_tokens):
+        pages = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"id"')]
+        if label != "page_stages":
+            return {"disagree": []}, None
+        stages = {"explore": [], "evaluate": [], "act": [], "existing": [], "other": []}
+        for p in pages:
+            stages["act" if "service" in p["page"] else "evaluate" if "certified" in p["page"]
+                   else "explore"].append(p["id"])
+        low = [p["id"] for p in pages if p["page"] == "/used-2020-kia-soul-c3"]
+        return {"vertical": "auto", "labels": LABELS["auto"], "stages": stages, "low": low}, None
+    classified = [p for p in paths if paths[p] >= 150 and p != "/"]
+    result = ps.classify_site(rows, site="qa-test-ridgeway-motors.com", call=call, fetch=None,
+                              coverage=0.97, min_pages=0)
+    got = lambda p: stage_of_path(result, rows, p)     # noqa: E731
+    check("the classified pages are the ones over the tail",
+          result["classified"] == len(classified), result["classified"])
+    check("/used-... and /new-... flat pages take their prefix's stage",
+          got("/used-2019-mazda-cx5-z9") == "explore" and got("/new-2026-jeep-wrangler-y8") == "explore")
+    check("a VIN page under /inventory/used/... takes the folder's classified pages' stage",
+          got("/inventory/used/2020/chevy/tahoe/1gn003") == "explore")
+    check("one classified sibling isn't enough (certified-...: 1 page)",
+          got("/certified-pre-owned-kia-x7") == "other")
+    check("a page with no prefix match stays Other", got("/random-tail-page") == "other")
+    check("a low-confidence vehicle page takes its confident prefix siblings' stage",
+          got("/used-2020-kia-soul-c3") == "explore")
+    check("counted as inherited by prefix", result["inherited_by_prefix"] == 4,
+          result["inherited_by_prefix"])
+    split = {**paths, "/used-parts-g7": 160, "/used-parts-h8": 155, "/used-2018-audi-a4-y1": 2}
+    urls2 = {f"{base}{p}": v for p, v in split.items()}
+    rows2 = ra.page_rows(SimpleNamespace(by_url=urls2, by_creative=[]))
+
+    def call2(prompt, label, usage_out, max_tokens):
+        pages = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"id"')]
+        if label != "page_stages":
+            return {"disagree": []}, None
+        stages = {"explore": [], "evaluate": [], "act": [], "existing": [], "other": []}
+        for p in pages:
+            stages["act" if "parts" in p["page"] else "explore"].append(p["id"])
+        return {"labels": LABELS["auto"], "stages": stages}, None
+    r2 = ps.classify_site(rows2, site="x", call=call2, fetch=None, coverage=0.97, min_pages=0)
+    check("a prefix whose classified pages disagree (3 explore, 2 act) passes nothing on",
+          stage_of_path(r2, rows2, "/used-2018-audi-a4-y1") == "other")
+    failed = ps.classify_site(rows, site="x", call=lambda *a: (None, "down"), fetch=None)
+    check("a failed first call is flagged, so the report keeps its old page groups",
+          failed["failed"] and not result["failed"])
+
+
 def main():
     check_four_verticals()
     check_auto_goal()
@@ -378,6 +440,7 @@ def main():
     check_corrections()
     check_other_note()
     check_selection()
+    check_prefix_inheritance()
     print()
     print(f"{len(failures)} failure(s)" if failures else "All checks passed")
     return 1 if failures else 0

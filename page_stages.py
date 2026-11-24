@@ -24,7 +24,7 @@ import json
 import re
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import urlparse
 
 STAGES = ("entry", "explore", "evaluate", "act", "existing", "other")
@@ -42,6 +42,7 @@ REVIEW_TOP = 50          # the second pass checks this many top pages
 OTHER_NOTE_SHARE = 0.20  # an internal note when Other is above this share
 MAX_TITLE_FETCHES = 40
 TITLE_TIMEOUT = 4.0
+TITLE_STEP_TIMEOUT = 12.0   # all of one run's title fetches together
 MAP_VERSION = 1
 
 _TITLE_CACHE = {}
@@ -176,6 +177,61 @@ def inherit_stage(key, known):
     return None
 
 
+_PREFIX_SIBLINGS = 2      # classified pages sharing a prefix before a flat page inherits
+_PREFIX_AGREEMENT = 0.67  # ... and this share of them on one stage
+
+
+def _url_prefixes(key):
+    """A page's URL prefixes, most specific first: the leading word of its
+    own name within its folder ("/used-2019-honda-civic-x7k2" -> "used-"),
+    then each enclosing folder, deepest first ("/inventory/used/2021/acura/
+    tlx/<vin>" -> "/inventory/used/2021/acura/tlx", ... "/inventory"). The
+    site root is never a prefix."""
+    host, path = key
+    segs = [s for s in str(path or "").split("/") if s]
+    if not segs:
+        return []
+    out = []
+    m = re.match(r"([a-z]{3,})[-_]", segs[-1].lower())
+    if m:
+        out.append(("word", host, "/".join(segs[:-1]), m.group(1)))
+    out += [("dir", host, "/".join(segs[:i])) for i in range(len(segs) - 1, 0, -1)]
+    return out
+
+
+def prefix_stage_index(known):
+    """{url prefix: stage} from the classified pages in `known`: a prefix
+    ("/new-...", "/used-...", "/certified-...", "/service-...", or a folder
+    like "/inventory/used") whose classified pages mostly agree on one
+    stage. Dealer sites name thousands of vehicle pages flat at the root or
+    deep under folders that are never pages themselves, so the parent-folder
+    rule finds nothing to inherit from."""
+    counts = {}
+    for pid, entry in known.items():
+        if entry.get("source") not in ("model", "review", "rep") or entry.get("stage") == "other":
+            continue
+        host, _, path = pid.partition(":")
+        for pre in _url_prefixes((host, path)):
+            counts.setdefault(pre, {}).setdefault(entry["stage"], 0)
+            counts[pre][entry["stage"]] += 1
+    index = {}
+    for pre, by_stage in counts.items():
+        n = sum(by_stage.values())
+        stage, top = max(by_stage.items(), key=lambda kv: kv[1])
+        if n >= _PREFIX_SIBLINGS and top / n >= _PREFIX_AGREEMENT:
+            index[pre] = stage
+    return index
+
+
+def inherit_prefix(key, index):
+    """The stage shared by classified pages with `key`'s most specific URL
+    prefix that has one, or None."""
+    for pre in _url_prefixes(key):
+        if pre in index:
+            return index[pre]
+    return None
+
+
 # ---------------------------------------------------------------------------
 # The two calls
 # ---------------------------------------------------------------------------
@@ -186,6 +242,13 @@ _STAGE_GUIDE = """Stages (use these keys):
 - "act": taking a step -- apply, enroll, register, schedule, book, request a quote, contact, directions, visit, buy, checkout, confirmation/thank-you pages. Any page that serves the campaign goal is "act" (a dealer's service pages are "act" for a service or fixed-ops campaign, "existing" otherwise).
 - "existing": existing customers -- login, account, online banking, student portals, current students, support, pay a bill, returns.
 - "other": careers, news, blog, policies, unrelated content, or ANY page you are not sure about.
+
+Worked examples (other businesses, for calibration):
+- explore: "/programs/nursing-lpn" (college), "/new-inventory/suv" (dealer), "/practice-areas/personal-injury" (law firm), "/checking-accounts" (bank).
+- evaluate: "/tuition-and-fees" (college), "/specials/lease-offers" (dealer), "/rates/auto-loans" (bank), "/reviews" (home services).
+- act: "/apply" (college), "/schedule-service" (dealer, service campaign), "/contact-us", "/locations/downtown-branch" (bank directions), "/request-a-quote" (home services).
+- existing: "/online-banking-login", "/make-a-loan-payment" and "/loan-payments" (bank -- paying an existing loan), "/current-students" and "/academic-calendar" (college), "/my-account".
+- other: "/careers", "/blog/2024-holiday-hours", "/privacy-policy", "/news/press-release".
 
 Confidence: "high" when the URL/title plainly says what the page is; "medium" when it is a reasonable reading; "low" when you are guessing. A low-confidence page is treated as "other", so never guess -- say "low"."""
 
@@ -358,8 +421,9 @@ def stage_rollup(rows, stage_of, labels, top_n=3, top_pages=10):
 # ---------------------------------------------------------------------------
 def _default_call(prompt, label, usage_out, max_tokens):
     from claude_client import _call_claude_json   # pulls in Streamlit; only when really calling
+    # Temperature 0: the same site classifies the same way run to run.
     return _call_claude_json(prompt, label=label, attempts=2, usage_out=usage_out,
-                             max_tokens=max_tokens)
+                             max_tokens=max_tokens, temperature=0)
 
 
 def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), creatives=(),
@@ -401,16 +465,23 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
     fetched, failed_fetch = {}, set()
     opaque = [r for r in todo if is_opaque_path(r["key"][1])][:MAX_TITLE_FETCHES]
     if opaque and fetch:
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            for r, got in zip(opaque, pool.map(lambda r: fetch(r["url"]), opaque)):
-                if got and (got.get("title") or got.get("h1")):
-                    fetched[r["key"]] = clean_title(got.get("title"), site_words) \
-                        or clean_title(got.get("h1"), site_words)
-                else:
-                    failed_fetch.add(r["key"])
+        # The whole step is bounded: a site that drips its HTML slowly can
+        # hold one GET far past its socket timeout. Unfinished = failed.
+        pool = ThreadPoolExecutor(max_workers=8)
+        futures = {pool.submit(fetch, r["url"]): r for r in opaque}
+        done, _pending = wait(futures, timeout=TITLE_STEP_TIMEOUT)
+        pool.shutdown(wait=False, cancel_futures=True)
+        for future, r in futures.items():
+            got = future.result() if future in done and not future.exception() else None
+            if got and (got.get("title") or got.get("h1")):
+                fetched[r["key"]] = clean_title(got.get("title"), site_words) \
+                    or clean_title(got.get("h1"), site_words)
+            else:
+                failed_fetch.add(r["key"])
 
     low_confidence = []
     first_ids = {}
+    failed = False
     if todo:
         multi_host = len({r["key"][0] for r in rows}) > 1
         pages = []
@@ -426,6 +497,7 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
                                                      creatives), "page_stages", usage, 8000)
         calls += 1
         if response is None:
+            failed = True
             notes.append(f"Page classification call failed ({error}); "
                          f"{len(todo)} page(s) left in Other.")
             assigned = {i: ("other", "low") for i in first_ids}
@@ -480,14 +552,23 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
                         known[page_id(key)] = {**entry, "stage": "other", "source": "review",
                                                "first_stage": entry["stage"]}
 
-    # Every page gets a stage: its own, its nearest classified parent's, or Other.
-    stage_of, inherited = {}, 0
+    # Every page gets a stage: its own, its nearest classified parent's, the
+    # stage its URL prefix's classified pages share, or Other.
+    stage_of, inherited, by_prefix = {}, 0, 0
+    prefix_index = prefix_stage_index(known)
     for r in rows:
         entry = known.get(page_id(r["key"]))
-        if entry and entry.get("source") in CLASSIFIED_SOURCES:
+        # A low-confidence page isn't a guess either way: it takes what its
+        # confidently classified parent or prefix siblings agree on, else
+        # Other (a dealer's vehicle pages came back "low" in bulk on one run).
+        unsure = entry and entry.get("source") == "model" and entry.get("confidence") == "low"
+        if entry and entry.get("source") in CLASSIFIED_SOURCES and not unsure:
             stage_of[r["key"]] = entry["stage"]
             continue
         parent = inherit_stage(r["key"], known)
+        if not parent:
+            parent = inherit_prefix(r["key"], prefix_index)
+            by_prefix += bool(parent)
         stage_of[r["key"]] = parent or "other"
         inherited += bool(parent)
 
@@ -507,7 +588,10 @@ def classify_site(rows, site=None, vertical=None, goals=(), landing_keys=(), cre
             "fetched": {page_id(k): v for k, v in fetched.items()},
             "failed_fetch": [page_id(k) for k in failed_fetch],
             "low_confidence": [page_id(k) for k in low_confidence],
-            "classified": len(todo), "inherited": inherited}
+            "classified": len(todo), "inherited": inherited, "inherited_by_prefix": by_prefix,
+            # The first call failed: the caller keeps its old page groups
+            # rather than ship a report with every new page in Other.
+            "failed": failed}
 
 
 # ---------------------------------------------------------------------------

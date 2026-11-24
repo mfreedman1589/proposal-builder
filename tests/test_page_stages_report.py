@@ -1,0 +1,294 @@
+"""Page stages in the attribution report (phase 1, 2026-11-24), offline.
+
+    python tests/test_page_stages_report.py
+
+Synthetic QA-TEST exports (the community college fixture's builders). The
+stages come from page_stages.classify_site with a stub model, then:
+
+  1. Counting: stage totals reconcile with page_rows; a page the stored map
+     doesn't name is Other; the Evaluate & Act share.
+  2. The drafting facts: with stages, the page groups the model sees ARE the
+     stages (goal_path / intent / page_stages), and no other page-group
+     figure; without them, or with the Analyst file / "Compare locations",
+     nothing changes.
+  3. The sentence rule: the Evaluate & Act share is the one page-visit
+     share a drafted sentence may cite.
+  4. The deck: the stage table (with its total) on Where Visitors Went, the
+     top-10 pages slide right after it, the one-sheet's sidebar -- and no
+     two slides give the same pages different numbers.
+  5. The app: a failed classification leaves the attribution as it was; a
+     good one is attached and the map saved; a logged report rebuilds with
+     its stages.
+"""
+import os
+import re
+import sys
+import tempfile
+from concurrent.futures import Future
+from pathlib import Path
+from types import SimpleNamespace
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tests"))
+os.chdir(REPO)
+os.environ["PROPOSAL_BUILDER_TEST_MODE"] = "1"
+
+from pptx import Presentation  # noqa: E402
+
+import app  # noqa: E402
+import page_stages as ps  # noqa: E402
+import report_assembly as ra  # noqa: E402
+import test_college_report_fixes as college  # noqa: E402
+
+failures = []
+TEMPLATE = college.TEMPLATE
+
+
+def check(label, condition, detail=""):
+    if condition:
+        print(f"  PASS  {label}")
+    else:
+        failures.append(label)
+        print(f"  FAIL  {label}" + (f"  -- {str(detail)[:400]}" if detail else ""))
+
+
+RULES = [("registration", "act"), ("enrollmentsteps", "act"), ("openhouse", "act"),
+         ("brightscholarship", "evaluate"), ("financial-aid", "evaluate"),
+         ("program-finder", "explore"), ("academic-calendar", "existing"), ("advising", "existing"),
+         ("vssc", "existing"), ("transcript", "existing"), ("search", "other")]
+LABELS = {"explore": "Programs & courses", "evaluate": "Tuition & aid",
+          "act": "Apply & register", "existing": "Current students"}
+
+
+def stub_call(prompt, label, usage_out, max_tokens):
+    usage_out.append({"label": label, "input_tokens": 1000, "output_tokens": 100})
+    pages = [__import__("json").loads(line) for line in prompt.splitlines()
+             if line.startswith('{"id"')]
+    if label != "page_stages":
+        return {"disagree": []}, None
+    stages = {s: [] for s in ("explore", "evaluate", "act", "existing", "other")}
+    for p in pages:
+        stage = next((st for word, st in RULES if word in p["page"]), "other")
+        stages[stage].append(p["id"])
+    return {"vertical": "community college", "labels": LABELS, "stages": stages}, None
+
+
+def classified(attribution):
+    rows = ra.page_rows(attribution)
+    return ps.classify_site(rows, site="qa-test-lakeside.edu", call=stub_call, fetch=None,
+                            coverage=0.99, min_pages=0)
+
+
+def with_stages():
+    a = college.targeted()
+    return ra.with_page_stages(a, ra.page_stages_payload(classified(a)))
+
+
+def check_counting():
+    print("1. Counting")
+    a = with_stages()
+    f = ra.stage_facts(a, ra._creative_names_of(a))
+    rows = ra.page_rows(a)
+    total = sum(r["visitors"] for r in rows)
+    check("stage totals add up to the page total", sum(s["visits"] for s in f["stages"]) == total
+          and f["total"] == total, (f["total"], total))
+    ea = sum(s["visits"] for s in f["stages"] if s["stage"] in ("evaluate", "act"))
+    check("Evaluate & Act share counted from the stages",
+          f["evaluate_act_visits"] == ea and abs(f["evaluate_act_share"] - ea / total) < 1e-9)
+    stored = dict(a.page_stages)
+    stored["pages"] = {k: v for k, v in stored["pages"].items() if "openhouse" not in k}
+    g = ra.stage_facts(ra.with_page_stages(a, stored))
+    other = next(s for s in g["stages"] if s["stage"] == "other")
+    check("a page missing from the stored map is Other; totals still reconcile",
+          g["total"] == total and other["visits"]
+          == next(s for s in f["stages"] if s["stage"] == "other")["visits"] + 1100)
+    check("stage labels in the client's words", f["labels"]["act"] == "Apply & register")
+    check("the headline names the Evaluate and Act labels",
+          ra.stage_headline(f) == f"{ra._pct(f['evaluate_act_share'], 0)} of page visits went to "
+                                  f"tuition & aid and apply & register pages.", ra.stage_headline(f))
+    narrative = ra.stage_narrative(f)
+    check("the narrative leads with a campaign-tied page and calls current students existing "
+          "customers", narrative.startswith("The campaign's own page")
+          and "existing customers" in narrative, narrative)
+
+
+def facts_for(attribution, **kw):
+    return ra.build_facts_payload(attribution, college.delivery(), goals=["Drive enrollment"],
+                                  notes="", vertical="education", client_name=college.CLIENT, **kw)
+
+
+def check_facts():
+    print("\n2. The drafting facts")
+    a = with_stages()
+    f = facts_for(a)
+    stages = f.get("page_stages") or {}
+    f_stage = ra.stage_facts(a)
+    labels = {s["label"] for s in f_stage["stages"] if s["visits"]}
+    check("page_stages carries the stages, the share and the top pages",
+          stages.get("evaluate_act_share_of_page_visits") == round(f_stage["evaluate_act_share"], 4)
+          and len(stages.get("top_pages") or []) == 10)
+    check("key_pages is gone; goal_path steps are the stages (no Entry/Other)",
+          f.get("key_pages") is None and [s["step"] for s in f["goal_path"]]
+          == [s["label"] for s in f_stage["stages"]
+              if s["visits"] and s["stage"] not in ("entry", "other")], f["goal_path"])
+    sums = {s["page_visits"] for s in f["goal_path"]}
+    check("every goal_path figure is a stage figure",
+          sums <= {s["visits"] for s in f_stage["stages"]})
+    check("intent classes are the stages", {c["label"] for c in f["intent"]["classes"]} == labels)
+    plain = facts_for(college.targeted())
+    check("without stages: no page_stages, the old key pages", plain.get("page_stages") is None
+          and plain.get("key_pages") is not None)
+    for name, kw in (("Compare locations", {"compare_locations": True}),):
+        check(f"{name}: no stages", facts_for(a, **kw).get("page_stages") is None)
+
+
+def check_sentence_rule():
+    print("\n3. The Evaluate & Act share is the one page-visit share allowed")
+    a = with_stages()
+    f = facts_for(a)
+    pct = f"{round(f['page_stages']['evaluate_act_share_of_page_visits'] * 100)}%"
+    ok = {"threads": [{"head": "Visitors Weighed Up", "finding":
+                       f"{pct} of page visits went to tuition and application pages."}]}
+    bad = {"threads": [{"head": "Programs", "finding": "61% of page visits went to program pages."}]}
+    check("the stage share passes", not app._page_share_violations(ok, f))
+    check("any other page-visit share is still a violation", app._page_share_violations(bad, f))
+    check("without stages the share is a violation too",
+          app._page_share_violations(ok, facts_for(college.targeted())))
+
+
+def deck_text(prs, index):
+    bits = []
+    for shape in prs.slides[index].shapes:
+        if shape.has_text_frame:
+            bits.append(shape.text_frame.text)
+        if shape.has_table:
+            bits += [c.text for r in shape.table.rows for c in r.cells]
+    return " | ".join(bits)
+
+
+def table(prs, index):
+    shape = next(s for s in prs.slides[index].shapes if s.has_table)
+    return [[c.text for c in r.cells] for r in shape.table.rows]
+
+
+def check_deck():
+    print("\n4. The deck")
+    if not TEMPLATE.exists():
+        print(f"  SKIP  {TEMPLATE.name} not present")
+        return
+    # A second host's homepage: both are labelled "Homepage", and the stage
+    # table must not give "Homepage" a figure the top-10 slide contradicts.
+    base = college.targeted()
+    base.by_url = {**base.by_url, "https://apply.qa-test-lakeside.org/": 6}
+    a = ra.with_page_stages(base, ra.page_stages_payload(classified(base)))
+    out = Path(tempfile.mkdtemp()) / "stages.pptx"
+    ra.build_report_deck(
+        str(TEMPLATE), a, college.delivery(), str(out), client_name=college.CLIENT,
+        goals_bullets=["Drive new student enrollment"], whats_next_bullets=["Keep it running."],
+        vertical="education")
+    prs = Presentation(str(out))
+    keys = ra._slide_by_key(prs)
+    check("the key-pages slide and the top-10 pages slide right after it",
+          "report:key_pages" in keys and keys.get(ra.TOP_PAGES_KEY) == keys["report:key_pages"] + 1,
+          keys)
+    f = ra.stage_facts(a)
+    stage_rows = table(prs, keys["report:key_pages"])
+    check("stage table: header, one row per stage with visits, the total",
+          stage_rows[0][0] == "Stage" and stage_rows[-1][0] == "All pages"
+          and stage_rows[-1][1] == ra._int(f["total"])
+          and len(stage_rows) == 2 + len(ra.stage_rows_shown(f)), stage_rows)
+    top_rows = table(prs, keys[ra.TOP_PAGES_KEY])
+    check("top-10 table: page, visitors, stage label", top_rows[0] == ["Page", "Visitors", "Stage"]
+          and len(top_rows) == 11 and all(r[2] in f["labels"].values() for r in top_rows[1:]),
+          top_rows[:3])
+    # No two slides give the same pages two figures: every page named with a
+    # count anywhere in the deck carries its own page_rows visitors.
+    own = {r["label"]: r["visitors"] for r in ra.page_rows(a)}
+    leaf = {ra._page_leaf(k): v for k, v in own.items()}
+    seen = {}
+    for r in top_rows[1:]:
+        seen.setdefault(r[0], set()).add(int(r[1].replace(",", "")))
+    for r in stage_rows[1:-1]:
+        for name, n in re.findall(r"([^,(]+?) \(([\d,]+)\)", r[2]):
+            if name.strip() != "other sites' homepages":
+                seen.setdefault(name.strip(), set()).add(int(n.replace(",", "")))
+    check("the homepage carries its own figure in the stage table", "Homepage" in seen)
+    wrong = {k: v for k, v in seen.items()
+             if len(v) != 1 or (own.get(k, leaf.get(k)) not in v)}
+    check("every page's figure is its own visitors, the same on every slide", not wrong, wrong)
+    stage_figs = {r[0]: r[1] for r in stage_rows[1:-1]}
+    summary = Path(tempfile.mkdtemp()) / "summary.pptx"
+    ra.build_summary_slide(str(TEMPLATE), str(summary), attribution=a, delivery=college.delivery(),
+                           client_name=college.CLIENT, threads=[], accepted_optimizations=[],
+                           goals=["Drive enrollment"], vertical="education")
+    side = deck_text(Presentation(str(summary)), 0)
+    rows = ra.stage_sidebar_rows(a)
+    check("one-sheet sidebar: the stage caption and the share first",
+          ra.STAGE_SIDEBAR_CAPTION in side and rows[0][0] == ra._pct(f["evaluate_act_share"], 0)
+          and rows[0][0] in side, side[:400])
+    check("every sidebar stage figure is the stage table's",
+          all(stage_figs.get(label) == value for value, label in rows[1:]), (rows, stage_figs))
+    plain = Path(tempfile.mkdtemp()) / "plain.pptx"
+    ra.build_report_deck(
+        str(TEMPLATE), college.targeted(), college.delivery(), str(plain), client_name=college.CLIENT,
+        goals_bullets=["Drive new student enrollment"], whats_next_bullets=["Keep it running."],
+        vertical="education")
+    check("without stages: no top-10 slide, the old key pages",
+          ra.TOP_PAGES_KEY not in ra._slide_by_key(Presentation(str(plain))))
+
+
+class _State(dict):
+    def __getattr__(self, name):
+        return self[name]
+
+
+def check_app():
+    print("\n5. The app")
+    saved = []
+    real_st, real_save = app.st, app.db.save_page_stage_map
+    app.st = SimpleNamespace(session_state=_State())
+    app.db.save_page_stage_map = lambda site, m, updated_by=None: (saved.append((site, m)) or (True, None))
+    try:
+        a = college.targeted()
+        failed = Future()
+        failed.set_result(ps.classify_site(ra.page_rows(a), site="qa-test-lakeside.edu",
+                                           call=lambda *x: (None, "down"), fetch=None))
+        check("a failed classification leaves the attribution as it was",
+              not ra.page_stages_active(app.attach_page_stages(a, failed)))
+        good = Future()
+        good.set_result(classified(a))
+        attached = app.attach_page_stages(a, good)
+        check("a good one is attached and the map saved for the site",
+              ra.page_stages_active(attached) and saved and saved[0][0] == "qa-test-lakeside.edu")
+        app.st.session_state["attr_page_stage_moves_qa-test-lakeside.edu"] = {"lakeside:/search": "explore"}
+        app.st.session_state["attr_page_stage_labels_qa-test-lakeside.edu"] = {"act": "Enroll & visit"}
+        moved = ra.stage_facts(app.attach_page_stages(a, good))
+        check("a rep's move and label apply to the report",
+              moved["labels"]["act"] == "Enroll & visit"
+              and moved["stage_of"][("lakeside", "/search")] == "explore",
+              moved["labels"])
+        check("... and are saved as rep choices", saved[-1][1]["pages"]["lakeside:/search"]
+              ["source"] == "rep" and "act" in saved[-1][1]["rep_labels"])
+        check("a logged report rebuilds with its stages",
+              ra.page_stages_active(app._report_row_attribution_delivery(
+                  {"attribution": ra.attribution_to_dict(a) if hasattr(ra, "attribution_to_dict")
+                   else __import__("dataclasses").asdict(a),
+                   "delivery": None, "page_stages": attached.page_stages})[0]))
+    finally:
+        app.st, app.db.save_page_stage_map = real_st, real_save
+
+
+def main():
+    check_counting()
+    check_facts()
+    check_sentence_rule()
+    check_deck()
+    check_app()
+    print()
+    print(f"{len(failures)} failure(s)" if failures else "All checks passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
