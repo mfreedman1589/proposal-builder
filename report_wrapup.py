@@ -373,12 +373,13 @@ def banner_sets(ott, client_name=None):
 
 
 def banner_set_contrast(sets):
-    """The clearest same-name pair where one set out-clicks the other by
+    """The clearest pair of banner sets WITHIN ONE CAMPAIGN (same campaign
+    line and name) where one set out-clicks the other by
     `BANNER_SET_MIN_MULTIPLE`x, both on real volume -- or None."""
     best = None
     by_name = {}
     for s in sets:
-        by_name.setdefault(s["name"], []).append(s)
+        by_name.setdefault((s.get("campaign") or "", s["name"]), []).append(s)
     for members in by_name.values():
         live = [s for s in members if s["impressions"] >= BANNER_SET_MIN_IMPRESSIONS and s["ctr"]]
         if len(live) < 2:
@@ -452,6 +453,98 @@ def _campaign_label_for(geos, groups):
     return best
 
 
+RETARGETING_AUDIENCE_LINE = ("Retargeting: display banners to households that saw the "
+                             "streaming ads")
+DEFAULT_GOALS_NOTE = ("No campaign goals were entered, so the cover's goals were written from the "
+                      "campaign's setup (its audiences and offer pages). Type goals to replace "
+                      "them.")
+
+
+def campaign_labels(attribution, delivery=None, ott=None, groups=None, client_name=None):
+    """{audience label as the export writes it: "Retail"} for a report with
+    two or more campaigns, each named the way the client's own files name
+    it: the ZIP-group file's campaign whose regions that campaign's delivery
+    lines ran on, else the one banner-set name its retargeting line carries.
+    {} unless every campaign gets a name and no two share one."""
+    import report_assembly as ra
+
+    units = [u for u in ra._comparison_units(attribution) if u.get("raw") and u.get("rfpid")]
+    if len(units) < 2:
+        return {}
+    sets = banner_sets(ott, client_name) if ott is not None else []
+    out = {}
+    for u in units:
+        digits = re.sub(r"\D", "", str(u["rfpid"]))
+        geos = [l["geo"] for l in (getattr(delivery, "campaign_lines", None) or [])
+                if l.get("geo") and digits and digits in re.sub(r"\D", " ", str(l.get("name"))).split()]
+        label = _campaign_label_for(geos, groups) if geos else None
+        if not label:
+            names = {s["name"] for s in sets if re.sub(r"\D", "", s["campaign"]) == digits}
+            label = names.pop() if len(names) == 1 else None
+        if not label:
+            return {}
+        out[u["raw"]] = label
+    return out if len(set(out.values())) == len(out) else {}
+
+
+def campaign_audience_bullets(attribution, delivery=None, ott=None, groups=None,
+                              client_name=None):
+    """The cover's audience bullets when nobody typed any (follow-ups,
+    2026-12-01): "<campaign>: <audience>" per campaign when the campaigns
+    can be named, and a retargeting line when a retargeting export is
+    present. None when neither applies (the cover keeps its plain list)."""
+    import report_assembly as ra
+
+    labels = campaign_labels(attribution, delivery, ott, groups, client_name)
+    rows = list(getattr(attribution, "by_audience", None) or [])[:4]
+    if not rows or (not labels and ott is None):
+        return None
+    order = list(getattr(groups, "campaigns", None) or [])
+    if labels:
+        rows.sort(key=lambda r: order.index(labels[r.label]) if labels.get(r.label) in order
+                  else len(order))
+    bullets = [f"{labels[r.label]}: {ra.audience_name(attribution, r.label)}" if labels.get(r.label)
+               else ra.audience_name(attribution, r.label) for r in rows]
+    if ott is not None:
+        bullets.append(RETARGETING_AUDIENCE_LINE)
+    return bullets
+
+
+def default_recap_goals(attribution, delivery=None, ott=None, groups=None, client_name=None):
+    """The cover's Campaign Goals for a wrap-up nobody typed goals for,
+    written from what the campaign was set up to do -- its audiences on
+    streaming TV, the pages its banners point to, and the website response
+    this report measures. Never a target, a number or a result."""
+    import report_assembly as ra
+
+    client = ra.clean_client_name(client_name or getattr(attribution, "client_name", None)) or \
+        "the brand"
+    labels = campaign_labels(attribution, delivery, ott, groups, client_name)
+    order = list(getattr(groups, "campaigns", None) or [])
+    named = sorted(set(labels.values()),
+                   key=lambda x: order.index(x) if x in order else len(order))
+    audiences = len(getattr(attribution, "by_audience", None) or [])
+    who = (f" with {_join([n.lower() for n in named])} audiences" if named else
+           " with its target audiences" if audiences >= 2 else "")
+    goals = [f"Build awareness of {client}{who} on streaming TV"]
+    offers = []
+    if ott is not None:
+        rows = ra.page_rows(attribution)
+        for url in ra.retargeting_offer_urls(ott):
+            row = next((r for r in rows if ra.landing_page_matches(r["url"], url)), None)
+            if row is not None and ra._page_leaf(row["label"]) not in offers:
+                offers.append(ra._page_leaf(row["label"]))
+    if offers:
+        goals.append(f"Drive visits to the {_join(offers[:3])} "
+                     f"{'page' if len(offers) == 1 else 'pages'}")
+    dims = (["audience"] if audiences >= 2 else []) + (
+        ["region"] if groups is not None or getattr(delivery, "zip_option_geos", False)
+        else ["market"] if len(getattr(attribution, "by_market", None) or []) >= 2 else []) + (
+        ["creative"] if len(getattr(attribution, "by_creative", None) or []) >= 2 else [])
+    goals.append("Measure the website response" + (f" by {_join(dims)}" if dims else ""))
+    return goals
+
+
 def region_delivery_tables(delivery, attribution=None, groups=None):
     """[{"title", "row_noun", "rows": [{"geo", "delivered", "households",
     "frequency", "vcr"}], "total"}] -- one per campaign line group (an RFPID),
@@ -477,6 +570,10 @@ def region_delivery_tables(delivery, attribution=None, groups=None):
             "This campaign")
         campaign = _campaign_label_for([l["geo"] for l in lines], groups)
         title = f"{campaign}: {audience}" if campaign else audience
+        if re.fullmatch(r"RFPID\s*-?\s*\d+", str(title).strip(), re.I):
+            # One campaign with no audience row: an RFPID is our reference
+            # number, never a heading the client reads (follow-ups, 2026-12-01).
+            title = "Delivery by region"
         rows = sorted(({"geo": region_display(l["geo"]), "delivered": int(l["impressions"] or 0),
                         "households": int(l["households"] or 0),
                         "frequency": l.get("frequency"), "vcr": l.get("vcr")} for l in lines),
@@ -524,6 +621,12 @@ def region_delivery_narrative(tables, in_full=False):
                      f"{lo['frequency']:.1f} in {lo['geo']}, where {lo['delivered']:,} "
                      f"impressions were spread across {lo['households']:,} households.")
         parts[-1] = parts[-1][:1].upper() + parts[-1][1:]
+    if not parts and len(tables) == 1 and len(tables[0]["rows"]) >= 2 and tables[0]["total"]["delivered"]:
+        # Two regions, one campaign: which took how much (what the
+        # geography breakdown said before this slide replaced it).
+        lead = tables[0]["rows"][0]
+        parts.append(f"{lead['geo']} took "
+                     f"{lead['delivered'] / tables[0]['total']['delivered'] * 100:.0f}% of delivery.")
     return headline, " ".join(parts) or None
 
 

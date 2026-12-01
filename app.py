@@ -3422,7 +3422,24 @@ def attr_wrapup_prompt_rules(facts_payload):
         "visitors) can support a takeaway line but never the FIRST thread, never a thread's "
         "head, and never the report's lead.** **The peak week is facts.trend.peak_label: a "
         "sentence about when response peaked names that week, and says \"the last week on "
-        "air\" only when facts.trend.peak_is_last_week_on_air is true.**"]
+        "air\" only when facts.trend.peak_is_last_week_on_air is true.**",
+        ("**Every thread's \"meaning\" (the takeaway line) carries at least one figure from the "
+         "facts: a count, a rate, a share or a multiple. A takeaway with no figure is left off "
+         "the deck.** **A rate that rose and later eased is written rise first: the rate it "
+         "climbed from, the rate it reached and over how many weeks; then the easing, in the "
+         "same sentence as facts.trend.delivery_step_change when there is one (\"after daily "
+         "delivery stepped down\"). Write what the figures did; a line about momentum, energy "
+         "or fatigue with no figure behind it is left off.**"
+         if report_wrapup.is_wrap(facts_payload.get("report_type")) else "")]
+    rules = [r for r in rules if r]
+    stages = facts_payload.get("page_stages") or {}
+    if stages.get("campaign_offer_pages"):
+        rules.append(
+            "**Campaign offer pages (facts.page_stages.campaign_offer_pages) are the pages the "
+            "retargeting banners point to: the campaign's own landing pages.** They lead any "
+            "thread or narrative about where visitors went, each page with its own visitor "
+            "count, and their share_of_page_visits is the page-visit share to cite (at the "
+            "headline's rounding).")
     schema = ""
     if wrap.get("weekly_momentum"):
         rules.append(
@@ -4000,12 +4017,19 @@ def _page_share_violations(draft, facts_payload=None):
     allowed = None
     if stages.get("evaluate_act_share_of_page_visits") is not None:
         allowed = {f"{round(stages['evaluate_act_share_of_page_visits'] * 100)}%"}
+    offer = stages.get("campaign_offer_pages") or {}
+    if offer.get("share_of_page_visits") is not None:
+        allowed = (allowed or set()) | {f"{round(offer['share_of_page_visits'] * 100)}%"}
     out = []
     for label, holder, key in _draft_fields(draft):
         for sentence in _split_sentences(holder[key]):
             if _PAGE_SHARE_CLAIM_RE.search(sentence):
                 cited = set(re.findall(r"\d+(?:\.\d+)?%", sentence))
                 if allowed and cited and cited <= allowed:
+                    continue
+                # "about half of page visits" for offer pages at 47-53%.
+                if (not cited and 0.47 <= (offer.get("share_of_page_visits") or 0) <= 0.53
+                        and re.search(r"\bhalf\s+of\b", sentence, re.IGNORECASE)):
                     continue
                 out.append((label, sentence.strip()))
     return out
@@ -4683,7 +4707,9 @@ def _confirmation_meaning(confirmations, facts_payload):
         shared = not any(loc.lower() in str(top).lower() for loc in locations)
         return (f"Completions came from both {named[0]} and {named[1]}"
                 + (f", alongside the shared {top} page." if shared else "."))
-    return f"The {confirmations[0]['label']} page drew the most confirmation-page visits."
+    top = confirmations[0]
+    return (f"The {top['label']} page drew the most confirmation-page visits "
+            f"({int(top.get('visitors') or 0):,} visitors).")
 
 
 def _mentions_weekly_peak(thread, trend):
@@ -4790,7 +4816,7 @@ def _ensure_story_threads(draft, facts_payload):
             if made:
                 made["takeaway_head"] = ("Momentum Builds On Air"
                                          if trend.get("peak_is_last_week_on_air", True)
-                                         else "Response Peaked Mid-Flight")
+                                         else report_assembly.trend_takeaway_head(trend))
                 made["kind"] = "trend"
                 at = sum(1 for t in threads if t.get("anchor") == "goal")
                 threads.insert(at, made)
@@ -4812,9 +4838,57 @@ def _ensure_story_threads(draft, facts_payload):
             threads.remove(existing)
             existing["anchor"] = "goal"
             threads.insert(0, existing)
+    # The campaign's own offer pages (the retargeting banners' landing
+    # pages; follow-ups, 2026-12-01) are always a thread, with their figures
+    # from the facts: a drafted thread about them is kept and completed,
+    # otherwise Python adds its own, ahead of the other signals.
+    made = _offer_pages_thread(facts_payload)
+    if made and not _is_auto(facts_payload):
+        labels = [str(p["label"]).lower() for p in made["_pages"]]
+        existing = (next((t for t in threads if t.get("kind") == "offer"), None)
+                    or next((t for t in threads if not t.get("kind") and any(
+                        label in " ".join(str(t.get(k) or "") for k in
+                                          ("head", "finding", "meaning")).lower()
+                        or re.search(r"(?:offer|campaign|landing) pages?",
+                                     str(t.get("head") or ""), re.IGNORECASE)
+                        for label in labels)), None))
+        if existing is not None:
+            existing["kind"], existing["protected"] = "offer", True
+            for key in ("finding", "meaning", "takeaway_head"):
+                if not str(existing.get(key) or "").strip():
+                    existing[key] = made[key]
+        else:
+            thread = {k: v for k, v in made.items() if not k.startswith("_")}
+            at = sum(1 for t in threads if t.get("anchor") == "goal")
+            threads.insert(at, thread)
     if draft is not None:
         draft["threads"] = threads
     return draft
+
+
+def _offer_pages_thread(facts_payload):
+    """The Python-written thread for the campaign's offer pages
+    (facts.page_stages.campaign_offer_pages), or None without them."""
+    offer = ((facts_payload or {}).get("page_stages") or {}).get("campaign_offer_pages") or {}
+    pages = [p for p in offer.get("pages") or [] if p.get("visitors")]
+    if not pages:
+        return None
+    leaf = report_assembly._page_leaf
+    named = [f"{leaf(p['label'])} drew {int(p['visitors']):,} visitors" if i == 0
+             else f"{leaf(p['label'])} drew {int(p['visitors']):,}"
+             for i, p in enumerate(pages[:3])]
+    count = len(pages)
+    noun = ("offer page" if count == 1 else
+            f"{report_assembly._number_word(count)} offer pages")
+    return {
+        "head": "Campaign Offer Pages Led the Visits",
+        "takeaway_head": "The Offer Pages Drew the Visits", "kind": "offer", "anchor": "signal",
+        "goal_ref": None, "protected": True,
+        "finding": f"{report_assembly._join_words(named)}.",
+        "meaning": (f"{round(offer['share_of_page_visits'] * 100)}% of all page visits went to "
+                    f"the campaign's {noun}, the pages its retargeting banners point to."),
+        "action": None, "action_tier": 1, "_pages": pages,
+    }
 
 
 def call_claude_attr_draft(facts_payload, attribution=None, client_name=None, on_attempt=None):
@@ -5128,6 +5202,88 @@ _THREAD_TEXT_KEYS = ("head", "takeaway_head", "finding", "meaning", "action")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])")
 
 
+_FIGURE_DATE_RE = re.compile(
+    r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}"
+    r"(?:\s*[\u2013-]\s*(?:[A-Z][a-z]{2,8}\.?\s+)?\d{1,2})?(?:,\s*\d{4})?|"
+    r"\b(?:19|20)\d{2}\b|\bweek\s+\d+\b|\bZIP\s+\d{5}\b|\(\d{5}\)", re.IGNORECASE)
+_SHARE_PHRASE_RE = re.compile(r"\b\d+\s+in\s+\d+\b")
+# Negatives with nothing measured behind them (follow-ups, 2026-12-01).
+_UNANCHORED_NEGATIVE_RE = re.compile(
+    r"\bmomentum\s+(?:slipped|faded|stalled|waned|dropped|fell|cooled|slowed|was\s+lost|"
+    r"ran\s+out)\b|\blost\s+(?:its\s+|their\s+|some\s+)?(?:momentum|steam)\b|"
+    r"\bran\s+out\s+of\s+steam\b|\bfizzled\b|\bpetered\s+out\b|\bfell\s+flat\b|"
+    r"\bwhere\s+momentum\b", re.IGNORECASE)
+
+
+def _carries_fact_figure(text, facts_payload):
+    """Whether `text` states at least one figure that traces to the facts: a
+    percentage, a count of 10 or more, a multiple ("1.4x") or a share phrase
+    ("about 3 in 10"). Dates, years, week numbers and ZIP codes are not
+    figures."""
+    text = _FIGURE_DATE_RE.sub(" ", str(text or ""))
+    if _SHARE_PHRASE_RE.search(text):
+        return True
+    tokens = []
+    for match in _ATTR_NUMBER_RE.finditer(text):
+        token = match.group()
+        try:
+            value = float(token.rstrip("%").replace(",", ""))
+        except ValueError:
+            continue
+        multiple = text[match.end():match.end() + 1].lower() == "x"
+        if token.endswith("%") or value >= _ATTR_NUMBER_FLOOR or multiple:
+            tokens.append(token)
+    if not tokens:
+        return False
+    untraced = {t for _f, t in _attr_draft_number_violations([("takeaway", text)], facts_payload)}
+    return any(t not in untraced for t in tokens)
+
+
+def _takeaways_carry_figures(threads, facts_payload, notes):
+    """Every takeaway (a thread's meaning) carries at least one figure from
+    the facts (follow-ups, 2026-12-01). One that doesn't is rewritten from
+    what Python can state -- the story thread's own computed meaning, else
+    the thread's finding when that has a figure -- and otherwise the thread
+    loses its takeaway (and so its slot on both slides), with a review note
+    either way."""
+    kept = []
+    for thread in threads:
+        if (isinstance(thread, dict) and thread.get("kind") == "offer"
+                and not str(thread.get("meaning") or "").strip()):
+            # A rule stripped it: the offer pages keep their takeaway.
+            thread["meaning"] = _story_meaning(thread, facts_payload)
+        if not isinstance(thread, dict) or not str(thread.get("meaning") or "").strip():
+            kept.append(thread)
+            continue
+        if _carries_fact_figure(thread["meaning"], facts_payload):
+            kept.append(thread)
+            continue
+        story = _story_meaning(thread, facts_payload)
+        finding = str(thread.get("finding") or "").strip()
+        was = thread["meaning"]
+        if story and _carries_fact_figure(story, facts_payload):
+            thread["meaning"] = story
+        elif finding and _carries_fact_figure(finding, facts_payload):
+            thread["meaning"] = finding
+        else:
+            # The takeaway goes (and with it the thread's slot on Highlights
+            # and Takeaways); the thread itself stays, as every other
+            # stripped meaning does, so an action it carries isn't lost.
+            note = (f"Removed the takeaway under \"{thread.get('head')}\": it cites no figure "
+                    f"from the report (\"{was}\").")
+            if note not in notes:
+                notes.append(note)
+            thread["meaning"] = None
+            kept.append(thread)
+            continue
+        note = (f"Rewrote the takeaway under \"{thread.get('takeaway_head') or thread.get('head')}"
+                f"\" to carry a figure; it read: \"{was}\"")
+        if note not in notes:
+            notes.append(note)
+        kept.append(thread)
+    return kept
+
+
 def _wrapup_draft_rules(draft, facts_payload):
     """The wrap-up bank review's (2026-11-30) rules on a drafted narrative,
     idempotent, run after every draft and again before every Generate:
@@ -5154,6 +5310,8 @@ def _wrapup_draft_rules(draft, facts_payload):
         kept = []
         for sentence in _SENTENCE_SPLIT_RE.split(text):
             problem = report_assembly.peak_claim_violation(sentence, trend)
+            if not problem and _UNANCHORED_NEGATIVE_RE.search(sentence):
+                problem = "states a decline with no figure behind it"
             if problem:
                 note = f"Removed a sentence from the {where} that {problem}: \"{sentence}\""
                 if note not in notes:
@@ -5185,9 +5343,22 @@ def _wrapup_draft_rules(draft, facts_payload):
                     None if key not in ("head",) else thread[key])
         if thread.get("kind") == "trend" and not str(thread.get("meaning") or "").strip():
             thread["meaning"] = report_assembly.peak_meaning(trend)
-        if (thread.get("kind") == "trend" and thread.get("takeaway_head") == "Momentum Builds On Air"
-                and trend.get("peak_label") and not trend.get("peak_is_last_week_on_air")):
-            thread["takeaway_head"] = "Response Peaked Mid-Flight"
+        # A rise that later eased is told rise first, with the rate it
+        # climbed from and the rate it reached (follow-ups, 2026-12-01): a
+        # drafted line missing either figure gives way to Python's.
+        if (thread.get("kind") == "trend" and trend.get("peak_label")
+                and not trend.get("peak_is_last_week_on_air")
+                and (trend.get("peak_week_number") or 0) > 1):
+            computed = report_assembly.peak_meaning(trend)
+            rates = re.findall(r"\d+(?:\.\d+)?%", computed or "")[:2]
+            if computed and len(rates) == 2 and not all(
+                    r in str(thread.get("meaning") or "") for r in rates):
+                thread["meaning"] = computed
+        if (thread.get("kind") == "trend" and trend.get("peak_label")
+                and not trend.get("peak_is_last_week_on_air")
+                and thread.get("takeaway_head") in ("Momentum Builds On Air",
+                                                    "Response Peaked Mid-Flight")):
+            thread["takeaway_head"] = report_assembly.trend_takeaway_head(trend)
         threads.append(thread)
     # One thread per story: a second thread about the weekly peak, beside
     # the trend thread, says the same thing twice on Takeaways.
@@ -5200,6 +5371,11 @@ def _wrapup_draft_rules(draft, facts_payload):
             if note not in notes:
                 notes.append(note)
         threads = [t for t in threads if t not in duplicates]
+    # Wrap-ups only: monthly reports keep the St. James reading rules, whose
+    # own takeaways interpret a cluster or a flight without restating its
+    # figures (tests/test_attribution_report_rules.py).
+    if report_wrapup.is_wrap((facts_payload or {}).get("report_type")):
+        threads = _takeaways_carry_figures(threads, facts_payload, notes)
     confirmations = (facts_payload or {}).get("confirmation_pages") or []
     confirmed = sum(int(c.get("visitors") or 0) for c in confirmations)
     small = (facts_payload or {}).get("small_count_min") or report_wrapup.SMALL_COUNT_MIN
@@ -5323,6 +5499,8 @@ def _story_meaning(thread, facts_payload):
         return (report_assembly.trend_thread(f["trend"]) or {}).get("meaning")
     if kind == "confirmation" and f.get("confirmation_pages"):
         return _confirmation_meaning(f["confirmation_pages"], f)
+    if kind == "offer":
+        return (_offer_pages_thread(f) or {}).get("meaning")
     if kind == "creative" and f.get("creative_comparison"):
         return (report_assembly.creative_comparison_thread(f["creative_comparison"]) or {}).get(
             "meaning")
@@ -22487,7 +22665,8 @@ def _render_attribution_report_builder():
         if polk_obj is not None and polk_months:
             polk_obj = polk_import.normalize_for_months(polk_obj, polk_months)
         with st.spinner("Grouping the site's pages..."):
-            attribution_obj = attach_page_stages(attribution_obj, page_stage_job)
+            attribution_obj = report_assembly.with_offer_pages(
+                    attach_page_stages(attribution_obj, page_stage_job), ott_obj)
         goals_for_draft = [line.strip() for line in goals_text.splitlines() if line.strip()]
         # Only accepted/edited candidates reach the model -- a declined
         # one is "off the deck entirely," resolved fresh from the
@@ -22666,7 +22845,8 @@ def _render_attribution_report_builder():
             optimizations_for_model["candidates"] = opt_final_candidates
             zip_final_groups, zip_log_entries = _resolve_zip_group_decisions(zip_groups["groups"])
             with st.spinner("Grouping the site's pages..."):
-                attribution_obj = attach_page_stages(attribution_obj, page_stage_job)
+                attribution_obj = report_assembly.with_offer_pages(
+                    attach_page_stages(attribution_obj, page_stage_job), ott_obj)
             facts_payload = report_assembly.build_facts_payload(
                 attribution_obj, delivery_obj, goals=goals, notes=notes_text,
                 ott=ott_obj,

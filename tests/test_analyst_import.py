@@ -809,6 +809,12 @@ PRECHANGE_PAYLOAD_BEFORE = HE_FIXTURES / "prechange_v2_payload_before.json"
 # the wording changes the Analyst handoff asked for everywhere (2026-10-26).
 PRECHANGE_ALLOWED_CHANGES = {
     "Where Visitors Went": "Traffic Mix: Where the Audience Browsed",
+    # Response Timing states the 8-15 day share at 30%+ (follow-ups, 2026-12-01).
+    ("About 2 in 10 visits with referral data arrived direct. About 1 in 4 visits with timing "
+     "data came within 3 days of exposure."):
+        ("About 2 in 10 visits with referral data arrived direct. About 1 in 4 visits with timing "
+         "data came within 3 days of exposure. 55% of visits with timing data came 8 to 15 days "
+         "after an ad."),
     "Units sold": "Sold",
     "% of units sold": "% of sold",
     # The breakdown table names audiences as the rest of the deck does --

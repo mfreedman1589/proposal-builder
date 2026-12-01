@@ -2083,9 +2083,8 @@ def condense_media_plan_table(slide, num_data_rows, extra_total_rows=0, header_r
     # Never larger than the template intended, however much room there is.
     # Reduced until every row's text actually fits; smaller type wraps to
     # fewer lines, so this converges.
-    font_floor = max(_MIN_TABLE_FONT_PT, int(min_font_pt or 0))
-    font_pt = max(template_font, font_floor)
-    while font_pt > font_floor:
+    font_pt = template_font
+    while font_pt > _MIN_TABLE_FONT_PT:
         fixed, needed, tightened = layout(font_pt)
         if fixed + sum(needed) <= available:
             break

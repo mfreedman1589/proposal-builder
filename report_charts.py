@@ -653,23 +653,63 @@ def render_group_bars(groups, campaign_rate, width_emu, height_emu):
     draw = ImageDraw.Draw(img)
     gap = 1.0
     n_slots = len(bars) + (len(groups) - 1) * gap
-    slot = width_px / n_slots
     font = _font(max(14, min(26, int(height_px * 0.05))))
-    # A bar's value label is never wider than its slot.
-    value_font = _font(max(12, min(font.size, int(slot * 0.42))))
     header_h = int(font.size * 2.4)
-    label_h = int(height_px * 0.30)
+    # Axis labels are never cut mid-word (follow-ups, 2026-12-01): the band
+    # under the axis grows to hold the longest one, up to 42% of the chart;
+    # a label still too long loses whole trailing words. The plot starts far
+    # enough in from the left that the first labels don't run off the image
+    # (clamped at the edge, they sat on top of each other).
+    cos_a, sin_a = 0.819, 0.574           # the labels' 35 degrees
+    max_label_h = int(height_px * 0.42)
+    names = {}
+    for _g, sub in bars:
+        text = _txt(sub["subgroup"])
+        limit = (max_label_h - 8) / sin_a - font.size
+        while draw.textlength(text, font=font) > limit and " " in text:
+            text = text.rsplit(" ", 1)[0].rstrip(" ,-/&")
+        names[id(sub)] = text
+    longest = max(draw.textlength(t, font=font) for t in names.values())
+    label_h = max(int(height_px * 0.30),
+                  min(max_label_h, int((longest + font.size) * sin_a) + 12))
     axis_y = height_px - label_h
+    slot = width_px / n_slots
+    pad_left = 0.0
+    for _ in range(3):
+        slot = (width_px - pad_left) / n_slots
+        x_probe, need = pad_left, 0.0
+        for gi, g in enumerate(groups):
+            for sub in g["subgroups"]:
+                reach = (draw.textlength(names[id(sub)], font=font) + 4) * cos_a + font.size * 0.9
+                need = max(need, reach - (x_probe + slot / 2 + font.size * 0.5))
+                x_probe += slot
+            x_probe += slot * gap
+        if need <= 1:
+            break
+        pad_left += need
+    # A bar's value label is never wider than its slot: the type comes down
+    # to fit (not below 9pt on the slide), and two labels that would still
+    # touch are set on different lines.
+    px_per_pt = width_px / (width_emu / 12700)
+    value_floor = max(10, int(round(9 * px_per_pt)))
+    value_font = _font(min(font.size, max(value_floor, int(slot * 0.42))))
+    widest = max(draw.textlength(_pct_label(sub["rate"]), font=value_font) for _g, sub in bars)
+    while widest > slot * 0.94 and value_font.size > value_floor:
+        value_font = _font(value_font.size - 1)
+        widest = max(draw.textlength(_pct_label(sub["rate"]), font=value_font)
+                     for _g, sub in bars)
     top = header_h + int(font.size * 1.8)
     rates = sorted((s["rate"] for _g, s in bars), reverse=True)
     cap = rates[2] * 2 if len(rates) >= 3 and rates[0] > rates[2] * 2 else rates[0]
     scale_top = (cap * 1.08) or 1
     shortened = []
+    top += value_font.size + 2          # room for a value label raised a line
 
     def y_of(v):
         return axis_y - (axis_y - top) * min(v, scale_top) / scale_top
 
-    x = 0.0
+    x = pad_left
+    last_label = None       # (right edge, top, bottom) of the previous bar's value label
     for gi, g in enumerate(groups):
         start_x = x
         for s in g["subgroups"]:
@@ -685,13 +725,17 @@ def render_group_bars(groups, campaign_rate, width_emu, height_emu):
                 draw.polygon([(cx - slot * 0.42, by + 6), (cx + slot * 0.42, by - 10),
                               (cx + slot * 0.42, by - 2), (cx - slot * 0.42, by + 14)],
                              fill=(255, 255, 255, 255))
-            draw.text((cx, y - 6), _pct_label(v), font=value_font,
+            text = _pct_label(v)
+            half = draw.textlength(text, font=value_font) / 2
+            label_y = y - 6
+            if (last_label is not None and cx - half < last_label[0] + 3
+                    and label_y - value_font.size < last_label[2]
+                    and label_y > last_label[1]):
+                label_y = last_label[1] - 2      # the line above its neighbour's
+            draw.text((cx, label_y), text, font=value_font,
                       fill=_BAR_COLOR if above else _MUTED, anchor="md")
-            # Rotated 35 degrees, a label longer than the band under the
-            # axis can hold is cut short rather than run off the image.
-            max_label = (label_h - 8) / 0.574 - font.size
-            _rotated_text(img, (cx + font.size * 0.5, axis_y + 4),
-                          _truncate_label(draw, _txt(s["subgroup"]), font, max_label), font,
+            last_label = (cx + half, label_y - value_font.size, label_y)
+            _rotated_text(img, (cx + font.size * 0.5, axis_y + 4), names[id(s)], font,
                           _BAR_COLOR)
             x += slot
         end_x = x
@@ -714,10 +758,10 @@ def render_group_bars(groups, campaign_rate, width_emu, height_emu):
                       fill=_LAVENDER, anchor="md")
         if gi < len(groups) - 1:
             x += slot * gap
-    draw.line([(0, axis_y), (width_px, axis_y)], fill=_GRID_COLOR, width=2)
+    draw.line([(pad_left, axis_y), (width_px, axis_y)], fill=_GRID_COLOR, width=2)
     if campaign_rate:
         y = y_of(campaign_rate)
-        _dashed_line(draw, (0, y), (width_px, y), _MUTED, width=2, dash=8, gap=6)
+        _dashed_line(draw, (pad_left, y), (width_px, y), _MUTED, width=2, dash=8, gap=6)
         draw.text((width_px - 4, y - 6), f"Campaign rate {campaign_rate * 100:.2f}%", font=font,
                   fill=_MUTED, anchor="rd")
     return _png(img), shortened

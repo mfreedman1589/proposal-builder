@@ -110,7 +110,7 @@ def build(live=False, groups=True, out_dir=None):
     kwargs, review = ({}, [])
     if draft is not None:
         # Generate's drafts have been through the draft rules; a cached one may predate them.
-        draft = app._wrapup_draft_rules(draft, facts)
+        draft = app._enforce_draft_rules(draft, facts, attribution)
         kwargs, review = app.apply_attr_draft(draft, facts, attribution=attribution,
                                               client_name=client)
     whats_next = app.report_whats_next(draft, facts, typed=[])

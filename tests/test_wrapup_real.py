@@ -127,6 +127,56 @@ def main():
              for r in sh.table.rows for c in r.cells for p in c.text_frame.paragraphs
              for run in p.runs if run.font.size is not None and run.text.strip()]
     check("B3: no table text below 9pt", min(sizes) >= 9, min(sizes))
+
+    print("\nFollow-ups (2026-12-01), against the target's figures")
+    text = {k: {sh.name: sh.text_frame.text for sh in sl.shapes if sh.has_text_frame}
+            for k, sl in zip(keys, prs.slides)}
+    cover = " | ".join(text["report:recap"].values())
+    check("the cover has its goals box and campaign-labelled audiences, retail first",
+          "CAMPAIGN GOALS" in cover and "Retail: Banking Intenders" in cover
+          and "Commercial: SMB Business Owners & Executives" in cover
+          and cover.index("Retail: ") < cover.index("Commercial: ")
+          and "Retargeting: display banners" in cover, cover[-500:])
+    pages = prs.slides[keys.index("report:key_pages")]
+    rows = [[c.text_frame.text for c in r.cells] for sh in pages.shapes if sh.has_table
+            for r in sh.table.rows]
+    check("Where Visitors Went: the two offer pages are the first row, 3,110 and 1,236",
+          rows[1][0] == "Campaign offer pages" and rows[1][1] == "4,346"
+          and "High Interest Business Accounts (3,110)" in rows[1][2]
+          and "High Interest Personal Accounts (1,236)" in rows[1][2], rows[1])
+    check("...the rows still add up to 8,730 page visits",
+          sum(int(r[1].replace(",", "")) for r in rows[1:-1]) == 8730 == int(rows[-1][1].replace(",", "")))
+    check("...and the headline leads with half of page visits on the offers",
+          any(v.startswith("50% of page visits went to the campaign's two offer pages")
+              for v in text["report:key_pages"].values()), text["report:key_pages"])
+    timing = " ".join(text["report:response_profile"].values())
+    check("Response Timing: no weekday line (4.05% vs 3.90%), 45% in days 8-15, the banner line",
+          "Thursday" not in timing and "4.05%" not in timing
+          and "45% of visits with timing data came 8 to 15 days after an ad." in timing
+          and ra.RETARGETING_REFERRAL_NOTE in timing, timing[-500:])
+    check("Retargeting: Commercial v2 against the original, 0.20% vs. 0.10%",
+          "0.20% vs. 0.10%" in " ".join(text["report:ott_retargeting"].values()))
+    narrative = next((v for v in text["report:audience_comparison"].values()
+                      if "of the response on" in v), "")
+    check("the audience narrative is two sentences, 45 words at most",
+          narrative and len(narrative.split()) <= 45
+          and len([x for x in narrative.replace("vs.", "vs").split(". ") if x.strip()]) <= 2,
+          narrative)
+    takeaways = text["report:takeaways"].get("TAKEAWAYBullets", "")
+    check("every takeaway line carries a figure, none says momentum slipped",
+          takeaways and all(any(ch.isdigit() for ch in line) for line in takeaways.split("\n")
+                            if line.strip()) and "slipped" not in takeaways, takeaways)
+    check("the offer pages are a highlight: 3,110 and 1,236",
+          "3,110" in text["report:highlights"].get("HIGHLIGHTBullets", "")
+          and "1,236" in text["report:highlights"].get("HIGHLIGHTBullets", ""))
+    sheet = {sh.name: sh.text_frame.text for sh in Presentation(str(_summary)).slides[0].shapes
+             if sh.has_text_frame}
+    check("the one-sheet fills takeaways 01-03 and its bottom line is 30 words or fewer",
+          all(sheet.get(f"SummaryTakeaway{n}{part}", "").strip()
+              for n in (1, 2, 3) for part in ("Head", "Detail"))
+          and len(sheet.get("BottomLine", "").split()) <= 30, sheet)
+    check("the one-sheet sidebar leads with 50% on the offer pages",
+          sheet.get("SidebarStatValue") == "50%" and sheet.get("SidebarSub1Value") == "3,110", sheet)
     print(f"\n{'FAILED: ' + str(len(failures)) if failures else 'All checks passed.'}")
     return 1 if failures else 0
 

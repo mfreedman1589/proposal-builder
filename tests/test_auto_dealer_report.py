@@ -410,10 +410,12 @@ def check_delivery_lines():
     check("households and frequency reach each audience",
           units["All streaming viewers"]["households"] == 7_000
           and units["Homeowners audience"]["frequency"] == 3.2, units)
-    check("frequency 2x apart: the narrative says it affects per-impression rates and credits reach",
+    # Follow-ups, 2026-12-01: the narrative is two sentences; the reach
+    # credit is a caveat the facts carry (the table shows the households).
+    check("frequency 2x apart: the narrative says it affects per-impression rates; reach is credited",
           "affects per-impression rates" in facts["narrative"]
-          and "The Homeowners audience delivered the broader reach: 13,000 households" in
-          facts["narrative"], facts["narrative"])
+          and any("The Homeowners audience delivered the broader reach: 13,000 households" in c
+                  for c in facts["caveats"]), (facts["narrative"], facts["caveats"]))
     check("...and the headline says the rate rode on frequency",
           "at 2.6x the frequency" in facts["headline"], facts["headline"])
     close = ai.DeliveryExport(campaign_lines=[dict(c, frequency=f) for c, f in

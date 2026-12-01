@@ -8,7 +8,7 @@ the real client's files are local only (tests/test_wrapup_real.py).
 
     python tests/test_wrapup_report.py
 
-QA rules R93-R102.
+QA rules R93-R108 (R103-R108: the 2026-12-01 follow-ups).
 """
 import copy
 import os
@@ -198,8 +198,8 @@ def check_peak():
           and t["rising_to_label"].startswith("Oct 4"), (t["peak_label"], t["rising_to_label"]))
     check("...and it isn't the last week on air", not t["peak_is_last_week_on_air"])
     meaning = ra.trend_thread(t)["meaning"]
-    check("the trend takeaway never says the last week on air", "last week on air" not in meaning
-          and "Oct 18" in meaning, meaning)
+    check("the trend takeaway never says the last week on air, and reads to the week-six peak",
+          "last week on air" not in meaning and "to 4.70% over six weeks" in meaning, meaning)
     check("a drafted 'peaked in the last week on air' is caught",
           ra.peak_claim_violation("Response peaked in the last week on air (Oct 4–10).", t))
     check("a drafted peak naming the wrong week is caught",
@@ -285,6 +285,21 @@ def check_region_delivery():
     for l in one.campaign_lines:
         l["geo"] = ""
     check("no geo lines: no region tables", not rw.region_delivery_applies(one))
+    # One campaign on two ZIP lists, no audience row (a mattress retailer,
+    # follow-ups 2026-12-01): its table is never headed by an RFPID.
+    solo = copy.deepcopy(d)
+    solo.campaign_lines = [dict(l, name="Example - PREM OTT/CTV - RFPID - 5", segment="")
+                           for l in d.campaign_lines[:2]]
+    bare = attribution()
+    bare.by_audience, bare.rfpid_breakdown = [], [{"rfpid": "RFPID-5", "delivered_impressions": 410_000,
+                                                   "attributed_impressions": 1, "attributed_rate": 0.0}]
+    solo_tables = rw.region_delivery_tables(solo, bare, None)
+    check("one campaign with no audience name: the table is headed 'Delivery by region'",
+          len(solo_tables) == 1 and "RFPID" not in solo_tables[0]["title"].upper(),
+          [t["title"] for t in solo_tables])
+    _h, solo_text = rw.region_delivery_narrative(solo_tables, True)
+    check("...and the slide says which region took how much of delivery",
+          solo_text == "North took 61% of delivery.", solo_text)
 
 
 def check_roadmap_and_whats_next():
@@ -424,7 +439,8 @@ def check_deck():
     check("no em dash in any sentence (B9; an all-caps section header keeps the template's)",
           not any("—" in t for t in sentences.values()),
           [k for k, t in sentences.items() if "—" in t])
-    check("no warning from the fill", not warnings, warnings)
+    check("no warning from the fill beyond the goals note",
+          [w for w in warnings if w != rw.DEFAULT_GOALS_NOTE] == [], warnings)
     # D4: the series' last report counted the business offer lower.
     earlier = attribution()
     earlier.by_url = {u: max(1, v - 400) for u, v in earlier.by_url.items()}
@@ -450,6 +466,300 @@ def check_deck():
           and not any(sh.name == "WhatsNextBullets" for sh in tk.shapes), mk)
 
 
+def staged(a):
+    """`a` with page stages, as the page attaches them after the classifier."""
+    import page_stages as ps
+    stage = {"": "entry", "/compare": "evaluate", "/contact-us": "act", "/thank-you": "act"}
+    pages = {ps.page_id(r["key"]): stage.get(r["key"][1], "explore") for r in ra.page_rows(a)}
+    return ra.with_page_stages(a, {"labels": dict(ps.DEFAULT_LABELS), "pages": pages})
+
+
+def _slide_text(path, key=None):
+    from pptx import Presentation
+    import slide_map
+    prs = Presentation(str(path))
+    slides = [s for s in prs.slides if key is None or slide_map.notes_key(s) == key]
+    return slides[0], {sh.name: sh.text_frame.text for sh in slides[0].shapes if sh.has_text_frame}
+
+
+def check_one_sheet():
+    print("\nR103. The one-sheet always fills three takeaways; the bottom line stops at 30 words")
+    if not TEMPLATE.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    a, d, o = staged(attribution()), delivery(), ott()
+    trend_only = [{"head": "Response Built Week Over Week", "kind": "trend", "anchor": "goal",
+                   "finding": "The rate rose three weeks in a row.",
+                   "meaning": "The weekly rate climbed from 3.90% to 4.70% over six weeks."}]
+    small = trend_only + [{"head": "Visitors Reached Confirmation Pages", "kind": "confirmation",
+                           "small_count": True, "anchor": "signal",
+                           "finding": "17 visitors reached a confirmation page.",
+                           "meaning": "17 visitors confirmed."}]
+    for label, threads in (("no threads at all", []), ("only the trend thread", trend_only),
+                           ("a trend and a 17-visitor confirmation thread", small)):
+        out = TMP / f"sheet_{len(threads)}.pptx"
+        ra.build_summary_slide(str(TEMPLATE), str(out), attribution=a, delivery=d,
+                               client_name="Example Bank", threads=threads,
+                               accepted_optimizations=[], goals=[], ott=o, report_type="wrap")
+        _slide, text = _slide_text(out)
+        slots = [(text.get(f"SummaryTakeaway{n}Head", ""), text.get(f"SummaryTakeaway{n}Detail", ""))
+                 for n in (1, 2, 3)]
+        check(f"{label}: takeaways 01, 02 and 03 each have a heading and a line",
+              all(h.strip() and dt.strip() and "{{" not in h + dt for h, dt in slots), slots)
+        check(f"{label}: every takeaway line carries a figure",
+              all(any(ch.isdigit() for ch in dt) for _h, dt in slots), slots)
+        check(f"{label}: no takeaway is the small confirmation count or said twice",
+              not any("confirmation" in h.lower() for h, _d in slots)
+              and len({h for h, _d in slots}) == 3, slots)
+        check(f"{label}: the bottom line is 30 words or fewer",
+              0 < len(text.get("BottomLine", "").split()) <= 30, text.get("BottomLine"))
+    long_line = ("Response built the longer the campaign ran: the attributed rate rose three weeks "
+                 "in a row and peaked in the week of Oct 18 at a rate well above launch. The two "
+                 "offer pages together dominated attributed site activity across the whole flight.")
+    capped = ra.cap_words_at_sentence(long_line)
+    check("a long bottom line keeps whole sentences inside the cap",
+          capped.endswith("launch.") and len(capped.split()) <= 30, capped)
+    one = " ".join(["word"] * 20) + ", " + " ".join(["more"] * 20) + "."
+    check("one over-long sentence is cut at a clause, on a full stop",
+          len(ra.cap_words_at_sentence(one).split()) <= 30
+          and ra.cap_words_at_sentence(one).endswith("word."), ra.cap_words_at_sentence(one))
+
+
+def check_cover():
+    print("\nR104. The cover: goals, campaign-labelled audiences, a retargeting line")
+    a, d, o = attribution(), delivery(), ott()
+    labels = rw.campaign_labels(a, d, o, None, "Example Bank")
+    check("each campaign is named by its banner set (no ZIP-group campaigns here)",
+          labels == {"DEMO Business Owners": "Commercial", "FIN Banking Intenders": "Retail"}, labels)
+    bullets = rw.campaign_audience_bullets(a, d, o, None, "Example Bank")
+    check("two campaigns: '<campaign>: <audience>', then the retargeting line",
+          bullets and bullets[0].startswith("Commercial: ") and bullets[1].startswith("Retail: ")
+          and bullets[-1] == rw.RETARGETING_AUDIENCE_LINE and len(bullets) == 3, bullets)
+    check("no retargeting export and no campaign names: the cover keeps its plain list",
+          rw.campaign_audience_bullets(a, d, None, None, "Example Bank") is None)
+    goals = rw.default_recap_goals(a, d, o, None, "Example Bank")
+    check("a wrap-up with no goals gets goals from the setup, with no figure in them",
+          len(goals) == 3 and "Example Bank" in goals[0] and "High Interest Business" in goals[1]
+          and not any(ch.isdigit() for ch in " ".join(goals)), goals)
+    if not TEMPLATE.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    out = TMP / "cover.pptx"
+    _, warnings = ra.build_report_deck(str(TEMPLATE), a, d, str(out), client_name="Example Bank",
+                                       goals_bullets=[], whats_next_bullets=[], ott=o,
+                                       report_type="wrap")
+    _slide, text = _slide_text(out, "report:recap")
+    cover = " ".join(text.values())
+    check("the cover carries the Campaign Goals box and the labelled audiences",
+          "CAMPAIGN GOALS" in cover and "Build awareness of Example Bank" in cover
+          and "Retail: " in cover and "Retargeting: display banners" in cover, cover[:600])
+    check("...and the review list says the goals were written from the setup",
+          rw.DEFAULT_GOALS_NOTE in warnings, warnings)
+    typed = TMP / "cover_typed.pptx"
+    _, warnings = ra.build_report_deck(str(TEMPLATE), a, d, str(typed), client_name="Example Bank",
+                                       goals_bullets=["Grow deposits"], whats_next_bullets=[],
+                                       audience_bullets=["Savers"], ott=o, report_type="wrap")
+    cover = " ".join(_slide_text(typed, "report:recap")[1].values())
+    check("typed goals and audience lines win, untouched",
+          "Grow deposits" in cover and "Savers" in cover and "Retargeting:" not in cover
+          and rw.DEFAULT_GOALS_NOTE not in warnings, cover[:400])
+
+
+def check_audience_narrative():
+    print("\nR105. The audience comparison narrative: two sentences, about 45 words")
+    a, d = attribution(), delivery()
+    facts = ra.audience_comparison_facts(a, ott(), "Example Bank", delivery=d)
+    sentences = [x for x in facts["narrative"].replace("vs.", "vs").split(". ") if x.strip()]
+    check("at most two sentences and 45 words",
+          len(sentences) <= 2 and len(facts["narrative"].split()) <= 45, facts["narrative"])
+    check("the frequency caveat is the second sentence when frequency is 2x apart",
+          facts["frequency_gap"] and "affects per-impression rates" in facts["narrative"],
+          facts["narrative"])
+    check("what didn't fit is on the footnote line, not lost",
+          all(c in facts["narrative"] + " " + (facts["footnote"] or "")
+              for c in facts["caveats"] if "broader reach" not in c), facts["footnote"])
+    text, left = ra.cap_narrative(["One two three.", " ".join(["w"] * 50) + ".", "Short one."])
+    check("cap_narrative never cuts a sentence: the long one is left over",
+          text == "One two three. Short one." and len(left) == 1, (text, left))
+    if not TEMPLATE.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    out = TMP / "audience.pptx"
+    ra.build_report_deck(str(TEMPLATE), a, d, str(out), client_name="Example Bank",
+                         goals_bullets=[], whats_next_bullets=[], ott=ott(), report_type="wrap")
+    slide, _text = _slide_text(out, "report:audience_comparison")
+    note = next((sh for sh in slide.shapes if sh.name == "ImpressionBasisNote"), None)
+    body = next(sh for sh in slide.shapes if sh.has_text_frame
+                and sh.text_frame.text.strip() == facts["narrative"])
+    panels = [sh for sh in slide.shapes if sh is not body and sh is not note
+              and sh.top <= body.top and sh.top + sh.height >= body.top + body.height
+              and sh.left <= body.left and sh.width >= body.width]
+    floor = max([body.top + body.height] + [sh.top + sh.height for sh in panels
+                                            if sh.height < 3 * 914400])
+    check("the footnote sits clear below the narrative box",
+          note is not None and note.top >= floor - 12700
+          and not any(sh.name == "AudienceFootnote" for sh in slide.shapes),
+          (note.top if note is not None else None, floor))
+
+
+def check_offer_pages():
+    print("\nR106. Campaign offer pages (the retargeting banners' landing pages)")
+    a, o = staged(attribution()), ott()
+    check("destination URLs name the offer pages, query strings dropped",
+          ra.retargeting_offer_urls(ai.OTTRetargetingExport(by_creative=[ai.OTTCreativeRow(
+              "x_300x250", f"{SITE}/high-interest-business.html?utm_source=premion", "300x250",
+              10, 1, 0.1)])) == [f"{SITE}/high-interest-business.html"])
+    plain = ra.stage_facts(a)
+    with_offer = ra.stage_facts(ra.with_offer_pages(a, o))
+    offer = with_offer.get("offer")
+    check("without a retargeting export nothing changes",
+          "offer" not in plain and ra.with_offer_pages(a, None) is a
+          and "offer" not in ra.stage_headline(plain), ra.stage_headline(plain))
+    check("with one, the two offer pages are their own group, each page named",
+          offer and offer["visits"] == 4300 and [p["visits"] for p in offer["pages"]] == [3100, 1200],
+          offer)
+    rows = ra.stage_table_rows(with_offer)
+    numbers = [int(r["visits"].replace(",", "")) for r in rows]
+    check("the table's first row is 'Campaign offer pages' and the rows still add up",
+          rows[0]["group"] == "Campaign offer pages" and "High Interest Business (3,100)" in
+          rows[0]["why"] and sum(numbers[:-1]) == numbers[-1] == with_offer["total"], rows)
+    share = f"{round(4300 / with_offer['total'] * 100)}%"
+    check("the headline leads with their share of page visits",
+          ra.stage_headline(with_offer).startswith(f"{share} of page visits went to the "
+                                                   f"campaign's two offer pages"),
+          ra.stage_headline(with_offer))
+    side = ra.stage_sidebar_rows(ra.with_offer_pages(a, o))
+    check("the one-sheet sidebar leads with it too, then each offer page",
+          side[0] == (share, ra.OFFER_SIDEBAR_SHARE_LABEL) and side[1][0] == "3,100", side)
+    facts = ra.build_facts_payload(a, delivery(), goals=[], ott=o, report_type="wrap")
+    payload = (facts.get("page_stages") or {}).get("campaign_offer_pages") or {}
+    check("the drafting facts carry the offer pages and their share",
+          payload.get("page_visits") == 4300 and len(payload.get("pages") or []) == 2, payload)
+    import app
+    made = app._ensure_story_threads({"threads": []}, facts)["threads"]
+    thread = next((t for t in made if t.get("kind") == "offer"), None)
+    check("an offer-pages thread is always there, with figures in both lines",
+          thread and "3,100" in thread["finding"] and share in thread["meaning"]
+          and thread.get("takeaway_head"), thread)
+
+
+def check_takeaway_figures():
+    print("\nR107. Every takeaway carries a figure; a rise then an easing is told rise first")
+    import app
+    a, d = attribution(), delivery()
+    facts = ra.build_facts_payload(a, d, goals=[], ott=ott(), report_type="wrap")
+    draft = {"threads": [
+        {"head": "Trend", "kind": "trend", "anchor": "goal", "protected": True,
+         "finding": "The rate rose three weeks in a row.",
+         "meaning": "Response peaked in week six, so the later weeks show where momentum slipped."},
+        {"head": "Offers Drew Visitors", "anchor": "signal",
+         "finding": "3,100 visitors viewed the business offer.",
+         "meaning": "The offers did the work."},
+        {"head": "Good Vibes", "anchor": "signal", "finding": "People liked it.",
+         "meaning": "The campaign resonated."},
+        {"head": "Fine", "anchor": "signal", "finding": "x",
+         "meaning": "4,856 attributed visitors reached the site."}]}
+    out = app._wrapup_draft_rules(draft, facts)
+    by_head = {t["head"]: t for t in out["threads"]}
+    trend = by_head["Trend"]["meaning"]
+    check("the trend takeaway leads with the rise: from X% to Y% over N weeks",
+          trend.startswith("The weekly attributed rate climbed from 3.90% to 4.70% over six weeks"),
+          trend)
+    check("...then the easing, beside the delivery step change",
+          "then eased over the following three weeks, after daily delivery stepped down by "
+          "about a third on Oct 19" in trend, trend)
+    check("'momentum slipped' is gone, with a review note",
+          "momentum" not in trend.lower()
+          and any("no figure behind it" in n for n in out["_review_notes"]), out["_review_notes"])
+    check("a takeaway with no figure is rewritten from its finding when that has one",
+          by_head["Offers Drew Visitors"]["meaning"] == "3,100 visitors viewed the business offer.")
+    check("...and removed when nothing it says traces to a figure (the thread gets no slot)",
+          by_head["Good Vibes"]["meaning"] is None
+          and "Good Vibes" not in [h for h, _d in ra.distribute_threads(out["threads"])[1]]
+          and any("cites no figure" in n for n in out["_review_notes"]), list(by_head))
+    check("a takeaway that already carries a figure is left alone",
+          by_head["Fine"]["meaning"] == "4,856 attributed visitors reached the site.")
+    check("a date, a week number or a ZIP is not a figure",
+          not app._carries_fact_figure("It peaked Oct 18-24 in week 6 near ZIP 22901.", facts)
+          and app._carries_fact_figure("About 3 in 10 came back.", facts))
+    check("the rules are idempotent", app._wrapup_draft_rules(copy.deepcopy(out), facts)["threads"]
+          == out["threads"])
+    last = dict(facts["trend"], peak_is_last_week_on_air=True)
+    check("a peak in the last week on air keeps its own line",
+          "last week on air" in ra.peak_meaning(last), ra.peak_meaning(last))
+
+
+def check_timing_and_retargeting_narratives():
+    print("\nR108. Response timing and retargeting narratives, held in code")
+    recency = {"buckets": [{"bucket": "00 - 03 DAYS", "share": 0.31},
+                           {"bucket": "04 - 07 DAYS", "share": 0.24},
+                           {"bucket": "08 - 11 DAYS", "share": 0.23},
+                           {"bucket": "12 - 15 DAYS", "share": 0.22}]}
+    referral = {"sources": [{"source": "External Website Referral", "share": 0.46},
+                            {"source": "Direct", "share": 0.2}]}
+    flat = {"material_swing": False}
+    drafted = ("About 5 in 10 visits came from external sites. Response was consistent across "
+               "the week, with Thursday highest at 4.05% and Tuesday lowest at 3.90%.")
+    text = ra.response_timing_narrative(drafted, recency, referral, flat, retargeting=True)
+    check("4.05% vs 3.90% is no weekday story: the sentence goes",
+          "Thursday" not in text and "across the week" not in text, text)
+    check("45% arriving 8 to 15 days after an ad is stated (30% or more)",
+          "45% of visits with timing data came 8 to 15 days after an ad." in text, text)
+    check("with a retargeting export, external referrals are explained",
+          text.endswith(ra.RETARGETING_REFERRAL_NOTE), text)
+    kept = ra.response_timing_narrative(drafted, recency, referral, {"material_swing": True})
+    check("a material weekday swing keeps its sentence; no retargeting, no banner line",
+          "Thursday" in kept and ra.RETARGETING_REFERRAL_NOTE not in kept, kept)
+    early = {"buckets": [{"bucket": "00 - 03 DAYS", "share": 0.75},
+                         {"bucket": "08 - 15 DAYS", "share": 0.25}]}
+    check("under 30% in days 8-15: no late-response sentence",
+          "8 to 15" not in ra.response_timing_narrative("Fast.", early, referral, flat))
+    sets = rw.banner_sets(ott(), "Example Bank")
+    line = ra.banner_contrast_sentence(sets)
+    check("banner sets 1.5x apart in one campaign: both click-through figures",
+          line and "0.20% vs. 0.10%" in line, line)
+    other = [dict(s, campaign="RFPID-9") if s["version"] else s for s in sets]
+    check("sets in different campaigns are not compared", ra.banner_contrast_sentence(other) is None)
+    if not TEMPLATE.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    out = TMP / "rt.pptx"
+    ra.build_report_deck(str(TEMPLATE), attribution(), delivery(), str(out),
+                         client_name="Example Bank", goals_bullets=[], whats_next_bullets=[],
+                         ott=ott(), report_type="wrap",
+                         narratives={"ott_retargeting": "The banners delivered 1,100,000 impressions."})
+    text = " ".join(_slide_text(out, "report:ott_retargeting")[1].values())
+    check("a drafted retargeting narrative that left the contrast out gets it added",
+          "0.20% vs. 0.10%" in text, text[-400:])
+
+
+def check_branch_chart():
+    print("\nThe branch chart: labels neither collide nor lose letters")
+    from PIL import ImageDraw, Image
+    import report_charts as rc
+    drawn = []
+    real = rc._rotated_text
+
+    def spy(img, xy, text, font, fill, angle=35):
+        drawn.append(text)
+        return real(img, xy, text, font, fill, angle)
+    rc._rotated_text = spy
+    try:
+        groups = [{"group": "Piedmont", "subgroups": [
+            {"subgroup": "Mineral", "rate": 0.263}, {"subgroup": "Louisa", "rate": 0.250},
+            {"subgroup": "Virginia Beach Oceanfront", "rate": 0.078}]},
+            {"group": "Coast", "subgroups": [{"subgroup": f"Branch {i}", "rate": 0.02 + i / 1000}
+                                             for i in range(24)]}]
+        png, shortened = rc.render_group_bars(groups, 0.0395, 11274552, 2971800)
+    finally:
+        rc._rotated_text = real
+    check("a long branch name is drawn whole, never cut mid-word",
+          png and "Virginia Beach Oceanfront" in drawn and not any("…" in t or "..." in t
+                                                                   for t in drawn), drawn[:4])
+    check("the two tall bars are shortened and named for the footnote",
+          shortened == ["Mineral", "Louisa"], shortened)
+
+
 def main():
     check_week_labels()
     check_peak()
@@ -460,6 +770,13 @@ def main():
     check_banner_sets()
     check_small_counts_and_dashes()
     check_basis_note_and_tiles()
+    check_one_sheet()
+    check_cover()
+    check_audience_narrative()
+    check_offer_pages()
+    check_takeaway_figures()
+    check_timing_and_retargeting_narratives()
+    check_branch_chart()
     check_deck()
     print(f"\n{'FAILED: ' + str(len(failures)) if failures else 'All checks passed.'}")
     return 1 if failures else 0

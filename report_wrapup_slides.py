@@ -215,7 +215,7 @@ def fill_momentum(slide, m):
     return []
 
 
-def fill_delivery_by_region(slide, tables, headline, narrative):
+def fill_delivery_by_region(slide, tables, headline, narrative, delivery_map=None):
     parts = _parts(slide)
     _set_text(parts["title"], "Delivery by Region")
     _set_text(parts["subtitle"], headline)
@@ -237,9 +237,24 @@ def fill_delivery_by_region(slide, tables, headline, narrative):
     if len(tables) == 1:
         t = tables[0]
         _set_text(parts["left_header"], t["title"].upper())
-        _geom(parts["left_header"], 0.5, 2.1, 12.33)
-        _geom(parts["table"], 0.5, 2.45, 12.33)
-        _drop(parts["right_header"])
+        # One campaign: its table on the left, where the impressions ran on
+        # the right (the delivery export's ZIP map), so half the slide is
+        # never empty; no map data, the table takes the width.
+        zip_values = {z: v for z, v in (delivery_map or {}).items() if v}
+        png = None
+        if len(zip_values) >= 3:
+            png, _missing = report_charts.render_zip_map(
+                zip_values, Emu(int(5.97 * INCH)), Emu(int(3.1 * INCH)),
+                legend_title="Impressions delivered", value_format=lambda v: f"{v:,.0f}")
+        width = 5.97 if png else 12.33
+        _geom(parts["left_header"], 0.5, 2.1, width)
+        _geom(parts["table"], 0.5, 2.45, width)
+        if png:
+            _set_text(parts["right_header"], "WHERE THE IMPRESSIONS RAN")
+            _geom(parts["right_header"], 6.87, 2.1, 5.97)
+            _picture(slide, png, 6.87, 2.45, 5.97, 3.1)
+        else:
+            _drop(parts["right_header"])
         warnings += _fill_table(slide, parts["table"], [t["row_noun"], "Delivered", "Households",
                                                         "Frequency", "VCR"], rows_of(t), fields,
                                 total_of(t))

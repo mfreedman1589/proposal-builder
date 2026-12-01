@@ -5031,6 +5031,27 @@ def trend_thread(trend):
     }
 
 
+def _step_down_words(before, after):
+    """"by about a third" for a 34% step; where no plain fraction is close,
+    the two daily levels (figures the facts carry), never a new percentage."""
+    share = 1 - after / before
+    for value, words in ((0.25, "a quarter"), (1 / 3, "a third"), (0.5, "half"),
+                         (2 / 3, "two thirds"), (0.75, "three quarters")):
+        if abs(share - value) <= 0.035:
+            return f"by about {words}"
+    return (f"from about {_int(round(before, -2))} to about {_int(round(after, -2))} "
+            f"impressions a day")
+
+
+def trend_takeaway_head(trend):
+    """The trend takeaway's heading when the peak came before the last week
+    on air: the rise, which is what the line under it leads with."""
+    number = trend.get("peak_week_number") or 0
+    if number > 1:
+        return f"Response Built Over {_NUMBER_WORDS.get(number, str(number)).capitalize()} Weeks"
+    return "Response Peaked Early"
+
+
 def peak_meaning(trend):
     """The rising trend's takeaway, true to where the peak fell (B1): "the
     last week on air" only when the peak WAS the final on-air week."""
@@ -5040,9 +5061,27 @@ def peak_meaning(trend):
         return (f"Response peaked in the last week on air ({label}), so the next flight starts "
                 f"from a stronger base.")
     if label and number:
+        # Rise first, with its figures; then the easing, beside any delivery
+        # step change (follow-ups, 2026-12-01). Never an unanchored negative.
         word = _NUMBER_WORDS.get(number, str(number))
-        return (f"Response peaked in week {word} ({label}), not at the end of the flight, so "
-                f"the later weeks show where momentum slipped.")
+        on_air = [w for w in trend.get("weeks") or [] if not w.get("dark")]
+        first = on_air[0]["attributed_rate"] if on_air else None
+        text = (f"The weekly attributed rate climbed from {_pct(first)} to "
+                f"{_pct(trend['peak_rate'])} over {word} weeks"
+                if first is not None and number > 1 and first < trend["peak_rate"] else
+                f"The weekly attributed rate peaked at {_pct(trend['peak_rate'])} in week {word} "
+                f"({label})")
+        later = [w for w in on_air[number:] if not w.get("still_accruing")]
+        if later and later[-1]["attributed_rate"] < trend["peak_rate"]:
+            n = len(later)
+            text += (f", then eased over the following "
+                     f"{'week' if n == 1 else _NUMBER_WORDS.get(n, str(n)) + ' weeks'}")
+            step = trend.get("delivery_step_change") or {}
+            before, after = step.get("avg_daily_before"), step.get("avg_daily_after")
+            if before and after and after < before:
+                text += (f", after daily delivery stepped down {_step_down_words(before, after)}"
+                         f" on {step.get('date')}")
+        return text + "."
     if swing.get("direction") == "up":
         return (f"{swing.get('last_label', 'The later flight')} outperformed the first, so the "
                 f"next flight starts from a stronger base.")
@@ -6905,6 +6944,7 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
     # Targeting (and the Spanish-language merge) first, so every figure below
     # -- the top audience included -- reads the audiences the deck shows.
     attribution = with_targeting(attribution, targeted_zips, delivery)
+    attribution = with_offer_pages(attribution, ott)
     dimension, _rows = pick_breakdown_dimension(attribution, delivery=delivery)
     market_rows = [_row_fact(r, label=_dma_display_name(r.label)) for r in attribution.by_market]
     # St. James review, 2026-10-09: two creatives' LIFETIME rates compare two
@@ -7372,7 +7412,7 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
         "responding_evenly": [{"audiences": [a, b], "gap_points": g}
                               for a, b, g in _aud.get("even_pairs") or []],
         "shift_min_points": _shift_points,
-        "caveats": _aud["caveats"] + ([_aud["footnote"]] if _aud["footnote"] else []),
+        "caveats": _aud["caveats"] + ([AUDIENCE_PAGES_FOOTNOTE] if _aud["pages_footnote"] else []),
     }
     # Two campaigns firing one pixel: how many visitors overlap is unknown,
     # so nothing is "incremental".
@@ -7385,6 +7425,11 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
         facts["wrapup"] = wrapup_facts(wrapup_context(
             attribution, delivery, ott, report_type, zip_group_map, client_name,
             campaign_attributions))
+    # The trend's takeaway states an easing beside the delivery step change
+    # when there is one (`peak_meaning`).
+    _step = ((facts.get("wrapup") or {}).get("weekly_momentum") or {}).get("delivery_step_change")
+    if _step and isinstance(facts.get("trend"), dict):
+        facts["trend"] = {**facts["trend"], "delivery_step_change": _step}
     # B8: counts too small to lead.
     facts["small_count_min"] = report_wrapup.SMALL_COUNT_MIN
     return facts
@@ -8120,6 +8165,7 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
         attribution_import_sports_label(full_delivery.live_sports)
         if live_sports_applies(full_delivery) else "Live Sports")
     attribution = with_targeting(attribution, targeted_zips, delivery)
+    attribution = with_offer_pages(attribution, ott)
     attribution = with_vertical(attribution, vertical)
     if landing_pages is not None:
         attribution = with_landing_pages(attribution, landing_pages)
@@ -8299,8 +8345,22 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
     # proposal's own target markets still win.
     zip_tile = (None if geography_names_override or geography_label_override else
                 report_wrapup.geography_tile_label(wrap_ctx["groups"], delivery))
+    # Follow-ups, 2026-12-01: with no typed audience lines, two campaigns
+    # read "<campaign>: <audience>" and a retargeting export adds its own
+    # line; a wrap-up with no goals at all gets goals written from the
+    # campaign's setup (the model is told to draft none without typed goals,
+    # and whether it did anyway varied run to run, so the box came and went).
+    cover_notes = []
+    if not audience_bullets and not sports_only:
+        audience_bullets = report_wrapup.campaign_audience_bullets(
+            attribution, delivery, ott, wrap_ctx["groups"], client_name)
+    cover_goals = recap_goals_bullets or goals_bullets
+    if not cover_goals and wrap_ctx["wrap"]:
+        cover_goals = report_wrapup.default_recap_goals(
+            attribution, delivery, ott, wrap_ctx["groups"], client_name)
+        cover_notes.append(report_wrapup.DEFAULT_GOALS_NOTE)
     _fill_recap(prs.slides[keys["report:recap"]], attribution, client_name, report_title,
-               recap_goals_bullets or goals_bullets, audience_bullets, flight_label,
+               cover_goals, audience_bullets, flight_label,
                geography_label_override=geography_label_override or zip_tile,
                geography_names_override=geography_names_override,
                zip_geography=bool(zip_tile),
@@ -8321,7 +8381,7 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
             _fill_tokens(recap_slide, {"EXPORT_DATE_NOTE": note})
         else:
             _delete_named_shapes(recap_slide, "ExportDateNote")
-    warnings = []
+    warnings = list(cover_notes)
     if "report:highlights_combined" in keys:
         warnings += _fill_highlights_combined(
             prs.slides[keys["report:highlights_combined"]],
@@ -8407,7 +8467,8 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
                                     series_period_facts)
     if "report:response_profile" in keys:
         warnings += _fill_response_profile(prs.slides[keys["report:response_profile"]], attribution,
-                                           narrative_override=narratives.get("response_profile"))
+                                           narrative_override=narratives.get("response_profile"),
+                                           retargeting=ott is not None)
     if "report:url_report" not in keys:
         pass
     elif analyst:
@@ -8479,7 +8540,8 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
         headline, narrative = report_wrapup.region_delivery_narrative(
             wrap_ctx["region_tables"], wrap_ctx["region_delivery_in_full"])
         warnings += wrap_slides.fill_delivery_by_region(
-            wrap_new["report:delivery_by_region"], wrap_ctx["region_tables"], headline, narrative)
+            wrap_new["report:delivery_by_region"], wrap_ctx["region_tables"], headline, narrative,
+            delivery_map=_get(delivery, "delivery_map"))
     if "report:region_performance" in wrap_new:
         warnings += wrap_slides.fill_region_performance(wrap_new["report:region_performance"],
                                                         wrap_ctx["regions"])
@@ -11012,14 +11074,41 @@ def _the(label, start=False):
 
 
 def frequency_gap_sentence(gap):
-    """The comparison's frequency caveat, crediting reach."""
+    """The comparison's frequency caveat, one sentence (the narrative's
+    second; follow-ups 2026-12-01 capped that box at two)."""
+    hi, lo, _m = gap
+    return (f"Frequency ran {hi['frequency']:.1f} impressions per household for {_the(hi['label'])} "
+            f"vs. {lo['frequency']:.1f} for {_the(lo['label'])}, which affects per-impression "
+            f"rates.")
+
+
+def reach_credit_sentence(gap):
+    """The lower-frequency audience's reach, credited -- a footnote line."""
     hi, lo, _m = gap
     reach = (f": {_int(lo['households'])} households vs. {_int(hi['households'])}"
              if lo.get("households") and hi.get("households") else "")
-    return (f"Frequency ran {hi['frequency']:.1f} impressions per household for {_the(hi['label'])} "
-            f"vs. {lo['frequency']:.1f} for {_the(lo['label'])}; frequency that far apart affects "
-            f"per-impression rates, since more exposures per household lift the attributed rate. "
-            f"{_the(lo['label'], True)} delivered the broader reach{reach}.")
+    return f"{_the(lo['label'], True)} delivered the broader reach{reach}."
+
+
+AUDIENCE_NARRATIVE_MAX_SENTENCES = 2
+AUDIENCE_NARRATIVE_MAX_WORDS = 45
+
+
+def cap_narrative(sentences, max_sentences=AUDIENCE_NARRATIVE_MAX_SENTENCES,
+                  max_words=AUDIENCE_NARRATIVE_MAX_WORDS):
+    """(kept text, sentences left over): whole sentences in order, at most
+    `max_sentences` and `max_words` in all. The first sentence always
+    stays; a later one that would pass the word cap is left over (the
+    caller footnotes it) rather than cut mid-thought."""
+    kept, left, words = [], [], 0
+    for sentence in [x.strip() for x in sentences if x and x.strip()]:
+        n = len(sentence.split())
+        if not kept or (len(kept) < max_sentences and words + n <= max_words):
+            kept.append(sentence)
+            words += n
+        else:
+            left.append(sentence)
+    return " ".join(kept), left
 
 
 def audience_comparison_facts(attribution, ott=None, client_name=None, delivery=None,
@@ -11089,9 +11178,10 @@ def audience_comparison_facts(attribution, ott=None, client_name=None, delivery=
     if top_offer and top_offer is not lead:
         narrative.append(f"{top_offer['label']}'s offer, {top_offer['offer']['page']}, drew "
                          f"{_int(top_offer['offer']['page_visits'])} page visits.")
-    caveats = [AUDIENCE_CREATIVE_CAVEAT] if separate else []
-    if gap:
-        caveats.append(frequency_gap_sentence(gap))
+    # The frequency caveat first: it changes how the rates read.
+    caveats = ([frequency_gap_sentence(gap)] if gap else []) + (
+        [AUDIENCE_CREATIVE_CAVEAT] if separate else [])
+    reach_credit = [reach_credit_sentence(gap)] if gap else []
     # Community college review, 2026-11-23: each audience's own run dates
     # (an audience whose lines all ended before the data's last day has
     # ended); audiences within `min_points` of each other "responded at
@@ -11128,10 +11218,18 @@ def audience_comparison_facts(attribution, ott=None, client_name=None, delivery=
     single_caveats = [f"{_the(u['label'], True)} saw only the {u['only_creative']} spot, so its "
                       f"rate reflects audience and creative together."
                       for u in units if u.get("only_creative") and not separate]
-    return {"units": units, "headline": headline, "narrative": " ".join(narrative + caveats),
-            "caveats": caveats + single_caveats, "creatives_separate": separate,
+    # Two sentences, about 45 words (follow-ups, 2026-12-01): the lead, then
+    # the caveat that changes how the rates read. Whatever doesn't fit is
+    # still on the slide, on the footnote line.
+    text, left_over = cap_narrative(narrative[:1] + caveats + narrative[1:] + reach_credit)
+    pages_note = [AUDIENCE_PAGES_FOOTNOTE] if any(u["offer"] for u in units) else []
+    return {"units": units, "headline": headline, "narrative": text,
+            "caveats": caveats + reach_credit + single_caveats, "creatives_separate": separate,
             "frequency_gap": bool(gap), "even_pairs": even,
-            "footnote": AUDIENCE_PAGES_FOOTNOTE if any(u["offer"] for u in units) else None}
+            "pages_footnote": bool(pages_note),
+            # A caveat that didn't fit stays on the slide; a left-over figure
+            # sentence doesn't need to (the table carries it).
+            "footnote": " ".join(pages_note + [x for x in left_over if x in caveats]) or None}
 
 # ---------------------------------------------------------------------------
 # Page stages (universal page groups, phase 1 -- 2026-11-24). The stage
@@ -11167,6 +11265,40 @@ def with_page_stages(attribution, stages):
     out = copy.copy(attribution)
     out.page_stages = stages or None
     return out
+
+
+OFFER_PAGES_LABEL = "Campaign offer pages"
+OFFER_SIDEBAR_SHARE_LABEL = "Page visits on offer pages"
+OFFER_SIDEBAR_CAPTION = "Where page visits went"
+
+
+def retargeting_offer_urls(ott):
+    """The pages the retargeting banners point to (their Destination URLs,
+    query strings dropped), most impressions first: the campaign's own
+    landing pages (follow-ups, 2026-12-01)."""
+    weight = {}
+    for row in getattr(ott, "by_creative", None) or []:
+        url = str(getattr(row, "destination_url", None) or "").strip()
+        if not url:
+            continue
+        parts = urlparse(url if "//" in url else f"https://{url}")
+        if not parts.netloc or not parts.path.strip("/"):
+            continue   # a banner pointing at the homepage names no offer page
+        clean = f"{parts.scheme}://{parts.netloc}{parts.path}"
+        weight[clean] = weight.get(clean, 0) + int(getattr(row, "impressions", 0) or 0)
+    return sorted(weight, key=lambda u: -weight[u])
+
+
+def with_offer_pages(attribution, ott):
+    """A copy of `attribution` whose page stages carry the retargeting
+    banners' landing pages ("offer_pages"), so every slide, the facts and a
+    logged report's rebuild read the same list. Unchanged without page
+    stages or without a retargeting export."""
+    stages = getattr(attribution, "page_stages", None)
+    urls = retargeting_offer_urls(ott) if ott is not None else []
+    if not stages or not urls or stages.get("dealer") or stages.get("offer_pages") == urls:
+        return attribution
+    return with_page_stages(attribution, {**stages, "offer_pages": urls})
 
 
 def page_stages_payload(result):
@@ -11220,6 +11352,7 @@ def stage_facts(attribution, creative_names=None):
         stage_of[r["key"]] = stage if stage in page_stages.STAGES else "other"
     rollup = page_stages.stage_rollup(rows, stage_of, labels, top_n=3, top_pages=10)
     label_of = {s["stage"]: s["label"] for s in rollup["stages"]}
+    _split_offer_pages(rollup, rows, stage_of, stored.get("offer_pages") or [])
     campaign, seen = [], set()
     for lp in landing_pages_for(attribution):
         for r in rows:
@@ -11247,6 +11380,40 @@ def stage_facts(attribution, creative_names=None):
         for p in rollup["top_pages"]:
             p["stage_label"] = group_of.get(p["key"], p["stage_label"])
     return rollup
+
+
+def _split_offer_pages(rollup, rows, stage_of, offer_urls):
+    """Takes the retargeting banners' landing pages out of their stages into
+    rollup["offer"] ({"label", "visits", "share", "pages"}); every stage is
+    recounted without them, so the rows still add up to the page total."""
+    offer = [r for r in rows if any(landing_page_matches(r["url"], u) for u in offer_urls)]
+    total = rollup["total"]
+    if not offer or not total:
+        return
+    keys = {r["key"] for r in offer}
+    for stage in rollup["stages"]:
+        members = sorted((r for r in rows if stage_of[r["key"]] == stage["stage"]
+                          and r["key"] not in keys), key=lambda r: -r["visitors"])
+        stage["visits"] = sum(r["visitors"] for r in members)
+        stage["share"] = stage["visits"] / total
+        stage["page_count"] = len(members)
+        stage["pages"] = [{"label": r["label"], "visits": r["visitors"], "key": r["key"]}
+                          for r in members[:3]]
+    visits = sum(r["visitors"] for r in offer)
+    if visits + sum(st["visits"] for st in rollup["stages"]) != total:
+        raise ValueError("stage totals don't add up to the page total")
+    share = {st["stage"]: st["share"] for st in rollup["stages"]}
+    rollup["evaluate_act_visits"] = sum(st["visits"] for st in rollup["stages"]
+                                        if st["stage"] in ("evaluate", "act"))
+    rollup["evaluate_act_share"] = share["evaluate"] + share["act"]
+    rollup["other_share"] = share["other"]
+    for p in rollup["top_pages"]:
+        if p["key"] in keys:
+            p["stage_label"] = OFFER_PAGES_LABEL
+    rollup["offer"] = {"label": OFFER_PAGES_LABEL, "visits": visits, "share": visits / total,
+                       "page_count": len(offer),
+                       "pages": [{"label": r["label"], "visits": r["visitors"], "key": r["key"]}
+                                 for r in sorted(offer, key=lambda r: -r["visitors"])]}
 
 
 def dealer_group(row, stage, act_label):
@@ -11293,6 +11460,16 @@ def stage_headline(facts):
     page visits on Evaluate and Act pages, named in the client's words."""
     shown = {s["stage"]: s for s in stage_rows_shown(facts)}
     named = [_label_in_sentence(shown[s]["label"]) for s in ("evaluate", "act") if s in shown]
+    offer = facts.get("offer")
+    if offer:
+        # The campaign's own landing pages lead (the retargeting banners'
+        # destinations; follow-ups, 2026-12-01).
+        count = offer["page_count"]
+        pages = ("the campaign's offer page" if count == 1 else
+                 f"the campaign's {_number_word(count)} offer pages")
+        tail = (f", and {_pct(facts['evaluate_act_share'], 0)} went to {_join_words(named)} pages"
+                if named else "")
+        return f"{_pct(offer['share'], 0)} of page visits went to {pages}{tail}."
     if named:
         return (f"{_pct(facts['evaluate_act_share'], 0)} of page visits went to "
                 f"{_join_words(named)} pages.")
@@ -11366,6 +11543,12 @@ def stage_table_rows(facts, prior=None):
     lead page when the series' last report counted it lower (D4)."""
     rows = []
     groups = facts.get("categories") or [{**s, "group": s["label"]} for s in stage_rows_shown(facts)]
+    offer = facts.get("offer")
+    if offer and not facts.get("categories"):
+        # Every offer page named, each with its own count.
+        rows.append({"group": offer["label"], "visits": _int(offer["visits"]),
+                     "why": ", ".join(_page_with_prior(p["label"], p["visits"], prior)
+                                      for p in offer["pages"][:4])})
     for s in groups:
         pages = ", ".join(
             _page_with_prior(p["label"], p["visits"], prior) if i == 0 else
@@ -11513,6 +11696,14 @@ def stage_payload(attribution):
         "evaluate_act_page_visits": facts["evaluate_act_visits"],
         "evaluate_act_share_of_page_visits": round(facts["evaluate_act_share"], 4),
         "headline": stage_headline(facts),
+        **({"campaign_offer_pages": {
+            "page_visits": facts["offer"]["visits"],
+            "share_of_page_visits": round(facts["offer"]["share"], 4),
+            "pages": [{"label": p["label"], "visitors": p["visits"]}
+                      for p in facts["offer"]["pages"]],
+            "note": ("The pages the campaign's retargeting banners point to: the campaign's "
+                     "own landing pages, counted apart from the stages.")}}
+           if facts.get("offer") else {}),
         "top_pages": [{"label": p["label"], "visitors": p["visits"], "stage": p["stage_label"]}
                       for p in facts["top_pages"]],
         **({"page_types": [{"page_type": c["group"], "page_visits": c["visits"],
@@ -11569,6 +11760,15 @@ def stage_sidebar_rows(attribution):
             if facts["evaluate_act_visits"] else []
         return rows + [(_int(c["visits"]), c["group"]) for c in shown]
     shown = [s for s in stage_rows_shown(facts) if s["stage"] not in ("entry", "other")]
+    offer = facts.get("offer")
+    if offer:
+        # The offer pages' share leads, then each offer page, then the
+        # busiest stages in the room left.
+        rows = [(_pct(offer["share"], 0), OFFER_SIDEBAR_SHARE_LABEL)]
+        rows += [(_int(p["visits"]), _page_leaf(p["label"])) for p in offer["pages"][:2]]
+        rows += [(_int(s["visits"]), s["label"])
+                 for s in sorted(shown, key=lambda s: -s["visits"])]
+        return rows
     rows = []
     ea = [s for s in shown if s["stage"] in ("evaluate", "act")]
     if ea:
@@ -11755,11 +11955,12 @@ def _fill_audience_comparison(slide, facts):
     tokens = {"AUDIENCE_HEADLINE": facts["headline"], "AUDIENCE_NARRATIVE": facts["narrative"]}
     for i in range(AUDIENCE_COMPARISON_MAX):
         tokens[f"AUDIENCE_{i}"] = units[i]["label"] if i < len(units) else ""
-    if facts.get("footnote"):
-        tokens["AUDIENCE_FOOTNOTE"] = facts["footnote"]
-    else:
-        _delete_named_shapes(slide, "AudienceFootnote")
+    # The footnote sits on the logo row: under the table it ran into the
+    # narrative box once the table gained rows (follow-ups, 2026-12-01).
+    _delete_named_shapes(slide, "AudienceFootnote")
     _fill_tokens(slide, tokens)
+    if facts.get("footnote"):
+        _add_basis_footnote(slide, facts["footnote"])
 
     def line(label, cell):
         values = [cell(u) for u in units]
@@ -11794,11 +11995,6 @@ def _fill_audience_comparison(slide, facts):
             region.width, region.height)
         if png:
             _place_image(slide, region, _shape(slide, "AudienceChartRegionLabel"), png)
-    table_shape = _shape(slide, "AudienceComparisonTable")
-    footnote = _shape_or_none(slide, "AudienceFootnote")
-    if footnote is not None:
-        footnote.top = Emu(int(table_shape.top) + sum(int(r.height) for r in table_shape.table.rows)
-                           + int(0.1 * 914400))
     return warnings
 
 def _attribution_breakdown_vcr_by_creative(delivery, client_name):
@@ -12055,6 +12251,60 @@ def _response_profile_narrative(recency, referral, day_of_week):
     return " ".join(parts)
 
 
+_TIMING_WEEKDAY_RE = re.compile(
+    r"\b(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)days?\b|"
+    r"\b(?:Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)\b|"
+    r"\bday[- ]of[- ](?:the[- ])?week\b|\bweekends?\b|\bweekdays?\b|"
+    r"\b(?:across|through|throughout|during) the week\b|\bbetween days\b|\bday to day\b",
+    re.IGNORECASE)
+LATE_RESPONSE_MIN_SHARE = 0.30     # of visits with timing data, 8-15 days after an ad
+RETARGETING_REFERRAL_NOTE = ("External website referrals include clicks from the retargeting "
+                             "banners.")
+
+
+def late_response_share(recency):
+    """The share of visits (with timing data) arriving 8 to 15 days after
+    an ad: every bucket starting on day 8 or later, ending by day 15. None
+    when the export's buckets don't split there."""
+    share, found = 0.0, False
+    for bucket in (recency or {}).get("buckets") or []:
+        match = _RECENCY_BUCKET_RE.search(str(bucket.get("bucket") or ""))
+        if not match:
+            continue
+        low, high = int(match.group(1)), int(match.group(2))
+        if low < 8 <= high or high > 15 >= low:
+            return None    # a bucket straddles the window's edge
+        if low >= 8:
+            share += bucket["share"]
+            found = True
+    return share if found else None
+
+
+def response_timing_narrative(narrative, recency, referral, day_of_week, retargeting=False):
+    """The Response Timing panel's text, drafted or computed, held to its
+    rules in code (follow-ups, 2026-12-01):
+      * day of week only when the best-vs-worst swing is material (4.05%
+        against 3.90% is not): any sentence about weekdays goes otherwise;
+      * the share arriving 8-15 days after an ad, when it is
+        LATE_RESPONSE_MIN_SHARE or more;
+      * with a retargeting export, a line saying external website
+        referrals include the banners' clicks."""
+    sentences = [x for x in re.split(r"(?<=[.!?])\s+", str(narrative or "").strip()) if x]
+    if not (day_of_week or {}).get("material_swing"):
+        sentences = [x for x in sentences if not _TIMING_WEEKDAY_RE.search(x)]
+    text = " ".join(sentences)
+    late = late_response_share(recency)
+    if (late is not None and late >= LATE_RESPONSE_MIN_SHARE
+            and not re.search(r"\b8\s*(?:-|\u2013|to)\s*15\b", text)):
+        sentences.append(f"{_pct(late, 0)} of visits with timing data came 8 to 15 days after "
+                         f"an ad.")
+    external = any("external" in str(r.get("source") or "").lower() and r.get("share")
+                   for r in (referral or {}).get("sources") or [])
+    if retargeting and external and RETARGETING_REFERRAL_NOTE not in text:
+        sentences.append(RETARGETING_REFERRAL_NOTE)
+    return " ".join(sentences).strip()
+
+
 def _place_picture(slide, left, top, width, height, png_bytes):
     if png_bytes:
         slide.shapes.add_picture(io.BytesIO(png_bytes), left, top, width, height)
@@ -12086,7 +12336,7 @@ def _add_footnote(slide, text, left, top, width, height=Emu(201168), like=None,
     return box
 
 
-def _fill_response_profile(slide, attribution, narrative_override=None):
+def _fill_response_profile(slide, attribution, narrative_override=None, retargeting=False):
     """report:response_profile -- two share-only bar charts side by side:
     days from exposure to visit (left) and how visitors arrived (right;
     replaces the old Source/Visitors/Share table), each bar labelled with
@@ -12104,7 +12354,10 @@ def _fill_response_profile(slide, attribution, narrative_override=None):
         raise MissingTokenError("report:response_profile: the export has no referral breakdown")
 
     phrase = share_phrase(recency["share_within_0_3_days"])
-    narrative = narrative_override or _response_profile_narrative(recency, referral, day_of_week)
+    narrative = response_timing_narrative(
+        narrative_override or _response_profile_narrative(recency, referral, day_of_week),
+        recency, referral, day_of_week, retargeting=retargeting) or _response_profile_narrative(
+            recency, referral, None)
     line = search_line(referral)
     if line and "search" not in narrative.lower():
         narrative = f"{narrative} {line}".strip()
@@ -13108,6 +13361,15 @@ def _fill_ott_retargeting(slide, ott, narrative_override=None, client_name=None,
     weekly = [w for w in (weeks or []) if w.get("ctr") is not None]
     sets = banner_sets if banner_sets is not None else report_wrapup.banner_sets(ott, client_name)
     narrative = narrative_override or ott_retargeting_narrative(ott, weekly, sets)
+    # Two banner sets in one campaign 1.5x apart on click-through: the
+    # narrative says so with both figures, drafted or not (follow-ups,
+    # 2026-12-01).
+    contrast_line = banner_contrast_sentence(sets)
+    if contrast_line:
+        contrast = report_wrapup.banner_set_contrast(sets)
+        figures = (_pct(contrast["strong"]["ctr"]), _pct(contrast["weak"]["ctr"]))
+        if not all(f in narrative for f in figures):
+            narrative = f"{narrative} {contrast_line}".strip()
     screen = _ott_screen_stat(ott.by_screen)
     if len(weekly) >= 4 and screen and "obile" not in narrative and "creen" not in narrative:
         narrative = f"{narrative} {ott_screen_sentence(ott.by_screen) or ''}".strip()
@@ -13208,6 +13470,18 @@ def ott_screen_sentence(by_screen):
     return f"{name} drove {_pct(clicks / total, 0)} of clicks."
 
 
+def banner_contrast_sentence(sets):
+    """"Commercial v2 banners earned twice the click-through of the original
+    Commercial banners (0.20% vs. 0.10%)." -- or None without a contrast."""
+    contrast = report_wrapup.banner_set_contrast(sets or [])
+    if not contrast:
+        return None
+    hi, lo = contrast["strong"], contrast["weak"]
+    return (f"{hi['phrase'][:1].upper() + hi['phrase'][1:]} earned "
+            f"{report_wrapup.multiple_words(contrast['multiple'])} the click-through of "
+            f"{lo['phrase']} ({_pct(hi['ctr'])} vs. {_pct(lo['ctr'])}).")
+
+
 def ott_retargeting_narrative(ott, weekly=None, sets=None):
     """The retargeting slide's computed narrative: the weekly click-through
     trend and the banner-set contrast when they exist, else the totals."""
@@ -13218,12 +13492,9 @@ def ott_retargeting_narrative(ott, weekly=None, sets=None):
             parts.append(f"Click-through rose from {_pct(story['low']['ctr'])} in the week of "
                          f"{story['low']['label']} to {_pct(story['last']['ctr'])} in the final "
                          f"week.")
-    contrast = report_wrapup.banner_set_contrast(sets or [])
-    if contrast:
-        hi, lo = contrast["strong"], contrast["weak"]
-        parts.append(f"{hi['phrase'][:1].upper() + hi['phrase'][1:]} earned "
-                     f"{report_wrapup.multiple_words(contrast['multiple'])} the click-through of "
-                     f"{lo['phrase']} ({_pct(hi['ctr'])} vs. {_pct(lo['ctr'])}).")
+    contrast_line = banner_contrast_sentence(sets)
+    if contrast_line:
+        parts.append(contrast_line)
     if not parts:
         parts.append(f"The retargeting campaign delivered {_int(ott.impressions)} display "
                      f"impressions at a {_pct(ott.ctr, 2)} click-through rate.")
@@ -13952,6 +14223,79 @@ def _cap_sentences(text, max_sentences=_SUMMARY_BOTTOM_LINE_MAX_SENTENCES):
     return " ".join(parts[:max_sentences]).strip()
 
 
+SUMMARY_TAKEAWAY_SLOTS = 3
+SUMMARY_BOTTOM_LINE_MAX_WORDS = 30
+
+
+def cap_words_at_sentence(text, max_words=SUMMARY_BOTTOM_LINE_MAX_WORDS):
+    """`text` held to `max_words`: whole sentences while they fit; a first
+    sentence that is itself too long is cut at its last clause boundary
+    inside the cap (a comma, colon or semicolon), else at the last whole
+    word. Always ends on a full stop."""
+    text = str(text or "").strip()
+    if len(text.split()) <= max_words:
+        return text
+    kept, words = [], 0
+    for sentence in _SENTENCE_SPLIT_RE.split(text):
+        n = len(sentence.split())
+        if words + n > max_words:
+            break
+        kept.append(sentence)
+        words += n
+    if kept:
+        return " ".join(kept).strip()
+    head = " ".join(text.split()[:max_words])
+    cut = max(head.rfind(", "), head.rfind("; "), head.rfind(": "))
+    if cut > len(head) * 0.4:
+        head = head[:cut]
+    head = re.sub(r"[\s,;:]+(?:and|but|or|with|while|which|the|a|an|of|to|in|on|at)?$", "", head)
+    return head.rstrip(" ,;:(") + "."
+
+
+def summary_fallback_takeaways(attribution, delivery, client_name=None, covered=""):
+    """[(head, detail)] written from computed facts, for one-sheet takeaway
+    slots the drafted threads didn't fill (follow-ups, 2026-12-01: a
+    one-sheet always shows three). In order: how the audiences compared, the
+    campaign's offer pages, how fast visits came, completion and frequency,
+    then delivery and response -- which every report has. `covered` is the
+    text already on the slide: a fact it names isn't offered again."""
+    covered = str(covered or "").lower()
+    out = []
+    comparison = (audience_comparison_facts(attribution, None, client_name, delivery=delivery)
+                  if audience_comparison_applies(attribution) else None)
+    if comparison:
+        units = sorted(comparison["units"], key=lambda u: -u["rate"])
+        hi, lo = units[0], units[-1]
+        if not (hi["label"].lower() in covered and lo["label"].lower() in covered):
+            out.append(("How the Audiences Compared",
+                        f"{_the(hi['label'], True)} posted a {_pct(hi['rate'])} attributed rate "
+                        f"against {_pct(lo['rate'])} for {_the(lo['label'])}."))
+    if page_stages_active(attribution):
+        offer = stage_facts(attribution, _creative_names_of(attribution)).get("offer")
+        if offer and not any(_page_leaf(p["label"]).lower() in covered for p in offer["pages"]):
+            named = _join_words([f"{_page_leaf(p['label'])} ({_int(p['visits'])} visitors)"
+                                 for p in offer["pages"][:2]])
+            out.append(("Offer Pages Led the Visits",
+                        f"{_pct(offer['share'], 0)} of page visits went to the campaign's offer "
+                        f"{'page' if offer['page_count'] == 1 else 'pages'}: {named}."))
+    recency = recency_facts(attribution)
+    if recency and recency.get("reliable") and "days" not in covered:
+        phrase = share_phrase(recency["share_within_0_3_days"])
+        out.append(("How Fast Visitors Responded",
+                    f"{phrase[0].upper() + phrase[1:]} visits with timing data came within 3 "
+                    f"days of an ad."))
+    vcr, frequency = _get(delivery, "vcr"), _get(delivery, "frequency")
+    if vcr and "completion" not in covered and "completed" not in covered:
+        tail = (f", at an average frequency of {frequency:.1f} per household" if frequency else "")
+        out.append(("Ads Were Watched Through",
+                    f"Viewers completed {_pct(vcr, 1)} of the streaming ads{tail}."))
+    out.append(("Delivery and Response",
+                f"{_int(combined_headline_impressions(attribution, delivery))} impressions "
+                f"brought {_int(attribution.attributed_unique_visitors)} attributed visitors to "
+                f"the site, a {_pct(attribution.attributed_rate)} attributed rate."))
+    return out
+
+
 def _fill_summary_takeaways(slide, highlight_bullets):
     """SummaryTakeaway{1,2,3}Head/Detail -- the first three surviving
     threads' own (head, finding) pairs, in the SAME rank `distribute_
@@ -14236,7 +14580,9 @@ def fill_summary_slide(slide, attribution, delivery, client_name, threads,
         # Page stages (phase 1): the sidebar shows the key-pages slide's own
         # stage numbers, so no two slides give the same pages two figures.
         stat_rows = stage_sidebar_rows(attribution)[:4]
-        caption = "Page visits by page type" if dealer_types else STAGE_SIDEBAR_CAPTION
+        caption = ("Page visits by page type" if dealer_types else
+                   OFFER_SIDEBAR_CAPTION if stat_rows and stat_rows[0][1] == OFFER_SIDEBAR_SHARE_LABEL
+                   else STAGE_SIDEBAR_CAPTION)
     # B8 (wrap-up bank review, 2026-11-30): a confirmation count under
     # SMALL_COUNT_MIN (17 visitors on the bank's report) can't be the
     # one-sheet's headline; the next thread leads.
@@ -14279,7 +14625,7 @@ def fill_summary_slide(slide, attribution, delivery, client_name, threads,
         # says what they add up to.
         bottom = AUTO_BOTTOM_LINE.format(client=name)
     bottom += accepted_optimizations_clause(accepted_optimizations)
-    values["BOTTOM_LINE"] = _cap_sentences(bottom)
+    values["BOTTOM_LINE"] = cap_words_at_sentence(_cap_sentences(bottom))
 
     # --- Key takeaways: never the sidebar headline, never the trend the
     # bottom line already leads with ---------------------------------------
@@ -14291,6 +14637,15 @@ def fill_summary_slide(slide, attribution, delivery, client_name, threads,
         (str(t.get("head")).strip(), str(t.get("finding")).strip()) for t in threads
         if str(t.get("head") or "").strip() and str(t.get("finding") or "").strip()
         and str(t.get("head")).strip() not in {h for h, _d in highlight_bullets}]
+    # Then the threads that close on a meaning alone (a retargeting thread
+    # with no finding), a small count last: a figure-bearing line beats an
+    # empty slot (follow-ups, 2026-12-01).
+    listed = {h for h, _d in candidates}
+    closing = [t for t in threads if str(t.get("head") or "").strip()
+               and str(t.get("head")).strip() not in listed
+               and not str(t.get("finding") or "").strip()
+               and re.search(r"\d", str(t.get("meaning") or ""))]
+    candidates += [(str(t["head"]).strip(), str(t["meaning"]).strip()) for t in closing]
     if not compare_locations:
         # Per-location threads only with "Compare locations" on; the
         # combined path takes their place (St. James follow-ups).
@@ -14311,12 +14666,23 @@ def fill_summary_slide(slide, attribution, delivery, client_name, threads,
         candidates = [(h, d) for h, d in candidates
                       if (by_head.get(h) or {}).get("kind") != "geo"
                       and not re.search(r"\bzips?\b", f"{h} {d}", re.IGNORECASE)]
+    # A count too small to lead (B8) is never a one-sheet takeaway: a
+    # computed fact takes the slot instead.
     pairs = [(h, d) for h, d in candidates
              if _norm_head(h) not in skip_heads
+             and not (by_head.get(h) or {}).get("small_count")
+             and not (small_confirmations and _is_confirmation_thread(
+                 by_head.get(h, {"head": h, "finding": d})))
              and not (trend_line and _is_trend_thread(by_head.get(h, {})))][:3]
-    if not pairs:
-        # Better the headline thread repeated than an empty takeaways list.
-        pairs = list(highlight_bullets[:3])
+    if len(pairs) < SUMMARY_TAKEAWAY_SLOTS:
+        # A one-sheet always fills its three takeaways: computed facts take
+        # the slots the threads left, never a blank row.
+        on_slide = " ".join([f"{h} {d}" for h, d in pairs]
+                            + [str((lead_thread or {}).get("finding") or ""), bottom])
+        for pair in summary_fallback_takeaways(attribution, delivery, name, covered=on_slide):
+            if len(pairs) >= SUMMARY_TAKEAWAY_SLOTS:
+                break
+            pairs.append(pair)
 
     footnote = " ".join(x for x in (footnote, estimated_periods_note(attribution),
                                     impression_basis_note(attribution, delivery, "delivery"))
@@ -14616,7 +14982,7 @@ def build_summary_slide(template_path, output_path, *, attribution, delivery, cl
     STORED value (a fresh report's own draft, or a logged report's `report_
     json["draft"]["threads"]` on the regenerate-later path)."""
     return build_single_slide(template_path, "report:summary", output_path, lambda slide: (
-        fill_summary_slide(slide, attribution, delivery, client_name, threads,
+        fill_summary_slide(slide, with_offer_pages(attribution, ott), delivery, client_name, threads,
                           accepted_optimizations, include_conversions=include_conversions,
                           footnote=footnote, cost_per_visit=cost_per_visit, goals=goals,
                           notes=notes, vertical=vertical, page_overrides=page_overrides,
