@@ -132,8 +132,13 @@ def main():
     text = {k: {sh.name: sh.text_frame.text for sh in sl.shapes if sh.has_text_frame}
             for k, sl in zip(keys, prs.slides)}
     cover = " | ".join(text["report:recap"].values())
-    check("the cover has its goals box and campaign-labelled audiences, retail first",
-          "CAMPAIGN GOALS" in cover and "Retail: Banking Intenders" in cover
+    check("the cover has a Campaign overview box (no goals typed) and campaign-labelled "
+          "audiences, retail first",
+          "CAMPAIGN OVERVIEW" in cover and "CAMPAIGN GOALS" not in cover
+          and "Tactics: Streaming TV and display retargeting" in cover
+          and "Campaigns: Retail and Commercial" in cover
+          and "Geography: 27 branches · 6 regions" in cover
+          and "Flight: Sep 15 - Nov 22, 2026" in cover and "Retail: Banking Intenders" in cover
           and "Commercial: SMB Business Owners & Executives" in cover
           and cover.index("Retail: ") < cover.index("Commercial: ")
           and "Retargeting: display banners" in cover, cover[-500:])
@@ -162,6 +167,12 @@ def main():
           narrative and len(narrative.split()) <= 45
           and len([x for x in narrative.replace("vs.", "vs").split(". ") if x.strip()]) <= 2,
           narrative)
+    story = (text["report:highlights"].get("HIGHLIGHTBullets", "") + " "
+             + text["report:takeaways"].get("TAKEAWAYBullets", ""))
+    check("highlights and takeaways speak in the client's regions, never DMA markets",
+          "Piedmont" in story and not any(x in story for x in (
+              "Norfolk-Portsmth", "Newpt Nws", "Richmond-Petersburg", "seven markets", " DMA")),
+          story)
     takeaways = text["report:takeaways"].get("TAKEAWAYBullets", "")
     check("every takeaway line carries a figure, none says momentum slipped",
           takeaways and all(any(ch.isdigit() for ch in line) for line in takeaways.split("\n")

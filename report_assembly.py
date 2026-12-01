@@ -7425,6 +7425,12 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
         facts["wrapup"] = wrapup_facts(wrapup_context(
             attribution, delivery, ott, report_type, zip_group_map, client_name,
             campaign_attributions))
+    # Bought by named ZIP regions (several Zip Option lines) or reported
+    # with a ZIP-group file: highlights and takeaways speak in those regions,
+    # never in DMA markets (2026-12-02).
+    _basis = region_geography_basis(delivery if not sports_only else None, facts.get("wrapup"))
+    if _basis:
+        facts["geography_basis"] = _basis
     # The trend's takeaway states an easing beside the delivery step change
     # when there is one (`peak_meaning`).
     _step = ((facts.get("wrapup") or {}).get("weekly_momentum") or {}).get("delivery_step_change")
@@ -8347,20 +8353,24 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
                 report_wrapup.geography_tile_label(wrap_ctx["groups"], delivery))
     # Follow-ups, 2026-12-01: with no typed audience lines, two campaigns
     # read "<campaign>: <audience>" and a retargeting export adds its own
-    # line; a wrap-up with no goals at all gets goals written from the
-    # campaign's setup (the model is told to draft none without typed goals,
-    # and whether it did anyway varied run to run, so the box came and went).
+    # line. 2026-12-02 (Matt): the app never writes goals for a client. With
+    # none typed, the box stays, titled "Campaign overview", and is filled
+    # from the campaign's setup -- tactics, audiences, geography, flight --
+    # on every report type. Goals appear only when the rep typed them (the
+    # model restates typed goals; goals it drafted with none typed are not
+    # shown).
     cover_notes = []
     if not audience_bullets and not sports_only:
         audience_bullets = report_wrapup.campaign_audience_bullets(
             attribution, delivery, ott, wrap_ctx["groups"], client_name)
-    cover_goals = recap_goals_bullets or goals_bullets
-    if not cover_goals and wrap_ctx["wrap"]:
-        cover_goals = report_wrapup.default_recap_goals(
-            attribution, delivery, ott, wrap_ctx["groups"], client_name)
-        cover_notes.append(report_wrapup.DEFAULT_GOALS_NOTE)
+    cover_goals = (recap_goals_bullets or goals_bullets) if goals_bullets else None
+    overview = None if cover_goals else report_wrapup.campaign_overview_lines(
+        attribution, delivery, ott, wrap_ctx["groups"], client_name,
+        sports_label=sports_label if (sports_only or sports_attribution is not None
+                                      or live_sports_applies(full_delivery)) else None,
+        sports_only=sports_only)
     _fill_recap(prs.slides[keys["report:recap"]], attribution, client_name, report_title,
-               cover_goals, audience_bullets, flight_label,
+               cover_goals, audience_bullets, flight_label, overview_lines=overview,
                geography_label_override=geography_label_override or zip_tile,
                geography_names_override=geography_names_override,
                zip_geography=bool(zip_tile),
@@ -9168,7 +9178,7 @@ def _fill_recap(slide, attribution, client_name, report_title, goals_bullets, au
                 flight_label, geography_label_override=None, geography_names_override=None,
                 zip_geography=False,
                 campaign_flight_start=None, campaign_flight_end=None, polk=None,
-                polk_sales_through=None, delivery=None):
+                polk_sales_through=None, delivery=None, overview_lines=None):
     # St. James review, 2026-10-09: the period is when the campaign RAN --
     # the delivery file's own flights, each shown, with any dark gap named
     # under it -- never the attribution export's week-bucket labels.
@@ -9246,16 +9256,20 @@ def _fill_recap(slide, attribution, client_name, report_title, goals_bullets, au
         _reflow_tile_row(slide, {"FlightTile"})
     if goals_bullets:
         _fill_bullets(slide, "GOALS_BULLETS", goals_bullets)
+    elif overview_lines is not None:
+        # No goals typed (2026-12-02): the box stays as "Campaign overview",
+        # filled from the campaign's setup -- never goals written for the
+        # client. Geography and flight are the tiles' own values.
+        header = _shape_or_none(slide, "Text 14")
+        if header is not None:
+            _set_shape_text(header, report_wrapup.OVERVIEW_HEADER)
+        flight = period if not flight_label else f"{period} (booked flight: {flight_label})"
+        _fill_bullets(slide, "GOALS_BULLETS",
+                      list(overview_lines) + [f"Geography: {geo}", f"Flight: {flight}"])
     else:
-        # Part 2 rework (2026-09-21): "no goals" is now a real, expected
-        # state, never a fabricated bullet -- deleted outright, same
-        # "absent, not blank" convention as PolkSalesWindowNote. Item 6
-        # (2026-09-22 review): that used to leave the "CAMPAIGN GOALS"
-        # header ("Text 14") standing over an empty card -- never an empty
-        # card. The WHOLE Goals card is dropped now, and the Audience card
-        # widens to fill the row it freed up (measured before either card's
-        # shapes are touched, since the widen needs the Goals card's own
-        # original left edge).
+        # A caller that supplies neither (an older call site): the card is
+        # dropped whole and the Audience card widens (item 6, 2026-09-22) --
+        # never an empty card.
         _widen_audience_card_when_goals_absent(slide)
         _delete_named_shapes(slide, "GoalsBullets", "Text 14")
     _fill_bullets(slide, "AUDIENCE_BULLETS", audiences)
@@ -15119,6 +15133,37 @@ def wrapup_context(attribution, delivery=None, ott=None, report_type=None, zip_g
             banner_contrast=report_wrapup.banner_set_contrast(ctx["banner_sets"]),
             conversions_tracked=tracked, action_visits=acts, confirmation_visitors=confirms)
     return ctx
+
+
+def region_geography_basis(delivery, wrapup=None):
+    """{"basis": "zip_regions", "regions": [...], "response_by_region",
+    "note"} when the campaign's geography is the client's own ZIP regions --
+    a ZIP-group file's regions, else two or more named Zip Option lines in
+    the delivery export -- and None otherwise. `response_by_region` is true
+    only with a ZIP-group file: the delivery export's lines carry delivery
+    by region, never response."""
+    rows = ((wrapup or {}).get("regions") or {}).get("rows") or []
+    if rows:
+        return {"basis": "zip_regions", "regions": [r["region"] for r in rows],
+                "response_by_region": True,
+                "note": ("Geography threads (highlights and takeaways) name these regions, with "
+                         "the figures in wrapup.regions; never a DMA market.")}
+    lines = [l for l in (_get(delivery, "campaign_lines") or []) if l.get("geo")]
+    names = []
+    for line in lines:
+        if line["geo"] not in names:
+            names.append(line["geo"])
+    # NAMED regions only: "Primary Zip List" / "Secondary Zip List" (a
+    # plumbing client) and priority tiers are list labels, not places a
+    # client would read as its geography.
+    named = [n for n in names if not _GENERIC_GEO_WORDS.search(
+        re.sub(r"\bzips?\b", "", n, flags=re.IGNORECASE))]
+    if _get(delivery, "zip_option_geos") and len(named) >= 2:
+        return {"basis": "zip_regions", "regions": [report_wrapup.region_display(n) for n in names],
+                # No note for the model: the rule is enforced in code, and
+                # telling it cost unrelated threads in the live suite.
+                "response_by_region": False}
+    return None
 
 
 def wrapup_facts(ctx):

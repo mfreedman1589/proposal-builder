@@ -8,7 +8,7 @@ the real client's files are local only (tests/test_wrapup_real.py).
 
     python tests/test_wrapup_report.py
 
-QA rules R93-R108 (R103-R108: the 2026-12-01 follow-ups).
+QA rules R93-R109 (R103-R109: the 2026-12-01/02 follow-ups).
 """
 import copy
 import os
@@ -439,8 +439,7 @@ def check_deck():
     check("no em dash in any sentence (B9; an all-caps section header keeps the template's)",
           not any("—" in t for t in sentences.values()),
           [k for k, t in sentences.items() if "—" in t])
-    check("no warning from the fill beyond the goals note",
-          [w for w in warnings if w != rw.DEFAULT_GOALS_NOTE] == [], warnings)
+    check("no warning from the fill", not warnings, warnings)
     # D4: the series' last report counted the business offer lower.
     earlier = attribution()
     earlier.by_url = {u: max(1, v - 400) for u, v in earlier.by_url.items()}
@@ -537,32 +536,122 @@ def check_cover():
           and bullets[-1] == rw.RETARGETING_AUDIENCE_LINE and len(bullets) == 3, bullets)
     check("no retargeting export and no campaign names: the cover keeps its plain list",
           rw.campaign_audience_bullets(a, d, None, None, "Example Bank") is None)
-    goals = rw.default_recap_goals(a, d, o, None, "Example Bank")
-    check("a wrap-up with no goals gets goals from the setup, with no figure in them",
-          len(goals) == 3 and "Example Bank" in goals[0] and "High Interest Business" in goals[1]
-          and not any(ch.isdigit() for ch in " ".join(goals)), goals)
+    lines = rw.campaign_overview_lines(a, d, o, None, "Example Bank")
+    check("the overview's setup lines: tactics and campaigns, no goal and no figure",
+          lines == ["Tactics: Streaming TV and display retargeting",
+                    "Campaigns: Commercial and Retail"], lines)
+    check("one audience, no retargeting: the audience is named",
+          rw.campaign_overview_lines(
+              ai.AttributionExport(by_audience=[AttributionRow("FIN Banking Intenders", 1, 0, 0.0)]),
+              None) == ["Tactics: Streaming TV", "Audience: Banking Intenders"])
     if not TEMPLATE.exists():
         print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
         return
-    out = TMP / "cover.pptx"
-    _, warnings = ra.build_report_deck(str(TEMPLATE), a, d, str(out), client_name="Example Bank",
-                                       goals_bullets=[], whats_next_bullets=[], ott=o,
-                                       report_type="wrap")
-    _slide, text = _slide_text(out, "report:recap")
-    cover = " ".join(text.values())
-    check("the cover carries the Campaign Goals box and the labelled audiences",
-          "CAMPAIGN GOALS" in cover and "Build awareness of Example Bank" in cover
-          and "Retail: " in cover and "Retargeting: display banners" in cover, cover[:600])
-    check("...and the review list says the goals were written from the setup",
-          rw.DEFAULT_GOALS_NOTE in warnings, warnings)
+    for report_type in ("wrap", "monthly"):
+        out = TMP / f"cover_{report_type}.pptx"
+        _, warnings = ra.build_report_deck(
+            str(TEMPLATE), a, d, str(out), client_name="Example Bank", goals_bullets=[],
+            whats_next_bullets=[], ott=o, report_type=report_type,
+            recap_goals_bullets=["Build brand awareness across connected TV"])
+        _slide, text = _slide_text(out, "report:recap")
+        cover = " | ".join(text.values())
+        check(f"{report_type}, no goals typed: the box stays, titled Campaign overview",
+              "CAMPAIGN OVERVIEW" in cover and "CAMPAIGN GOALS" not in cover, cover[:500])
+        check(f"{report_type}: it is filled from the setup (tactics, campaigns, geography, flight)",
+              all(x in text.get("GoalsBullets", "") for x in (
+                  "Tactics: Streaming TV and display retargeting", "Campaigns: Commercial and Retail",
+                  "Geography: ", "Flight: Sep 15 - Nov 22, 2026")), text.get("GoalsBullets"))
+        check(f"{report_type}: no goal is written for the client, drafted or computed",
+              "Build" not in text.get("GoalsBullets", "") and "awareness" not in cover.lower(),
+              text.get("GoalsBullets"))
+        check(f"{report_type}: the audiences are labelled by campaign, with a retargeting line",
+              "Retail: " in cover and "Retargeting: display banners" in cover, cover[:600])
     typed = TMP / "cover_typed.pptx"
     _, warnings = ra.build_report_deck(str(TEMPLATE), a, d, str(typed), client_name="Example Bank",
                                        goals_bullets=["Grow deposits"], whats_next_bullets=[],
                                        audience_bullets=["Savers"], ott=o, report_type="wrap")
-    cover = " ".join(_slide_text(typed, "report:recap")[1].values())
-    check("typed goals and audience lines win, untouched",
-          "Grow deposits" in cover and "Savers" in cover and "Retargeting:" not in cover
-          and rw.DEFAULT_GOALS_NOTE not in warnings, cover[:400])
+    cover = " | ".join(_slide_text(typed, "report:recap")[1].values())
+    check("typed goals show as Campaign goals and win; typed audience lines are untouched",
+          "CAMPAIGN GOALS" in cover and "CAMPAIGN OVERVIEW" not in cover and "Grow deposits" in cover
+          and "Tactics:" not in cover and "Savers" in cover and "Retargeting:" not in cover,
+          cover[:400])
+
+
+def check_regions_not_dmas():
+    print("\nR109. Bought by ZIP region: highlights and takeaways use the regions, never DMAs")
+    import app
+    a, d, o = attribution(), delivery(), ott()
+    g = zg.to_dict(zg.parse_zip_groups(str(groups_csv())))
+    dma = {"head": "Charlottesville Led Market Response", "anchor": "signal",
+           "finding": "Charlottesville posted the highest attributed rate among all four markets "
+                      "at 8.30%, followed by Norfolk-Portsmth-Newpt Nws at 5.40%.",
+           "meaning": "Charlottesville and Norfolk drove the strongest rates at 8.30% and 5.40%.",
+           "action": "Shift weight toward the Charlottesville market."}
+    zips = {"head": "Top ZIPs", "anchor": "signal",
+            "finding": "ZIP 22901 responded at 8.00%.", "meaning": "ZIP 22901 ran at 8.00%."}
+    with_file = ra.build_facts_payload(a, d, goals=[], ott=o, report_type="wrap", zip_group_map=g)
+    check("a ZIP-group file sets the geography basis to its regions, with response",
+          with_file["geography_basis"]["regions"][:1] == ["Piedmont"]
+          and with_file["geography_basis"]["response_by_region"], with_file.get("geography_basis"))
+    out = app._wrapup_draft_rules({"threads": [copy.deepcopy(dma), copy.deepcopy(zips)]}, with_file)
+    region = next((t for t in out["threads"] if t.get("kind") == "region"), None)
+    text = " ".join(f"{h} {x}" for pairs in ra.distribute_threads(out["threads"])[:2]
+                    for h, x in pairs)
+    check("the DMA thread is replaced by the region thread, with the regions' own figures",
+          region and "Piedmont" in region["head"] and "7.5" in region["finding"]
+          and not any(t.get("head") == dma["head"] for t in out["threads"]), out["threads"])
+    check("no highlight or takeaway names a DMA market; the ZIP thread stays",
+          "Norfolk" not in text and "markets" not in text and "22901" in text, text)
+    check("...and the review list says what was replaced",
+          any("compared DMA markets" in n for n in out["_review_notes"]), out["_review_notes"])
+    check("idempotent: a second pass changes nothing",
+          app._wrapup_draft_rules(copy.deepcopy(out), with_file)["threads"] == out["threads"])
+    no_file = ra.build_facts_payload(a, d, goals=[], ott=o, report_type="monthly")
+    basis = no_file.get("geography_basis") or {}
+    check("no file, but several Zip Option lines: the regions are the delivery lines, delivery only",
+          "North" in basis.get("regions", []) and basis.get("response_by_region") is False, basis)
+    out = app._wrapup_draft_rules({"threads": [copy.deepcopy(dma), copy.deepcopy(zips)]}, no_file)
+    hi, ta, _wn = ra.distribute_threads(out["threads"])
+    check("...the DMA thread loses its slot and its action, with a note naming the fix",
+          [h for h, _x in hi] == ["Top ZIPs"] and [x for _h, x in ta] == [zips["meaning"]]
+          and not any(t.get("action") for t in out["threads"])
+          and any("Upload a ZIP-group file" in n for n in out["_review_notes"]),
+          (hi, out.get("_review_notes")))
+    approved = dict(no_file, optimizations={"candidates": [
+        {"dimension": "market", "value": "CHARLOTTESVILLE"}]})
+    out = app._wrapup_draft_rules({"threads": [copy.deepcopy(dma)]}, approved)
+    check("a market the optimization engine named keeps its thread and its action",
+          out["threads"][0]["finding"] == dma["finding"] and out["threads"][0]["action"],
+          out["threads"])
+    pages = {"head": "Store Locator Visits", "anchor": "signal",
+             "finding": "312 visitors opened the store locator for the Norfolk-Portsmth-Newpt Nws "
+                        "stores.", "meaning": "312 visitors looked up a store."}
+    out = app._wrapup_draft_rules({"threads": [pages]}, no_file)
+    check("a page thread that only mentions a city makes no geography claim, and stays",
+          out["threads"][0]["finding"] == pages["finding"], out["threads"])
+    lists = copy.deepcopy(d)
+    for line, geo in zip(lists.campaign_lines, ["Primary Zip List", "Secondary Zip List"] * 3):
+        line["geo"] = geo
+    check("generic list names (Primary / Secondary Zip List) are not named regions",
+          "geography_basis" not in ra.build_facts_payload(a, lists, goals=[], report_type="monthly"))
+    check("...and with delivery lines only, the drafting prompt is left as it was",
+          "geography_basis" not in app.attr_wrapup_prompt_rules(no_file)["rules"])
+    named = {"head": "North Led Delivery", "anchor": "signal",
+             "finding": "North took 250,000 impressions, the most of any region.",
+             "meaning": "North took 250,000 impressions."}
+    kept = app._wrapup_draft_rules({"threads": [named]}, no_file)["threads"][0]
+    check("a thread about the campaign's own regions is left alone", kept["finding"], kept)
+    plain = copy.deepcopy(d)
+    for line in plain.campaign_lines:
+        line["geo"] = ""
+    plain.zip_option_geos = False
+    dma_facts = ra.build_facts_payload(a, plain, goals=[], report_type="monthly")
+    out = app._wrapup_draft_rules({"threads": [copy.deepcopy(dma)]}, dma_facts)
+    check("a campaign bought by DMA keeps its market threads",
+          "geography_basis" not in dma_facts and out["threads"][0]["finding"] == dma["finding"])
+    prompt = app.attr_wrapup_prompt_rules(with_file)["rules"]
+    check("the drafting prompt names the regions as the campaign's geography",
+          "facts.geography_basis.regions" in prompt, prompt[:300])
 
 
 def check_audience_narrative():
@@ -772,6 +861,7 @@ def main():
     check_basis_note_and_tiles()
     check_one_sheet()
     check_cover()
+    check_regions_not_dmas()
     check_audience_narrative()
     check_offer_pages()
     check_takeaway_figures()

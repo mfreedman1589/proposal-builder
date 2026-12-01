@@ -1068,6 +1068,16 @@ def check_high_engagement():
                     items.append([sh.name, [[c.text for c in r.cells] for r in sh.table.rows]])
             now.append([slide_map.notes_key(s), items])
 
+        # 2026-12-02: with no goals typed the cover keeps its box as
+        # "Campaign overview" (it used to be dropped). Checked here, then
+        # set aside so the rest of the cover is compared as before.
+        overview = [i for i in now[0][1] if i[0] in ("Shape 13", "Text 14", "GoalsBullets")]
+        check("pre-change file: the cover's box is the Campaign overview, from the setup",
+              ["Text 14", "CAMPAIGN OVERVIEW"] in overview
+              and any(i[0] == "GoalsBullets" and i[1].split(chr(10))[:2] == ["Tactics: Streaming TV", "Audiences: 3 segments"]
+                      for i in overview), overview)
+        now[0][1] = [i for i in now[0][1] if i not in overview]
+
         def allowed(value):
             if isinstance(value, list):
                 return [allowed(v) for v in value]

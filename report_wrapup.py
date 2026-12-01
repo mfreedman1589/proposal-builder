@@ -455,11 +455,6 @@ def _campaign_label_for(geos, groups):
 
 RETARGETING_AUDIENCE_LINE = ("Retargeting: display banners to households that saw the "
                              "streaming ads")
-DEFAULT_GOALS_NOTE = ("No campaign goals were entered, so the cover's goals were written from the "
-                      "campaign's setup (its audiences and offer pages). Type goals to replace "
-                      "them.")
-
-
 def campaign_labels(attribution, delivery=None, ott=None, groups=None, client_name=None):
     """{audience label as the export writes it: "Retail"} for a report with
     two or more campaigns, each named the way the client's own files name
@@ -510,39 +505,35 @@ def campaign_audience_bullets(attribution, delivery=None, ott=None, groups=None,
     return bullets
 
 
-def default_recap_goals(attribution, delivery=None, ott=None, groups=None, client_name=None):
-    """The cover's Campaign Goals for a wrap-up nobody typed goals for,
-    written from what the campaign was set up to do -- its audiences on
-    streaming TV, the pages its banners point to, and the website response
-    this report measures. Never a target, a number or a result."""
+OVERVIEW_HEADER = "CAMPAIGN OVERVIEW"
+
+
+def campaign_overview_lines(attribution, delivery=None, ott=None, groups=None, client_name=None,
+                            sports_label=None, sports_only=False):
+    """The cover's "Campaign overview" lines that come from the campaign's
+    setup, for a report with no goals typed (2026-12-02: the app never
+    writes goals for a client): the tactics run and the audiences bought.
+    The cover adds geography and flight from its own tiles' sources."""
     import report_assembly as ra
 
-    client = ra.clean_client_name(client_name or getattr(attribution, "client_name", None)) or \
-        "the brand"
-    labels = campaign_labels(attribution, delivery, ott, groups, client_name)
-    order = list(getattr(groups, "campaigns", None) or [])
-    named = sorted(set(labels.values()),
-                   key=lambda x: order.index(x) if x in order else len(order))
-    audiences = len(getattr(attribution, "by_audience", None) or [])
-    who = (f" with {_join([n.lower() for n in named])} audiences" if named else
-           " with its target audiences" if audiences >= 2 else "")
-    goals = [f"Build awareness of {client}{who} on streaming TV"]
-    offers = []
+    tactics = [sports_label or "Live Sports"] if sports_only else ["Streaming TV"]
+    if sports_label and not sports_only:
+        tactics.append(sports_label)
     if ott is not None:
-        rows = ra.page_rows(attribution)
-        for url in ra.retargeting_offer_urls(ott):
-            row = next((r for r in rows if ra.landing_page_matches(r["url"], url)), None)
-            if row is not None and ra._page_leaf(row["label"]) not in offers:
-                offers.append(ra._page_leaf(row["label"]))
-    if offers:
-        goals.append(f"Drive visits to the {_join(offers[:3])} "
-                     f"{'page' if len(offers) == 1 else 'pages'}")
-    dims = (["audience"] if audiences >= 2 else []) + (
-        ["region"] if groups is not None or getattr(delivery, "zip_option_geos", False)
-        else ["market"] if len(getattr(attribution, "by_market", None) or []) >= 2 else []) + (
-        ["creative"] if len(getattr(attribution, "by_creative", None) or []) >= 2 else [])
-    goals.append("Measure the website response" + (f" by {_join(dims)}" if dims else ""))
-    return goals
+        tactics.append("display retargeting")
+    lines = [f"Tactics: {_join(tactics)}"]
+    rows = list(getattr(attribution, "by_audience", None) or [])
+    labels = campaign_labels(attribution, delivery, ott, groups, client_name)
+    if labels and not sports_only:
+        order = list(getattr(groups, "campaigns", None) or [])
+        named = sorted(set(labels.values()),
+                       key=lambda x: (order.index(x) if x in order else len(order), x))
+        lines.append(f"Campaigns: {_join(named)}")
+    elif len(rows) >= 2:
+        lines.append(f"Audiences: {len(rows)} segments")
+    elif len(rows) == 1:
+        lines.append(f"Audience: {ra.audience_name(attribution, rows[0].label)}")
+    return lines
 
 
 def region_delivery_tables(delivery, attribution=None, groups=None):

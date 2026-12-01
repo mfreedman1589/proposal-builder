@@ -3447,6 +3447,17 @@ def attr_wrapup_prompt_rules(facts_payload):
             "average daily delivery behind it. A delivery step change is TIMING, never a cause: "
             "\"after daily delivery stepped down\", never \"because\" or \"due to\". A week "
             "marked still_accruing is never a decline.")
+    # Said to the model only when the regions carry response figures (a
+    # ZIP-group file). With delivery lines alone the rule is enforced in code
+    # (`_regions_not_dmas`) and the prompt is left as it was: the extra
+    # paragraph cost two unrelated Tier 2 scenarios (a market candidate's
+    # action, a prior-period thread) about one run in four.
+    basis = facts_payload.get("geography_basis") or {}
+    if basis.get("response_by_region"):
+        rules.append(
+            "**This campaign's geography is the client's own ZIP regions "
+            "(facts.geography_basis.regions).** Every thread about geography names those "
+            "regions, with the figures in facts.wrapup.regions.")
     if wrap.get("regions") or wrap.get("branch_areas"):
         rules.append(
             "**Regions (facts.wrapup.regions, .branch_areas) are the client's own ZIP groups**: "
@@ -4849,7 +4860,7 @@ def _ensure_story_threads(draft, facts_payload):
                     or next((t for t in threads if not t.get("kind") and any(
                         label in " ".join(str(t.get(k) or "") for k in
                                           ("head", "finding", "meaning")).lower()
-                        or re.search(r"(?:offer|campaign|landing) pages?",
+                        or re.search(r"\b(?:offer|campaign|landing) pages?\b",
                                      str(t.get("head") or ""), re.IGNORECASE)
                         for label in labels)), None))
         if existing is not None:
@@ -5284,6 +5295,135 @@ def _takeaways_carry_figures(threads, facts_payload, notes):
     return kept
 
 
+_MARKET_WORD_RE = re.compile(r"\bmarkets?\b|\bDMAs?\b", re.IGNORECASE)
+
+
+def _dma_thread_names(thread, facts_payload):
+    """The DMA market names a thread's head, finding or meaning uses, for a
+    campaign whose geography is ZIP regions -- [] when it names none. A
+    market's full label counts anywhere; its lead city ("Charlottesville")
+    counts only beside the word "market" or "DMA", since a branch or a ZIP
+    area can carry the same city name. A region's own name ("Raleigh
+    Market") is never a DMA."""
+    basis = (facts_payload or {}).get("geography_basis") or {}
+    rows = ((facts_payload or {}).get("market") or {}).get("rows") or []
+    found = []
+    # Sentence by sentence: only a sentence that makes a response claim (a
+    # percentage, or rate / led / strongest / trailing ...) about the market
+    # counts. A page thread that mentions a store's city is not a geography
+    # thread (a live MW draft: "Store Locator Visits ... Raleigh-Durham").
+    for key in ("head", "takeaway_head", "finding", "meaning"):
+        for sentence in _SENTENCE_SPLIT_RE.split(str(thread.get(key) or "")):
+            text = sentence
+            for region in basis.get("regions") or []:
+                text = re.sub(re.escape(str(region)), " ", text, flags=re.IGNORECASE)
+            if not (re.search(r"\d%", text) or _GEO_CLAIM_RE.search(text)):
+                continue
+            low = text.lower()
+            market_word = bool(_MARKET_WORD_RE.search(text))
+            for row in rows:
+                label = str(row.get("label") or "").strip()
+                if not label or label in found:
+                    continue
+                lead = re.split(r"[-,/(]", label)[0].strip()
+                full = len(label) > len(lead) and label.lower() in low
+                city = market_word and len(lead) >= 4 and re.search(
+                    r"\b" + re.escape(lead.lower()) + r"\b", low)
+                if full or city:
+                    found.append(label)
+    return found
+
+
+_GEO_CLAIM_RE = re.compile(r"\b(?:rates?|respon\w+|led|leads?|leading|strongest|highest|lowest|"
+                           r"weakest|trail\w*|outperform\w*|underperform\w*|efficien\w*|"
+                           r"lagg\w*|below|above)\b", re.IGNORECASE)
+
+
+def _region_thread(facts_payload):
+    """Python's geography thread in the client's own regions (ZIP-group
+    file): the strongest regions' rates, and what share of impressions and
+    response they carried. None without region response figures."""
+    regions = ((facts_payload or {}).get("wrapup") or {}).get("regions") or {}
+    rows = [r for r in regions.get("rows") or [] if r.get("attributed_rate")]
+    if len(rows) < 2:
+        return None
+    top = sorted(rows, key=lambda r: -r["attributed_rate"])[:2]
+    names = " and ".join(r["region"] for r in top)
+    summary = str(regions.get("summary") or "")
+    headline = _SENTENCE_SPLIT_RE.split(summary)[0].strip() if summary else ""
+    finding = (f"{top[0]['region']} responded at {top[0]['attributed_rate'] * 100:.2f}% and "
+               f"{top[1]['region']} at {top[1]['attributed_rate'] * 100:.2f}%.")
+    return {"head": f"{names} Led the Response", "takeaway_head": f"{names} Carried the Response",
+            "kind": "region", "anchor": "signal", "goal_ref": None,
+            "finding": finding, "meaning": headline or finding, "action": None, "action_tier": 1}
+
+
+def _regions_not_dmas(threads, facts_payload, notes):
+    """A campaign bought by named ZIP regions, or reported with a ZIP-group
+    file, talks geography in those regions (2026-12-02): a thread naming a
+    DMA market is replaced by the region thread when the regions carry
+    response figures, and otherwise loses its slot on Highlights and
+    Takeaways (its action too: a DMA shift isn't a move in a ZIP-region
+    buy). Review note either way."""
+    if not (facts_payload or {}).get("geography_basis"):
+        return threads
+    approved = set()
+    _opt = (facts_payload or {}).get("optimizations") or {}
+    for c in (_opt.get("candidates") or []) if isinstance(_opt, dict) else _opt:
+        if (isinstance(c, dict) and str(c.get("dimension") or "").lower() == "market"
+                and c.get("value")):
+            value = str(c["value"]).lower()
+            approved |= {value, re.split(r"[-,/(]", value)[0].strip()}
+    made = _region_thread(facts_payload)
+    have_region = any(isinstance(t, dict) and t.get("kind") == "region" for t in threads)
+    out = []
+    for thread in threads:
+        if not isinstance(thread, dict) or thread.get("kind") in ("region", "trend", "offer",
+                                                                   "confirmation"):
+            out.append(thread)
+            continue
+        named = _dma_thread_names(thread, facts_payload)
+        if not named or not (str(thread.get("finding") or "").strip()
+                             or str(thread.get("meaning") or "").strip()):
+            out.append(thread)
+            continue
+        if any(n.lower() in approved or re.split(r"[-,/(]", n)[0].strip().lower() in approved
+               for n in named):
+            # A market the optimization engine named and the rep accepted:
+            # that thread carries the approved action, and stays.
+            out.append(thread)
+            continue
+        if made and not have_region:
+            note = (f"Replaced the thread \"{thread.get('head')}\", which compared DMA markets "
+                    f"({', '.join(named[:3])}), with the campaign's own regions.")
+            out.append(dict(made, anchor=thread.get("anchor") or "signal"))
+            have_region = True
+        else:
+            note = (f"Removed the thread \"{thread.get('head')}\" from Highlights and Takeaways: "
+                    f"it compared DMA markets ({', '.join(named[:3])}), and this campaign was "
+                    f"bought by ZIP region."
+                    + ("" if made else " Upload a ZIP-group file to report response by region."))
+            out.append(dict(thread, finding=None, meaning=None, action=None))
+        if note not in notes:
+            notes.append(note)
+    # With region response figures (a ZIP-group file), the regions are
+    # always a thread, as the offer pages and the trend are: a draft that
+    # wrote no geography thread gets Python's.
+    regions = [str(r).lower() for r in (facts_payload.get("geography_basis") or {}).get("regions")
+               or []]
+    if made and not have_region:
+        existing = next((t for t in out if isinstance(t, dict) and not t.get("kind")
+                         and str(t.get("meaning") or "").strip()
+                         and sum(r in " ".join(str(t.get(k) or "") for k in
+                                               ("head", "finding", "meaning")).lower()
+                                 for r in regions) >= 2), None)
+        if existing is not None:
+            existing["kind"], existing["protected"] = "region", True
+        else:
+            out.append(dict(made, protected=True))
+    return out
+
+
 def _wrapup_draft_rules(draft, facts_payload):
     """The wrap-up bank review's (2026-11-30) rules on a drafted narrative,
     idempotent, run after every draft and again before every Generate:
@@ -5356,8 +5496,9 @@ def _wrapup_draft_rules(draft, facts_payload):
                 thread["meaning"] = computed
         if (thread.get("kind") == "trend" and trend.get("peak_label")
                 and not trend.get("peak_is_last_week_on_air")
-                and thread.get("takeaway_head") in ("Momentum Builds On Air",
-                                                    "Response Peaked Mid-Flight")):
+                and (thread.get("takeaway_head") in ("Momentum Builds On Air",
+                                                     "Response Peaked Mid-Flight", None, "")
+                     or thread.get("takeaway_head") == thread.get("head"))):
             thread["takeaway_head"] = report_assembly.trend_takeaway_head(trend)
         threads.append(thread)
     # One thread per story: a second thread about the weekly peak, beside
@@ -5371,6 +5512,7 @@ def _wrapup_draft_rules(draft, facts_payload):
             if note not in notes:
                 notes.append(note)
         threads = [t for t in threads if t not in duplicates]
+    threads = _regions_not_dmas(threads, facts_payload, notes)
     # Wrap-ups only: monthly reports keep the St. James reading rules, whose
     # own takeaways interpret a cluster or a flight without restating its
     # figures (tests/test_attribution_report_rules.py).
