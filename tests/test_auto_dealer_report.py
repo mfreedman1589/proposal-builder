@@ -432,8 +432,9 @@ def check_delivery_lines():
         slide = next(s for s in prs.slides if slide_map.notes_key(s) == "report:audience_comparison")
         table = next(s for s in slide.shapes if s.name == "AudienceComparisonTable").table
         labels = [r.cells[0].text for r in table.rows]
+        # E1 (wrap-up bank review, 2026-11-30): the row reads "Average frequency".
         check("the slide's table carries Households reached and Frequency",
-              "Households reached" in labels and "Frequency" in labels, labels)
+              "Households reached" in labels and "Average frequency" in labels, labels)
 
 
 def check_group():

@@ -1573,8 +1573,17 @@ def check_v0_7_plan_vs_actual_column_fill(rep):
 
     out_off = REPO / "tests" / "_manual_output" / "v0_7_toggle_off.pptx"
     out_off.parent.mkdir(exist_ok=True)
+    # MW is one campaign on two Zip Option lists, which now gets the
+    # per-campaign Delivery by Region table instead of this slide (wrap-up
+    # bank review, 2026-11-30, C1). This check is about the geography
+    # table's own column removal, so the off variant reads the lines without
+    # their geos -- the shape of a file the region tables don't apply to.
+    import copy as _copy
+    delivery_off = _copy.deepcopy(delivery)
+    for line in delivery_off.campaign_lines:
+        line["geo"] = ""
     path_off, warnings_off = ra.build_report_deck(
-        str(TEMPLATE_V0_7), attribution, delivery, str(out_off),
+        str(TEMPLATE_V0_7), attribution, delivery_off, str(out_off),
         goals_bullets=["test"], whats_next_bullets=["test"])
     # Scoped to "columns" specifically, not "any warning at all" -- MW's
     # real zip data legitimately triggers its own, UNRELATED ZCTA-boundary

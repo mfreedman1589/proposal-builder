@@ -1,0 +1,135 @@
+"""The wrap-up bank fixes against the real exports, IO and cached draft
+(local only: client data, in the gitignored tests/fixtures/wrap_bank/). The
+synthetic versions CI runs are tests/test_wrapup_report.py.
+
+    python tests/test_wrapup_real.py
+
+Expected values are the hand-revised target deck's own figures ("the
+wrap-up bank fixture (2026-11-30)").
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tests"))
+os.chdir(REPO)
+os.environ["PROPOSAL_BUILDER_TEST_MODE"] = "1"
+os.environ["PROPOSAL_BUILDER_TODAY"] = "2026-11-30"
+
+import regen_wrap_bank_report as regen  # noqa: E402
+
+failures = []
+
+
+def check(label, condition, detail=""):
+    if condition:
+        print(f"  PASS  {label}")
+    else:
+        failures.append(label)
+        print(f"  FAIL  {label}" + (f"  -- {str(detail)[:300]}" if detail else ""))
+
+
+def main():
+    if not regen.present() or not (regen.FIXTURES / "io.pdf").exists():
+        print("SKIP -- the wrap-up bank fixtures aren't present")
+        return 0
+    import app
+    import report_assembly as ra
+    import report_wrapup as rw
+    import zip_groups as zg
+    from pptx import Presentation
+    import slide_map
+
+    a, d, o, g = regen.parsed(True)
+
+    print("C2. The IO's ZIP exhibit, rolled up")
+    check("27 branches in 6 regions, two campaigns",
+          len({r.subgroup for r in g.rows}) == 27 and len(g.groups) == 6
+          and g.campaigns == ["Retail", "Commercial"], (g.groups, g.campaigns))
+    roll = zg.group_rollup(g, a.by_zip)
+    by = {r["group"]: r for r in roll["rows"]}
+    check("totals reconcile with the export: 1,834,175 impressions, 72,413 attributed",
+          roll["delivered"] == 1_834_175 and roll["attributed"] == 72_413)
+    check("Piedmont 281,178 / 21,165 / 7.53%; Greater Triad 1.12%",
+          by["Piedmont"]["delivered"] == 281_178 and by["Piedmont"]["attributed"] == 21_165
+          and f"{by['Piedmont']['rate']:.2%}" == "7.53%"
+          and f"{by['Greater Triad']['rate']:.2%}" == "1.12%")
+    check("High-priority regions 4.69%, Low-priority 1.75%",
+          [f"{t['rate']:.2%}" for t in zg.tier_rollup(g, a.by_zip)] == ["4.69%", "1.75%"])
+    facts = rw.region_performance_facts(a, g)
+    check("the headline: Piedmont and Hampton Roads, 44% of impressions and 70% of the response",
+          facts["headline"] == "Piedmont and Hampton Roads delivered 44% of impressions and 70% "
+                               "of the response.", facts["headline"])
+    b = rw.branch_response_facts(a, g)
+    check("strongest around Mineral, Louisa, Charlottesville and Virginia Beach Oceanfront",
+          b["headline"] == "Response was strongest around Mineral, Louisa, Charlottesville and "
+                           "Virginia Beach Oceanfront.", b["headline"])
+    check("seven of 27 branch areas at 1.5x or better", b["strong_count"] == 7 and b["count"] == 27)
+
+    print("\nD1. Momentum")
+    m = rw.momentum_facts(a, d, o, "wrap")
+    check("rose from 3.87% in launch week to 4.74% in week six",
+          f"{m['first']['rate']:.2%}" == "3.87%" and f"{m['peak']['rate']:.2%}" == "4.74%"
+          and m["peak_week_number"] == 6)
+    check("delivery stepped down on Oct 19 from about 32.4K a day",
+          m["step"]["label"] == "Oct 19" and rw.thousands(m["step"]["before"]) == "32.4K")
+    check("retargeting click-through from 0.08% to 0.28%",
+          f"{m['ctr']['low']['ctr']:.2%}" == "0.08%" and f"{m['ctr']['last']['ctr']:.2%}" == "0.28%")
+    check("ten weeks, Sep 15 to Nov 15, the last still accruing",
+          [w["label"] for w in m["weeks"]][::9] == ["Sep 15", "Nov 15"] and len(m["weeks"]) == 10
+          and m["weeks"][-1]["accruing"] and not m["weeks"][-2]["accruing"])
+
+    print("\nC1, E2, E3, B6")
+    tables = rw.region_delivery_tables(d, a, g)
+    check("Retail: 735,601 / 219,492 households / 3.4; Commercial: 1,098,575 / 142,229 / 7.7",
+          [(t["campaign"], t["total"]["delivered"], t["total"]["households"],
+            round(t["total"]["frequency"], 1)) for t in tables]
+          == [("Retail", 735_601, 219_492, 3.4), ("Commercial", 1_098_575, 142_229, 7.7)],
+          [(t["campaign"], t["total"]) for t in tables])
+    sets = {s["label"]: (s["impressions"], s["clicks"]) for s in rw.banner_sets(o, a.client_name)}
+    check("banner sets: Commercial v2 496,926 / 977, original 212,296 / 208, Retail 522,923 / 733",
+          sets == {"Commercial, v2": (496_926, 977), "Commercial, original": (212_296, 208),
+                   "Retail": (522_923, 733)}, sets)
+    check("the impressions tile: 3,066,321, streaming TV + retargeting",
+          ra.retargeting_combined_impressions(d.delivered_impressions, o)["total"] == 3_066_321)
+    check("the geography tile: 27 branches · 6 regions",
+          rw.geography_tile_label(g, d) == "27 branches · 6 regions")
+
+    print("\nA. The original draft (every action null) no longer blocks")
+    before = json.loads((regen.FIXTURES / "draft_before.json").read_text())
+    full = ra.build_facts_payload(a, d, goals=[], ott=o, report_type="wrap", zip_group_map=g,
+                                  client_name=a.client_name)
+    resolved = app.report_whats_next(before, full, typed=[])
+    check("it gets four roadmap cards", len(resolved["roadmap_cards"]) == 4,
+          [c["id"] for c in resolved["roadmap_cards"]])
+
+    print("\nThe rebuilt deck")
+    out, _summary, _facts, _draft, review = regen.build(live=False, groups=True)
+    prs = Presentation(str(out))
+    keys = [slide_map.notes_key(s) for s in prs.slides]
+    check("the target's slide order",
+          keys == ["report:recap", "report:highlights", "report:momentum",
+                   "report:delivery_recap", "report:delivery_by_region",
+                   "report:region_performance", "report:branch_response",
+                   "report:audience_comparison", "report:response_profile", "report:key_pages",
+                   "report:top_pages", "report:zip_analysis", "report:ott_retargeting",
+                   "report:takeaways", "report:roadmap"], keys)
+    sentences = " ".join(sh.text_frame.text for s in prs.slides for sh in s.shapes
+                         if sh.has_text_frame and not sh.text_frame.text.isupper())
+    check("B1: nothing says the peak was the last week on air",
+          "last week on air" not in sentences)
+    check("B2: no impression-basis footnote for a 1-impression difference", "differs" not in sentences)
+    check("B9: no em dash in a sentence", "—" not in sentences)
+    sizes = [run.font.size.pt for s in prs.slides for sh in s.shapes if sh.has_table
+             for r in sh.table.rows for c in r.cells for p in c.text_frame.paragraphs
+             for run in p.runs if run.font.size is not None and run.text.strip()]
+    check("B3: no table text below 9pt", min(sizes) >= 9, min(sizes))
+    print(f"\n{'FAILED: ' + str(len(failures)) if failures else 'All checks passed.'}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

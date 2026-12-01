@@ -417,14 +417,16 @@ def check_accruing():
     print("\n7. Still-accruing weeks and the export date")
     a = bank_attribution(exported_on=date(2026, 11, 4))
     f = ra.export_date_facts(a)
+    # The export's Monday labels are Sunday-to-Saturday weeks (wrap-up bank
+    # review, 2026-11-30, B7): "10/19" is Oct 18-24.
     check("weeks ending within 15 days of the export are still accruing",
-          f["accruing_weeks"] == ["Oct 19–25", "Oct 26–Nov 1"], f["accruing_weeks"])
+          f["accruing_weeks"] == ["Oct 18–24", "Oct 25–31"], f["accruing_weeks"])
     check("the export is early: flight end + 15 days is after it", not f["accrual_complete"])
     check("the rep is warned, with the date to re-pull",
           "re-pull on or after Nov 16, 2026" in (ra.export_date_warning(f) or ""), ra.export_date_warning(f))
     trend = ra.trend_facts(a)
     check("an accruing week neither extends nor ends a rise: it runs to the last final week",
-          trend["consecutive_rises"] == 4 and trend["rising_to_label"] == "Oct 12–18",
+          trend["consecutive_rises"] == 4 and trend["rising_to_label"] == "Oct 11–17",
           (trend["consecutive_rises"], trend["rising_to_label"]))
     check("the trend facts mark accruing weeks",
           [w["still_accruing"] for w in trend["weeks"]][-2:] == [True, True])

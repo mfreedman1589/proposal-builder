@@ -1,0 +1,469 @@
+"""The wrap-up bank review (2026-11-30): a wrap-up report never blocks on
+what's next, carries a momentum slide, the client's own regions and
+branches, per-campaign region delivery, a roadmap, and the deck-wide fixes
+(peak over every mature week, no near-equal impression footnote, a 9pt
+floor, a breakdown named for its dimension, ZIP-list geography, real week
+dates, small counts never lead, no em dashes). Synthetic data throughout --
+the real client's files are local only (tests/test_wrapup_real.py).
+
+    python tests/test_wrapup_report.py
+
+QA rules R93-R102.
+"""
+import copy
+import os
+import sys
+import tempfile
+from datetime import date, timedelta
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+os.chdir(REPO)
+os.environ["PROPOSAL_BUILDER_TEST_MODE"] = "1"
+os.environ.setdefault("PROPOSAL_BUILDER_TODAY", "2026-11-30")
+
+import attribution_import as ai  # noqa: E402
+import report_assembly as ra  # noqa: E402
+import report_wrapup as rw  # noqa: E402
+import zip_groups as zg  # noqa: E402
+from attribution_import import AttributionRow, DateSeriesPoint  # noqa: E402
+
+TMP = Path(tempfile.mkdtemp(prefix="wrapup_"))
+TEMPLATE = REPO / "REPORT_MASTER_v0_19.pptx"
+SITE = "https://www.example.com"
+failures = []
+
+
+def check(label, condition, detail=""):
+    if condition:
+        print(f"  PASS  {label}")
+    else:
+        failures.append(label)
+        print(f"  FAIL  {label}" + (f"  -- {str(detail)[:300]}" if detail else ""))
+
+
+def row(label, delivered, rate):
+    return AttributionRow(label, delivered, round(delivered * rate), rate)
+
+
+# ---------------------------------------------------------------------------
+# A two-campaign wrap-up: retail on three regions, commercial on two tiers.
+# The flight runs Tue Sep 15 - Sun Nov 22; the export's weekly buckets carry
+# Monday labels for Sunday-to-Saturday weeks; delivery steps down ~1/3 on
+# Oct 19 and the rate peaks in week six, then eases.
+# ---------------------------------------------------------------------------
+FLIGHT = (date(2026, 9, 15), date(2026, 11, 22))
+RATES = [0.039, 0.042, 0.043, 0.046, 0.044, 0.047, 0.041, 0.035, 0.032, 0.018, 0.012]
+
+
+def daily():
+    out, d = [], FLIGHT[0]
+    while d <= FLIGHT[1]:
+        out.append((d, 32_000 if d < date(2026, 10, 19) else 21_000))
+        d += timedelta(days=1)
+    return out
+
+
+def weekly():
+    days = dict(daily())
+    weeks = []
+    for i, rate in enumerate(RATES):
+        sunday = date(2026, 9, 13) + timedelta(weeks=i)
+        delivered = sum(v for d, v in days.items() if sunday <= d <= sunday + timedelta(days=6))
+        weeks.append(DateSeriesPoint(sunday + timedelta(days=1), delivered,
+                                     round(delivered * rate), rate))
+    return weeks
+
+
+ZIPS = {  # zip: (delivered, rate)
+    "22901": (300_000, 0.080), "22902": (250_000, 0.070), "23451": (200_000, 0.060),
+    "23452": (150_000, 0.030), "23454": (150_000, 0.028), "22801": (100_000, 0.020),
+    "22802": (100_000, 0.012), "27401": (90_000, 0.010), "27403": (80_000, 0.009),
+    "23219": (60_000, 0.050), "23220": (30_000, 0.040),
+}
+
+
+def attribution(exported_on=date(2026, 11, 30), confirmations=17):
+    zips = [row(z, d, r) for z, (d, r) in ZIPS.items()]
+    total_d = sum(z.delivered_impressions for z in zips)
+    total_a = sum(z.attributed_impressions for z in zips)
+    urls = {f"{SITE}/": 1700, f"{SITE}/high-interest-business.html": 3100,
+            f"{SITE}/high-interest-personal.html": 1200, f"{SITE}/compare.html": 190,
+            f"{SITE}/contact-us.html": 157, f"{SITE}/thank-you.html": confirmations}
+    return ai.AttributionExport(
+        delivered_impressions=total_d + 1, attributed_impressions=total_a,
+        attributed_rate=total_a / total_d, attributed_unique_visitors=4856,
+        by_audience=[AttributionRow("DEMO Business Owners", 1_000_000, 34_000, 0.034),
+                     AttributionRow("FIN Banking Intenders", 510_000, 24_500, 0.048)],
+        by_market=[row("NORFOLK-PORTSMTH-NEWPT NWS", 600_000, 0.054),
+                   row("RICHMOND-PETERSBURG", 500_000, 0.039),
+                   row("CHARLOTTESVILLE", 200_000, 0.083),
+                   row("WASHINGTON, DC (HAGRSTWN)", 210_000, 0.012)],
+        by_zip=zips, zip_heat={z.label: z.attributed_impressions for z in zips}, by_url=urls,
+        rfpid_breakdown=[{"rfpid": "RFPID-1", "delivered_impressions": 1_000_000,
+                          "attributed_impressions": 34_000, "attributed_rate": 0.034},
+                         {"rfpid": "RFPID-2", "delivered_impressions": 510_000,
+                          "attributed_impressions": 24_500, "attributed_rate": 0.048}],
+        weekly_trend=weekly(), flight_start=FLIGHT[0], flight_end=FLIGHT[1],
+        exported_on=exported_on, client_name="Example Bank")
+
+
+def delivery():
+    lines = [("Example - Finance - Banking Intenders - RFPID - 2", "Finance - Banking Intenders",
+              geo, imp, hh) for geo, imp, hh in (("North", 250_000, 60_000), ("South", 160_000, 50_000),
+                                                ("West", 100_000, 40_000))]
+    lines += [("Example - DEMO Business Owners - RFPID - 1", "DEMO Business Owners", geo, imp, hh)
+              for geo, imp, hh in (("High Priority Regions", 750_000, 90_000),
+                                   ("Low Priority Regions", 250_000, 40_000))]
+    total = sum(l[3] for l in lines)
+    return ai.DeliveryExport(
+        delivered_impressions=total, vcr=0.96, frequency=5.0, uniques=280_000,
+        daily_delivery=daily(), zip_option_geos=True,
+        by_geo=[(l[2], l[3]) for l in lines], geo_vcr={l[2]: 0.96 for l in lines},
+        delivery_map={z: v[0] for z, v in ZIPS.items()},
+        campaign_lines=[{"name": n, "segment": seg, "geo": geo, "impressions": imp,
+                         "households": hh, "frequency": imp / hh, "vcr": 0.96}
+                        for n, seg, geo, imp, hh in lines],
+        booked_lines=[{"campaign": l[0], "booked": l[3] - 1000, "delivered": l[3]} for l in lines],
+        flights=[{"start": FLIGHT[0], "end": FLIGHT[1], "impressions": total, "uniques": 280_000,
+                  "booked": total, "frequency": 5.0}])
+
+
+def ott():
+    camp_b = "PR1_WUSA_Example Bank_OTT_Retargeting_Display_RFPID-1_9/15/26-11/22/26"
+    camp_r = "PR2_WUSA_Example Bank_OTT_Retargeting_Display_RFPID-2_9/15/26-11/22/26"
+    rows = [ai.OTTCreativeRow("Premion-Retarget-Commercial_300x250_v2.png",
+                              f"{SITE}/high-interest-business.html", "300x250", 300_000, 600, 0.002,
+                              campaign=camp_b),
+            ai.OTTCreativeRow("Premion-Retarget-Commercial_320x50_v2-1.png",
+                              f"{SITE}/high-interest-business.html", "320x50", 100_000, 200, 0.002,
+                              campaign=camp_b),
+            ai.OTTCreativeRow("Premion-EB-Retarget-Commercial_320x50.png",
+                              f"{SITE}/high-interest-business.html", "320x50", 200_000, 200, 0.001,
+                              campaign=camp_b),
+            ai.OTTCreativeRow("Premion-EB-Retarget-Retail_300x250",
+                              f"{SITE}/high-interest-personal.html", "300x250", 500_000, 700,
+                              0.0014, campaign=camp_r)]
+    days = []
+    for d, _v in daily():
+        ctr = 0.0008 if d < date(2026, 10, 19) else 0.0008 + 0.0004 * ((d - date(2026, 10, 19)).days // 7 + 1)
+        days.append((d, 18_000, round(18_000 * ctr)))
+    return ai.OTTRetargetingExport(
+        impressions=1_100_000, clicks=1_700, ctr=1_700 / 1_100_000, by_creative=rows,
+        campaign_lines=[{"name": camp_b, "rfpid": "RFPID-1", "impressions": 600_000,
+                         "clicks": 1000, "ctr": 1000 / 600_000},
+                        {"name": camp_r, "rfpid": "RFPID-2", "impressions": 500_000,
+                         "clicks": 700, "ctr": 0.0014}],
+        by_screen=[("Mobile", 1462), ("Desktop", 238)], daily=days)
+
+
+def groups_csv():
+    path = TMP / "zip_groups.csv"
+    path.write_text("ZIP,Region,Branch\n"
+                    "22901,Piedmont,Mineral\n22902,Piedmont,Louisa\n"
+                    "23451,Coast,Beach\n23452,Coast,Harbor\n23454,Coast,Harbor\n"
+                    "22801,Valley,Luray\n22802,Valley,Luray\n27401,Triad,Greensboro\n"
+                    "27403,Triad,Greensboro\n"
+                    # 10002 again: a shared rotation -- its first group (Piedmont) owns it
+                    "22902,Coast,Beach\n", encoding="utf-8")
+    return path
+
+
+# ---------------------------------------------------------------------------
+def check_week_labels():
+    print("\nR98 (B7). Weeks are labelled by the days they ran")
+    a, d = attribution(), delivery()
+    weeks = rw.wrap_weeks(a, d)
+    check("the Monday-labelled bucket of Sep 14 is the week of Sun Sep 13, starting on air Sep 15",
+          weeks[0]["label"] == "Sep 15" and weeks[1]["label"] == "Sep 20",
+          [w["label"] for w in weeks])
+    check("the one-day bucket after the last full week folds into it (10 weeks, not 11)",
+          len(weeks) == 10 and weeks[-1]["end"] == FLIGHT[1], [w["range_label"] for w in weeks])
+    no_delivery = ra.delivery_weeks(a, None)
+    check("with no delivery file to reconcile, a Monday label still reads as the Sunday week",
+          no_delivery[1]["label"].startswith("Sep 20"), no_delivery[1]["label"])
+    chart = ra.trend_chart_weeks(a, d)[0]
+    check("the highlights chart labels each week by its first day, accruing ones starred",
+          chart[0]["label"] == "Sep 15" and chart[-1]["label"].endswith("*"),
+          [w["label"] for w in chart])
+
+
+def check_peak():
+    print("\nR93 (B1). A peak is read over every mature week")
+    a, d = attribution(), delivery()
+    t = ra.trend_facts(a, d)
+    check("the peak is week six (Oct 18), not the end of the first three-week rise (Oct 4)",
+          t["peak_label"].startswith("Oct 18") and t["peak_week_number"] == 6
+          and t["rising_to_label"].startswith("Oct 4"), (t["peak_label"], t["rising_to_label"]))
+    check("...and it isn't the last week on air", not t["peak_is_last_week_on_air"])
+    meaning = ra.trend_thread(t)["meaning"]
+    check("the trend takeaway never says the last week on air", "last week on air" not in meaning
+          and "Oct 18" in meaning, meaning)
+    check("a drafted 'peaked in the last week on air' is caught",
+          ra.peak_claim_violation("Response peaked in the last week on air (Oct 4–10).", t))
+    check("a drafted peak naming the wrong week is caught",
+          ra.peak_claim_violation("The week of Oct 4–10 marked the peak.", t))
+    check("'rose every week' is caught when the rate dipped before the peak",
+          ra.peak_claim_violation("The rate rose each week to 4.70% by week six.", t))
+    check("the true sentence passes",
+          ra.peak_claim_violation("Response peaked in the week of Oct 18–24.", t) is None)
+
+
+def check_momentum():
+    print("\nR99 (D1). Momentum: weekly rate over daily delivery, a step change as timing")
+    a, d, o = attribution(), delivery(), ott()
+    step = rw.step_change(d.daily_delivery)
+    check("the 1/3 drop on Oct 19 is found, with both levels",
+          step and step["date"] == date(2026, 10, 19) and round(step["before"]) == 32_000
+          and round(step["after"]) == 21_000, step)
+    flat = [(day, 30_000 + (500 if day.day % 2 else -500)) for day, _v in daily()]
+    check("day-to-day wobble is no step", rw.step_change(flat) is None)
+    m = rw.momentum_facts(a, d, o, "wrap")
+    check("the narrative says when, never why",
+          "after daily delivery stepped down" in m["narrative"] and "because" not in m["narrative"]
+          and "due to" not in m["narrative"], m["narrative"])
+    check("retargeting click-through per week rides the same weeks",
+          all(w["ctr"] is not None for w in m["weeks"]) and m["ctr"]["direction"] == "up")
+    check("a monthly report gets no momentum slide",
+          not rw.momentum_applies_to("monthly") and rw.momentum_applies_to("multi_month"))
+
+
+def check_zip_groups():
+    print("\nR95 (C2). ZIP groups: parsed, rolled up, reconciled")
+    g = zg.parse_zip_groups(str(groups_csv()))
+    check("the CSV reads as regions with branch subgroups",
+          g.groups == ["Piedmont", "Coast", "Valley", "Triad"] and g.subgroup_noun == "branch"
+          and g.group_noun == "region", (g.groups, g.group_noun, g.subgroup_noun))
+    a = attribution()
+    roll = zg.group_rollup(g, a.by_zip)
+    check("group totals reconcile exactly with the export's ZIP table",
+          roll["delivered"] == sum(z.delivered_impressions for z in a.by_zip)
+          and roll["attributed"] == sum(z.attributed_impressions for z in a.by_zip))
+    by = {r["group"]: r for r in roll["rows"]}
+    check("a ZIP listed under two groups counts toward the first one only",
+          by["Piedmont"]["delivered"] == 550_000, by["Piedmont"]["delivered"])
+    check("ZIPs in no list land on their own last row", roll["rows"][-1]["outside"]
+          and roll["rows"][-1]["delivered"] == 90_000, roll["rows"][-1])
+    subs = {s["subgroup"]: s for grp in zg.subgroup_rollup(g, a.by_zip) for s in grp["subgroups"]}
+    check("a ZIP shared by two branches counts toward both",
+          subs["Beach"]["delivered"] == 200_000 + 250_000, subs["Beach"]["delivered"])
+    facts = rw.region_performance_facts(a, g)
+    check("the rollup is sorted by rate and its footnote says campaigns are combined",
+          [r["group"] for r in facts["rows"]][0] == "Piedmont" and "combine all campaigns"
+          in facts["footnote"], (facts["rows"][0]["group"], facts["footnote"]))
+    per = rw.region_performance_facts(a, g, campaign_attributions=[("Retail", a), ("Commercial", a)])
+    check("one export per campaign: a rollup per campaign, and the footnote changes",
+          len(per["per_campaign"]) == 2 and "one table per campaign" in per["footnote"])
+    check("no ZIP-group file: no rollup", rw.region_performance_facts(a, None) is None)
+    bad = TMP / "bad.csv"
+    bad.write_text("Name,City\nA,B\n", encoding="utf-8")
+    try:
+        zg.parse_zip_groups(str(bad))
+        check("a file with no ZIP column is refused with a reason", False)
+    except zg.ZipGroupParseError as exc:
+        check("a file with no ZIP column is refused with a reason", "ZIP" in str(exc), exc)
+
+
+def check_region_delivery():
+    print("\nR96 (C1). Delivery by region, one table per campaign")
+    a, d = attribution(), delivery()
+    tables = rw.region_delivery_tables(d, a, None)
+    check("two campaigns, two tables, each with its own geo lines",
+          len(tables) == 2 and {len(t["rows"]) for t in tables} == {2, 3}, [t["title"] for t in tables])
+    t = next(t for t in tables if len(t["rows"]) == 3)
+    check("a total row whose frequency is delivered / households",
+          t["total"]["delivered"] == 510_000 and abs(t["total"]["frequency"] - 510_000 / 150_000) < 1e-9)
+    tiers = next(t for t in tables if len(t["rows"]) == 2)
+    check("priority lines read as tiers, hyphenated",
+          tiers["row_noun"] == "Tier" and tiers["rows"][0]["geo"] == "High-priority regions",
+          tiers["rows"])
+    many = copy.deepcopy(d)
+    many.campaign_lines += [dict(l, name=l["name"] + " B") for l in d.campaign_lines]
+    check("more than two campaigns keep the geography table", not rw.region_delivery_applies(many))
+    one = copy.deepcopy(d)
+    for l in one.campaign_lines:
+        l["geo"] = ""
+    check("no geo lines: no region tables", not rw.region_delivery_applies(one))
+
+
+def check_roadmap_and_whats_next():
+    print("\nR94/R100 (A, D2, D3). What's next never blocks; a wrap-up carries a roadmap")
+    import app
+    a, d, o = attribution(), delivery(), ott()
+    facts = ra.build_facts_payload(a, d, goals=[], ott=o, report_type="wrap")
+    cands = facts["wrapup"]["roadmap"]["candidates"]
+    ids = [c["id"] for c in cands]
+    check("candidates: steady pacing, ZIP groups, banner refresh, conversion tagging",
+          ids == ["steady_pacing", "zip_groups", "retargeting_refresh", "conversion_tagging"], ids)
+    nothing = {"threads": [{"head": "A", "anchor": "signal", "finding": "x", "meaning": "y",
+                            "action": None}]}
+    out = app.report_whats_next(nothing, facts, typed=[])
+    check("a draft with every action null still gets a roadmap (the bug A report)",
+          len(out["roadmap_cards"]) == 4 and len(out["items"]) == 4 and not out["notes"], out)
+    drafted = {"roadmap": [{"id": "zip_groups", "headline": "Weight ZIPs toward response",
+                            "why": "12 ZIPs did 99%.", "how": "Two groups."}]}
+    out = app.report_whats_next(drafted, facts)
+    check("a drafted card keeps its wording, but a figure it invented reverts to the computed WHY",
+          out["roadmap_cards"][0]["headline"] == "Weight ZIPs toward response"
+          and out["roadmap_cards"][0]["why"] == cands[1]["why"] and out["notes"], out)
+    monthly = ra.build_facts_payload(a, d, goals=[], ott=o, report_type="monthly")
+    out = app.report_whats_next(nothing, monthly)
+    check("a non-wrap report with nothing drafted: no items, one review note",
+          out["items"] == [] and out["notes"] == [app.NO_WHATS_NEXT_NOTE], out)
+    check("typed lines always win", app.report_whats_next(nothing, facts, ["Mine"])["items"] == ["Mine"])
+    plain = ra.build_facts_payload(a, None, goals=[], report_type="wrap")
+    ids = [c["id"] for c in plain["wrapup"]["roadmap"]["candidates"]]
+    check("without delivery or retargeting files, only the moves the data supports",
+          "steady_pacing" not in ids and "retargeting_refresh" not in ids, ids)
+
+
+def check_banner_sets():
+    print("\nR101 (E2). Retargeting banner sets")
+    sets = rw.banner_sets(ott(), "Example Bank")
+    labels = {s["label"]: s for s in sets}
+    check("creatives group by campaign and version suffix (v2 and v2-1 are one set)",
+          set(labels) == {"Commercial, original", "Commercial, v2", "Retail"}
+          and labels["Commercial, v2"]["impressions"] == 400_000, list(labels))
+    contrast = rw.banner_set_contrast(sets)
+    check("the v2 set out-clicks the original by 2x", contrast and contrast["strong"]["label"] ==
+          "Commercial, v2" and abs(contrast["multiple"] - 2) < 0.01, contrast)
+
+
+def check_small_counts_and_dashes():
+    print("\nR97 (B8, B9). Small counts never lead; no em dashes")
+    import app
+    a, d = attribution(confirmations=17), delivery()
+    facts = ra.build_facts_payload(a, d, goals=[], report_type="wrap")
+    draft = {"threads": [{"head": "Visitors Reached Confirmation Pages", "kind": "confirmation",
+                          "protected": True, "anchor": "goal", "finding": "17 visitors confirmed.",
+                          "meaning": "Visitors are completing actions — a good sign.",
+                          "action": None},
+                         {"head": "Offers Drew Visitors", "anchor": "signal",
+                          "finding": "3,100 visitors viewed the business offer.",
+                          "meaning": "The offers did the work.", "action": None}],
+             "zip_narrative": "Palmyra led — by far."}
+    out = app._wrapup_draft_rules(draft, facts)
+    first = out["threads"][0]
+    check("a 17-visitor confirmation thread is never the lead",
+          first["head"] == "Offers Drew Visitors" and out["threads"][1]["kind"] == "confirmation",
+          out["threads"])
+    check("...but keeps its highlight and takeaway line (St. James: always a highlight)",
+          out["threads"][1]["finding"] and out["threads"][1]["meaning"])
+    hi, _ta, _wn = ra.distribute_threads(out["threads"])
+    check("...so the first highlight is the other thread", hi[0][0] == "Offers Drew Visitors", hi)
+    check("no em dash survives in a thread or a narrative",
+          "—" not in str(out), out["zip_narrative"])
+    check("no_em_dashes reads a spaced dash as a comma",
+          rw.no_em_dashes("A — B") == "A, B")
+    big = ra.build_facts_payload(attribution(confirmations=60), d, goals=[], report_type="wrap")
+    out = app._wrapup_draft_rules(draft, big)
+    check("60 confirmation visitors keep the lead", out["threads"][0]["kind"] == "confirmation")
+
+
+def check_basis_note_and_tiles():
+    print("\nR98 (B2, B6, E3). Footnote threshold, geography tile, combined impressions")
+    a, d = attribution(), delivery()
+    check("a 1-impression difference gets no impression-basis footnote",
+          ra.impression_basis_note(a, d, "delivery") is None)
+    far = copy.deepcopy(d)
+    far.delivered_impressions = int(a.delivered_impressions * 1.02)
+    check("a 2% difference still does", ra.impression_basis_note(a, far, "delivery"))
+    g = zg.parse_zip_groups(str(groups_csv()))
+    check("ZIP groups name the tile in branches and regions",
+          rw.geography_tile_label(g, d) == "6 branches · 4 regions", rw.geography_tile_label(g, d))
+    check("without them, the delivery file's Zip Option lines, priority tiers apart",
+          rw.geography_tile_label(None, d) == "3 ZIP regions · 2 priority tiers",
+          rw.geography_tile_label(None, d))
+    combined = ra.retargeting_combined_impressions(d.delivered_impressions, ott())
+    check("the impressions tile adds retargeting, the split as its label",
+          combined["total"] == d.delivered_impressions + 1_100_000
+          and combined["label"].endswith("streaming TV + 1,100,000 retargeting"), combined)
+
+
+def check_deck():
+    print("\nThe wrap-up deck (R93-R101 together)")
+    if not TEMPLATE.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    from pptx import Presentation
+    import slide_map
+    a, d, o = attribution(), delivery(), ott()
+    g = zg.parse_zip_groups(str(groups_csv()))
+    out = TMP / "wrap.pptx"
+    _, warnings = ra.build_report_deck(str(TEMPLATE), a, d, str(out), client_name="Example Bank",
+                                       goals_bullets=[], whats_next_bullets=[], ott=o,
+                                       report_type="wrap", zip_group_map=zg.to_dict(g))
+    prs = Presentation(str(out))
+    keys = [slide_map.notes_key(s) for s in prs.slides]
+    check("the story order: momentum after highlights, regions after delivery, roadmap last",
+          keys.index("report:momentum") == keys.index("report:highlights") + 1
+          and keys.index("report:delivery_by_region") < keys.index("report:region_performance")
+          < keys.index("report:branch_response") and keys[-2:] == ["report:takeaways",
+                                                                   "report:roadmap"], keys)
+    check("the geography breakdown and the DMA breakdown give way to the client's regions",
+          "report:delivery_breakdown" not in keys and "report:attribution_breakdown" not in keys)
+    texts = {k: " ".join(sh.text_frame.text for sh in s.shapes if sh.has_text_frame)
+             for k, s in zip(keys, prs.slides)}
+    check("the cover says wrap-up and names the branches and regions",
+          "CAMPAIGN WRAP-UP" in texts["report:recap"] and "6 branches · 4 regions" in texts["report:recap"])
+    check("the takeaways slide is takeaways alone; the roadmap has four numbered cards",
+          "WHAT'S NEXT" not in texts["report:takeaways"] and "Key Takeaways" in texts["report:takeaways"]
+          and all(f"Roadmap{w}" in {sh.name for sh in prs.slides[-1].shapes}
+                  for w in ("Head1", "Head4", "Why1", "How4")), texts["report:takeaways"][:200])
+    sizes = [run.font.size.pt for s in prs.slides for sh in s.shapes if sh.has_table
+             for r in sh.table.rows for c in r.cells for p in c.text_frame.paragraphs
+             for run in p.runs if run.font.size is not None and run.text.strip()]
+    check("no table text below 9pt (B3)", sizes and min(sizes) >= 9, min(sizes) if sizes else None)
+    notes = [sh.text_frame.text for s in prs.slides for sh in s.shapes if sh.name == "ImpressionBasisNote"]
+    check("no 'differs' footnote for a 1-impression difference (B2)",
+          not any("differs" in n for n in notes), notes)
+    sentences = {k: " ".join(sh.text_frame.text for sh in s.shapes if sh.has_text_frame
+                             and not sh.text_frame.text.isupper())
+                 for k, s in zip(keys, prs.slides)}
+    check("no em dash in any sentence (B9; an all-caps section header keeps the template's)",
+          not any("—" in t for t in sentences.values()),
+          [k for k, t in sentences.items() if "—" in t])
+    check("no warning from the fill", not warnings, warnings)
+    # D4: the series' last report counted the business offer lower.
+    earlier = attribution()
+    earlier.by_url = {u: max(1, v - 400) for u, v in earlier.by_url.items()}
+    prior = ra.period_facts_for_report(earlier)
+    prior["period_end"] = "2026-10-31"
+    series = TMP / "series.pptx"
+    ra.build_report_deck(str(TEMPLATE), a, d, str(series), client_name="Example Bank",
+                         goals_bullets=[], whats_next_bullets=[], ott=o, report_type="wrap",
+                         series_period_facts=[prior])
+    sp = Presentation(str(series))
+    kp = sp.slides[[slide_map.notes_key(s) for s in sp.slides].index("report:key_pages")]
+    kp_text = " ".join(c.text_frame.text for sh in kp.shapes if sh.has_table
+                       for r in sh.table.rows for c in r.cells)
+    check("a report in a series says the offer page is up from the last report's count (D4)",
+          "Up from 2,700 through October" in kp_text, kp_text[:400])
+    monthly = TMP / "monthly.pptx"
+    ra.build_report_deck(str(TEMPLATE), a, d, str(monthly), client_name="Example Bank",
+                         goals_bullets=[], whats_next_bullets=[], ott=o, report_type="monthly")
+    mk = [slide_map.notes_key(s) for s in Presentation(str(monthly)).slides]
+    tk = Presentation(str(monthly)).slides[mk.index("report:takeaways")]
+    check("a monthly report with no what's next builds, its panel omitted (bug A)",
+          "report:roadmap" not in mk and "report:momentum" not in mk
+          and not any(sh.name == "WhatsNextBullets" for sh in tk.shapes), mk)
+
+
+def main():
+    check_week_labels()
+    check_peak()
+    check_momentum()
+    check_zip_groups()
+    check_region_delivery()
+    check_roadmap_and_whats_next()
+    check_banner_sets()
+    check_small_counts_and_dashes()
+    check_basis_note_and_tiles()
+    check_deck()
+    print(f"\n{'FAILED: ' + str(len(failures)) if failures else 'All checks passed.'}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

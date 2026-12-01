@@ -134,3 +134,8 @@ tests/fixtures/burch/
 # hand-revised decks (2026-11-23). Local only; CI uses
 # tests/test_college_report_fixes.py's synthetic QA-TEST client.
 tests/fixtures/college/
+
+# Wrap-up bank report fixtures: a real client's three exports, IO, prior
+# report and the hand-revised wrap-up deck (2026-11-30). Local only; CI uses
+# tests/test_wrapup_report.py's synthetic versions.
+tests/fixtures/wrap_bank/

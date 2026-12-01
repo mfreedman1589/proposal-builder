@@ -330,7 +330,11 @@ def render_trend_chart(weeks, width_emu, height_emu, flights=None, compact=False
         pct = v * 100
         return f"{pct:.0f}%" if abs(pct - round(pct)) < 1e-9 else f"{pct:.1f}%"
 
-    axis_w = 0 if compact else max(draw.textlength(pct_text(t), font=small) for t in ticks) + 8
+    # Up to a dozen weeks, each point carries its own value and the y-axis
+    # goes (wrap-up review, 2026-11-30): the labels say what the axis did.
+    labelled = not compact and len(on_air) <= 12
+    axis_w = 0 if compact or labelled else max(draw.textlength(pct_text(t), font=small)
+                                              for t in ticks) + 8
     flight_band_h = (font_size + 6) if flights else 0
     top_margin = flight_band_h + font_size // 2 + 2
     bottom_margin = (font_size + 6) if compact else (font_size * 2 + 10)
@@ -346,7 +350,7 @@ def render_trend_chart(weeks, width_emu, height_emu, flights=None, compact=False
     def y_of(v):
         return plot_bottom - (v / top_value) * plot_h
 
-    if not compact:
+    if not compact and not labelled:
         for t in ticks:
             y = y_of(t)
             draw.line([(axis_w, y), (width_px - 2, y)], fill=grid, width=1)
@@ -371,7 +375,7 @@ def render_trend_chart(weeks, width_emu, height_emu, flights=None, compact=False
             draw.line([(max(x0, left), plot_bottom - max(0, left - x0)),
                        (min(x0 + plot_h, right), plot_bottom - min(plot_h, right - x0))],
                       fill=dark_fill, width=2)
-        if not compact:
+        if not compact and not labelled:
             draw.text(((left + right) / 2, plot_top + font_size // 2), "Still accruing",
                       font=small, fill=muted, anchor="mm")
 
@@ -395,6 +399,16 @@ def render_trend_chart(weeks, width_emu, height_emu, flights=None, compact=False
                              outline=color, width=2, fill=(255, 255, 255, 255))
             else:
                 draw.ellipse([x - radius, y - radius, x + radius, y + radius], fill=color)
+    if labelled:
+        last_i = max(i for i, w in enumerate(weeks) if not w.get("dark"))
+        for i, w in enumerate(weeks):
+            if w.get("dark") or w.get("attributed_rate") is None:
+                continue
+            x, y = x_of(i), y_of(w["attributed_rate"])
+            below = i == last_i and w.get("accruing")
+            draw.text((x, y + radius + 5 if below else y - radius - 5),
+                      _pct_label(w["attributed_rate"]), font=small, fill=color,
+                      anchor="ma" if below else "md")
     if compact:
         last_i = max(i for i, w in enumerate(weeks) if not w.get("dark"))
         x, y = x_of(last_i), y_of(weeks[last_i]["attributed_rate"])
@@ -431,7 +445,7 @@ def render_trend_chart(weeks, width_emu, height_emu, flights=None, compact=False
 
 
 def render_zip_map(zip_values, width_emu, height_emu, legend_title="Attributed rate",
-                   targeted_zips=None):
+                   targeted_zips=None, value_format=None):
     """The zip slide's choropleth -- zips shaded by attributed rate,
     quantile-binned, via targeting_map.render_choropleth.
 
@@ -456,4 +470,254 @@ def render_zip_map(zip_values, width_emu, height_emu, legend_title="Attributed r
     width_px, height_px = region_pixels(width_emu, height_emu)
     return targeting_map.render_choropleth(
         zip_values, width_px=width_px, height_px=height_px, legend_title=legend_title,
-        targeted_zips=targeted_zips)
+        targeted_zips=targeted_zips, value_format=value_format)
+
+
+# ---------------------------------------------------------------------------
+# Wrap-up charts (wrap-up bank review, 2026-11-30)
+# ---------------------------------------------------------------------------
+_LAVENDER = (153, 153, 255, 255)
+_LAVENDER_SOFT = (200, 200, 240, 255)
+
+
+def _pct_label(fraction):
+    v = (fraction or 0.0) * 100
+    return f"{v:.2f}%" if v < 1 else f"{v:.1f}%"
+
+
+def _png(img):
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _k(n):
+    n = float(n or 0)
+    return f"{n / 1000:.1f}K" if n >= 1000 else f"{n:.0f}"
+
+
+def _dashed_line(draw, start, end, fill, width=3, dash=10, gap=8):
+    import math
+    (x0, y0), (x1, y1) = start, end
+    length = math.hypot(x1 - x0, y1 - y0) or 1
+    step = dash + gap
+    for k in range(int(length // step) + 1):
+        a = k * step / length
+        if a >= 1:
+            break
+        b = min(1.0, (k * step + dash) / length)
+        draw.line([(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a),
+                   (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b)], fill=fill, width=width)
+
+
+def _rotated_text(img, xy, text, font, fill, angle=35):
+    """Text drawn at `angle` degrees with its END at `xy` (an x-axis label
+    under a bar)."""
+    probe = ImageDraw.Draw(img)
+    w = int(probe.textlength(text, font=font)) + 4
+    h = int(font.size * 1.4) + 4
+    tile = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(tile).text((0, h / 2), text, font=font, fill=fill, anchor="lm")
+    rotated = tile.rotate(angle, expand=True, resample=Image.BICUBIC)
+    x, y = xy
+    img.alpha_composite(rotated, (max(0, int(x - rotated.width)), int(y)))
+
+
+def render_momentum_chart(weeks, width_emu, height_emu, step=None):
+    """The momentum slide's left chart: the weekly attributed rate as a line
+    (each point labelled; a still-accruing week an open point reached by a
+    dashed segment) over bars of average daily impressions, with "About
+    32.4K impressions a day" over each side of a delivery step. `weeks` is
+    report_wrapup.wrap_weeks' list. None with fewer than 2 rated weeks."""
+    rated = [w for w in weeks if w.get("rate") is not None]
+    if len(rated) < 2:
+        return None
+    width_px, height_px = region_pixels(width_emu, height_emu)
+    img = Image.new("RGBA", (width_px, height_px), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    font = _font(max(18, min(30, int(height_px * 0.052))))
+    small = _font(max(16, min(26, int(height_px * 0.046))))
+    n = len(weeks)
+    legend_h = int(height_px * 0.10)
+    label_h = int(height_px * 0.08)
+    axis_y = height_px - legend_h - label_h
+    bars_h = int(axis_y * 0.36)
+    line_top, line_bottom = int(height_px * 0.09), int(axis_y * 0.50)
+    slot = width_px / n
+    xs = [slot * i + slot / 2 for i in range(n)]
+    peak_avg = max((w.get("avg_daily") or 0) for w in weeks) or 1
+    for x, w in zip(xs, weeks):
+        if w.get("avg_daily"):
+            h = bars_h * (w["avg_daily"] / peak_avg)
+            draw.rectangle([x - slot * 0.31, axis_y - h, x + slot * 0.31, axis_y],
+                           fill=_LAVENDER_SOFT)
+    draw.line([(0, axis_y), (width_px, axis_y)], fill=_GRID_COLOR, width=2)
+    if step:
+        split = next((i for i, w in enumerate(weeks) if w["end"] >= step["date"]), None)
+        if split:
+            for lo, hi, level in ((0, split, step["before"]), (split, n, step["after"])):
+                seg = [w for w in weeks[lo:hi] if w.get("avg_daily")]
+                if not seg:
+                    continue
+                top = axis_y - bars_h * (max(w["avg_daily"] for w in seg) / peak_avg)
+                cx = (xs[lo] + xs[hi - 1]) / 2
+                draw.text((cx, top - 8), f"About {_k(level)} impressions a day", font=small,
+                          fill=_MUTED, anchor="md")
+    hi_rate = max(w["rate"] for w in rated)
+    lo_rate = min(w["rate"] for w in rated)
+    span = (hi_rate - lo_rate) or hi_rate or 1
+
+    def y_of(v):
+        return line_bottom - (v - lo_rate) / span * (line_bottom - line_top)
+
+    points = [(xs[i], y_of(w["rate"]), w) for i, w in enumerate(weeks) if w.get("rate") is not None]
+    for (x0, y0, _w0), (x1, y1, w1) in zip(points, points[1:]):
+        if w1.get("accruing"):
+            _dashed_line(draw, (x0, y0), (x1, y1), _BAR_COLOR, width=4)
+        else:
+            draw.line([(x0, y0), (x1, y1)], fill=_BAR_COLOR, width=4)
+    r = max(6, int(height_px * 0.011))
+    for i, (x, y, w) in enumerate(points):
+        if w.get("accruing"):
+            draw.ellipse([x - r, y - r, x + r, y + r], outline=_BAR_COLOR, width=3,
+                         fill=(255, 255, 255, 255))
+        else:
+            draw.ellipse([x - r, y - r, x + r, y + r], fill=_BAR_COLOR)
+        below = i == len(points) - 1 and w.get("accruing")
+        draw.text((x, y + r + 6 if below else y - r - 6), _pct_label(w["rate"]), font=font,
+                  fill=_BAR_COLOR, anchor="ma" if below else "md")
+    for x, w in zip(xs, weeks):
+        draw.text((x, axis_y + 8), w["label"] + ("*" if w.get("accruing") else ""), font=small,
+                  fill=_MUTED, anchor="ma")
+    y = height_px - legend_h / 2
+    items = [("line", "Attributed rate"), ("bar", "Average daily impressions")]
+    total = sum(60 + draw.textlength(t, font=small) + 50 for _kind, t in items)
+    x = (width_px - total) / 2
+    for kind, text in items:
+        if kind == "line":
+            draw.line([(x, y), (x + 44, y)], fill=_BAR_COLOR, width=4)
+            draw.ellipse([x + 16, y - 6, x + 28, y + 6], fill=_BAR_COLOR)
+        else:
+            draw.rectangle([x + 6, y - 10, x + 38, y + 10], fill=_LAVENDER_SOFT)
+        draw.text((x + 56, y), text, font=small, fill=_MUTED, anchor="lm")
+        x += 60 + draw.textlength(text, font=small) + 50
+    return _png(img)
+
+
+def render_week_bars(labels, values, width_emu, height_emu, emphasis=None, rotate=False):
+    """Vertical bars, one per week, each labelled with its value as a
+    percent. `emphasis` is one bool per bar: True draws it navy, False
+    lavender (the weeks after a delivery step). `rotate` slants the x labels
+    for a narrow chart. None with nothing to draw."""
+    pairs = [(l, v) for l, v in zip(labels, values) if v is not None]
+    if len(pairs) < 2:
+        return None
+    width_px, height_px = region_pixels(width_emu, height_emu)
+    img = Image.new("RGBA", (width_px, height_px), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    font = _font(max(16, min(30, int(height_px * 0.065))))
+    n = len(labels)
+    label_h = int(height_px * (0.24 if rotate else 0.11))
+    axis_y = height_px - label_h
+    top_pad = int(font.size * 1.6)
+    peak = max(v for _l, v in pairs) or 1
+    slot = width_px / n
+    for i, (label, value) in enumerate(zip(labels, values)):
+        x = slot * i + slot / 2
+        if value is not None:
+            h = (axis_y - top_pad) * (value / peak)
+            color = _BAR_COLOR if (emphasis and emphasis[i]) else _LAVENDER
+            draw.rectangle([x - slot * 0.3, axis_y - h, x + slot * 0.3, axis_y], fill=color)
+            draw.text((x, axis_y - h - 6), _pct_label(value), font=font, fill=_BAR_COLOR,
+                      anchor="md")
+        if rotate:
+            _rotated_text(img, (x + font.size * 0.3, axis_y + 6), _txt(label), font, _MUTED)
+        else:
+            draw.text((x, axis_y + 8), _txt(label), font=font, fill=_MUTED, anchor="ma")
+    draw.line([(0, axis_y), (width_px, axis_y)], fill=_GRID_COLOR, width=2)
+    return _png(img)
+
+
+def render_group_bars(groups, campaign_rate, width_emu, height_emu):
+    """Attributed rate by subgroup, bars grouped under their group's name
+    (a rule over each group), sorted within a group by rate; a dashed line
+    at the campaign rate, labelled. Bars at or above the campaign rate are
+    navy, below it lavender. A bar more than twice the third-highest rate
+    is cut short with a break mark (the caller's footnote says so).
+    `groups` is zip_groups.subgroup_rollup's list. (png, shortened names)."""
+    bars = [(g["group"], s) for g in groups for s in g["subgroups"]]
+    if len(bars) < 3:
+        return None, []
+    width_px, height_px = region_pixels(width_emu, height_emu)
+    img = Image.new("RGBA", (width_px, height_px), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    gap = 1.0
+    n_slots = len(bars) + (len(groups) - 1) * gap
+    slot = width_px / n_slots
+    font = _font(max(14, min(26, int(height_px * 0.05))))
+    # A bar's value label is never wider than its slot.
+    value_font = _font(max(12, min(font.size, int(slot * 0.42))))
+    header_h = int(font.size * 2.4)
+    label_h = int(height_px * 0.30)
+    axis_y = height_px - label_h
+    top = header_h + int(font.size * 1.8)
+    rates = sorted((s["rate"] for _g, s in bars), reverse=True)
+    cap = rates[2] * 2 if len(rates) >= 3 and rates[0] > rates[2] * 2 else rates[0]
+    scale_top = (cap * 1.08) or 1
+    shortened = []
+
+    def y_of(v):
+        return axis_y - (axis_y - top) * min(v, scale_top) / scale_top
+
+    x = 0.0
+    for gi, g in enumerate(groups):
+        start_x = x
+        for s in g["subgroups"]:
+            cx = x + slot / 2
+            v = s["rate"]
+            y = y_of(min(v, cap))
+            above = v >= campaign_rate
+            draw.rectangle([cx - slot * 0.32, y, cx + slot * 0.32, axis_y],
+                           fill=_BAR_COLOR if above else _LAVENDER)
+            if v > cap:
+                shortened.append(s["subgroup"])
+                by = y + (axis_y - y) * 0.2
+                draw.polygon([(cx - slot * 0.42, by + 6), (cx + slot * 0.42, by - 10),
+                              (cx + slot * 0.42, by - 2), (cx - slot * 0.42, by + 14)],
+                             fill=(255, 255, 255, 255))
+            draw.text((cx, y - 6), _pct_label(v), font=value_font,
+                      fill=_BAR_COLOR if above else _MUTED, anchor="md")
+            # Rotated 35 degrees, a label longer than the band under the
+            # axis can hold is cut short rather than run off the image.
+            max_label = (label_h - 8) / 0.574 - font.size
+            _rotated_text(img, (cx + font.size * 0.5, axis_y + 4),
+                          _truncate_label(draw, _txt(s["subgroup"]), font, max_label), font,
+                          _BAR_COLOR)
+            x += slot
+        end_x = x
+        draw.line([(start_x + slot * 0.1, header_h - 2), (end_x - slot * 0.1, header_h - 2)],
+                  fill=_LAVENDER, width=2)
+        # The group's name over its bars: on one line when it fits the
+        # group's span (plus the gaps either side), else on two.
+        room = end_x - start_x + slot * gap * 0.9
+        name = _txt(g["group"]).upper()
+        lines = [name]
+        if draw.textlength(name, font=font) > room and " " in name:
+            words = name.split()
+            half = max(1, len(words) // 2)
+            lines = [" ".join(words[:half]), " ".join(words[half:])]
+        for k, text in enumerate(reversed(lines)):
+            text = _truncate_label(draw, text, font, room)
+            half = draw.textlength(text, font=font) / 2
+            cx = min(max((start_x + end_x) / 2, half + 2), width_px - half - 2)
+            draw.text((cx, header_h - 10 - k * (font.size + 2)), text, font=font,
+                      fill=_LAVENDER, anchor="md")
+        if gi < len(groups) - 1:
+            x += slot * gap
+    draw.line([(0, axis_y), (width_px, axis_y)], fill=_GRID_COLOR, width=2)
+    if campaign_rate:
+        y = y_of(campaign_rate)
+        _dashed_line(draw, (0, y), (width_px, y), _MUTED, width=2, dash=8, gap=6)
+        draw.text((width_px - 4, y - 6), f"Campaign rate {campaign_rate * 100:.2f}%", font=font,
+                  fill=_MUTED, anchor="rd")
+    return _png(img), shortened

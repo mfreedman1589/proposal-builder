@@ -821,6 +821,13 @@ PRECHANGE_ALLOWED_CHANGES = {
     "Herndon": "Chantilly",
     "Leesburg": "Ashburn",
     "Vienna": "McLean",
+    # The breakdown slide names its dimension and leads with the finding
+    # (wrap-up bank review, 2026-11-30, B5).
+    "ATTRIBUTED RATE BY DIMENSION": "ATTRIBUTED RATE BY AUDIENCE",
+    "HOW THE DIMENSIONS COMPARE": "AUDIENCES, HIGHEST RATE FIRST",
+    "Attribution broke out by audience -- 6.14% overall attributed rate.":
+        "Ford Intenders led the audiences at a 6.62% attributed rate; Make Lincoln trailed at "
+        "4.95%.",
 }
 # ...and the one in-sentence change: Look-to-Book is a rate, not a speed
 # (Matt, 2026-10-27), so the new-vs-used sentence and its payload key changed.

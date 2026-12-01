@@ -1595,9 +1595,13 @@ def _parse_campaign_lines(wb, index, result):
             continue
         impressions = _clean_int(row.get("campaign total impressions"))
         segment = next((s for s in named if s.lower() in name.lower()), None)
+        geo = strip_zip_option_prefix(row.get("geo")) if row.get("geo") not in (None, "-") else ""
         lines.append({"name": name, "segment": segment, "impressions": impressions,
                       "households": _clean_int(row.get("campaign total uniques")) or None,
-                      "frequency": _clean_float(row.get("campaign frequency")) or None})
+                      "frequency": _clean_float(row.get("campaign frequency")) or None,
+                      # wrap-up bank review (2026-11-30): the line's own geo and its
+                      # VCR, for the per-campaign region delivery table.
+                      "geo": geo, "vcr": result.geo_vcr.get(geo) if geo else None})
     taken = {line["segment"] for line in lines if line["segment"]}
     for line in lines:
         if line["segment"] is None:
@@ -1753,6 +1757,7 @@ _OTT_AD_SIZE = ("ad size", "impressions", "clicks", "ctr")
 _OTT_SCREEN = ("clicks", "screen")
 _OTT_BLENDED = ("blended impressions", "uniques", "blended frequency")
 _OTT_CREATIVE_PREVIEW = ("ad", "preview", "impressions", "clicks", "ctr")
+_OTT_DAILY = ("date", "impressions", "clicks", "ctr")
 
 # Plain-English IAB names, per Matt's own spec -- the export only ever
 # carries the bare WxH string.
@@ -1773,6 +1778,7 @@ class OTTCreativeRow:
     impressions: int
     clicks: int
     ctr: float
+    campaign: str = ""      # the creative's own campaign line (names its RFPID)
 
 
 @dataclass
@@ -1823,6 +1829,9 @@ class OTTRetargetingExport:
     # campaign-detail tab, de-duplicated by name. The multi-audience slide
     # ties a line to its audience through the RFPID.
     campaign_lines: list = field(default_factory=list)
+    # [(date, impressions, clicks)] -- the CAMPAIGN SUMMARY tab's daily rows,
+    # days with no impressions dropped (wrap-up review: weekly click-through).
+    daily: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
 
 
@@ -1973,6 +1982,7 @@ def parse_ott_retargeting_export(path, source_name=None):
                 impressions=_clean_int(row.get("impressions")),
                 clicks=_clean_int(row.get("clicks")),
                 ctr=_clean_float(row.get("ctr")),
+                campaign=str(row.get("campaign name") or "").strip(),
             ))
     result.by_creative = creative_rows
     result.creative_groups = _group_ott_creatives(creative_rows)
@@ -2017,5 +2027,15 @@ def parse_ott_retargeting_export(path, source_name=None):
             result.campaign_lines.append({
                 "name": name, "rfpid": f"RFPID-{match.group(1)}", "impressions": impressions,
                 "clicks": clicks, "ctr": clicks / impressions if impressions else 0.0})
+
+    ws = _find_one(index, _OTT_DAILY)
+    if ws is not None:
+        for row in _sheet_rows(ws):
+            day = row.get("date")
+            day = day.date() if hasattr(day, "date") else day
+            impressions = _clean_int(row.get("impressions"))
+            if isinstance(day, date) and impressions:
+                result.daily.append((day, impressions, _clean_int(row.get("clicks"))))
+        result.daily.sort()
 
     return result

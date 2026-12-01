@@ -52,6 +52,8 @@ import notes_file_import
 import page_stages
 import polk_import
 import report_assembly
+import report_wrapup
+import zip_groups as zip_groups_module
 import slide_map
 import targeting_groups as tg
 import targeting_map
@@ -3405,6 +3407,49 @@ def call_claude_redraft(notes, previous_draft, clarifications, on_attempt=None):
     return {**previous_draft, **revised}, None
 
 
+def attr_wrapup_prompt_rules(facts_payload):
+    """{"schema", "rules"}: the drafting prompt's wrap-up section (wrap-up
+    bank review, 2026-11-30) and the writing rules every report carries --
+    no em dash, small counts never lead, a peak is the computed peak. The
+    roadmap schema key appears only for a wrap-up with candidates."""
+    wrap = (facts_payload.get("wrapup") or {})
+    candidates = ((wrap.get("roadmap") or {}).get("candidates")) or []
+    small = facts_payload.get("small_count_min") or report_wrapup.SMALL_COUNT_MIN
+    rules = [
+        "**Writing rules for every field:** write commas, colons or a new sentence where "
+        "another writer might reach for a dash; the deck uses no em dashes. "
+        f"**A count under {small} (a handful of confirmation-page visitors, a page's few "
+        "visitors) can support a takeaway line but never the FIRST thread, never a thread's "
+        "head, and never the report's lead.** **The peak week is facts.trend.peak_label: a "
+        "sentence about when response peaked names that week, and says \"the last week on "
+        "air\" only when facts.trend.peak_is_last_week_on_air is true.**"]
+    schema = ""
+    if wrap.get("weekly_momentum"):
+        rules.append(
+            "**Momentum (facts.wrapup.weekly_momentum):** the weekly attributed rate with the "
+            "average daily delivery behind it. A delivery step change is TIMING, never a cause: "
+            "\"after daily delivery stepped down\", never \"because\" or \"due to\". A week "
+            "marked still_accruing is never a decline.")
+    if wrap.get("regions") or wrap.get("branch_areas"):
+        rules.append(
+            "**Regions (facts.wrapup.regions, .branch_areas) are the client's own ZIP groups**: "
+            "when present, geography threads and the zip narrative talk in these regions, not "
+            "DMA markets, citing only their own figures.")
+    if candidates:
+        schema = ',\n "roadmap": [{"id": "one candidate id from facts.wrapup.roadmap.candidates", "headline": "an action, 4-9 words", "why": "the evidence, citing only that candidate\'s own figures", "how": "the concrete step"}]'
+        rules.append(
+            "**This is a WRAP-UP report: the last slide is a Roadmap for the next flight.** "
+            "\"roadmap\" holds one card per candidate in facts.wrapup.roadmap.candidates that "
+            "you judge worth doing, most important first (3-4 when there are that many; every "
+            "candidate is already a real, rule-checked move). Keep each card's id. You may "
+            "reword its headline, why and how, but WHY cites only the numbers in that "
+            "candidate's own text and facts, and HOW stays the same move. Never add a card "
+            "that isn't a candidate, never recommend a product already bought, never a daypart "
+            "or publisher change. A thread's \"action\" may stay null on a wrap-up: the roadmap "
+            "carries what's next.")
+    return {"schema": schema, "rules": "\n\n".join(rules)}
+
+
 def build_attr_draft_prompt(facts_payload):
     """The whole ATTRIBUTION_REPORT_PLAN.md Phase 4 prompt (rewritten for the
     Highlights/Takeaways rework -- see its dated section there). `facts_
@@ -3431,6 +3476,7 @@ def build_attr_draft_prompt(facts_payload):
         tile_values.append(f"cost per site visitor (${cpv_facts['ctv_per_visit']:,.2f})")
     tile_values_text = "; ".join(tile_values)
     conversion_definition = facts_payload.get("conversion_definition")
+    wrap_rules = attr_wrapup_prompt_rules(facts_payload)
     return f"""You are writing the narrative content for a client-facing Premion CTV/OTT attribution report deck. Return ONLY valid JSON -- no markdown fences, no preamble, no explanation, just the JSON object -- matching the schema below.
 
 **Facts-only contract, and it is the most important rule here: every number you write -- a count, a percentage, a dollar figure -- must be one that already appears in the "Computed facts" JSON below, or a straightforward rounding of one (e.g. a fraction of 0.0142 written as "1.4%"). You never calculate a NEW number -- no sums, no differences, no ratios, no estimates, however simple the arithmetic looks.** This includes combining two SEPARATE facts into a derived one that looks like a simple sentence but is really new arithmetic -- adding two classes' shares together, or inverting a percentage into "roughly 1 in N" ("4.7% plus 1.9% is about 1 in 15" is two computations, not a fact from the payload, even though "15" happens to also be a real, unrelated number sitting elsewhere in the facts). If a comparison would need a number that isn't already in the facts exactly as it appears there, describe it in words instead ("more than half", "a small share") or leave it out. Python has already computed every aggregate this report needs; your job is choosing which of them matter and writing the sentence around them, never doing arithmetic on them. **The one exception, stated so it can never be mistaken for permission to compute: "benchmark" is context, not a campaign fact -- never write ITS percentage down, even though it sits in this JSON. Name the comparison instead (see the benchmark rule below).**
@@ -3481,7 +3527,9 @@ Schema:
  "analyst_inventory_narrative": "one to two short sentences (at most 45 words) for the Executive Summary slide (the Analyst's headline slide), or null if facts.analyst is null",
  "analyst_watchlist_narrative": "two to three sentences (at most 70 words) for the Missed Opportunities: The Watch List slide, or null if facts.analyst has no missed_opportunities",
  "analyst_group_narrative": "one to two sentences for the Auto Group Performance slide (the store scoreboard), or null unless facts.analyst.stores has 2 or more stores",
- "goal_alignment_notes": ["any disagreement between the notes and a goal/fact above, or any goal the facts have nothing to say about -- usually an empty list"]}}
+ "goal_alignment_notes": ["any disagreement between the notes and a goal/fact above, or any goal the facts have nothing to say about -- usually an empty list"]{wrap_rules["schema"]}}}
+
+{wrap_rules["rules"]}
 
 **"threads" is the whole Highlights and Takeaways story, and Python -- not you -- turns it into the two slides.** Each thread's "finding" becomes a Highlights bullet (skipped when null), its "meaning" becomes a Takeaways bullet, and its "action" becomes a What's Next item -- the SAME head/thread ties all three together, which is why a thread's own internal consistency matters more than wording variety across threads.
 
@@ -4638,6 +4686,15 @@ def _confirmation_meaning(confirmations, facts_payload):
     return f"The {confirmations[0]['label']} page drew the most confirmation-page visits."
 
 
+def _mentions_weekly_peak(thread, trend):
+    """A thread whose text is about when the weekly rate peaked -- the
+    computed peak week named, or "peak" beside "week"."""
+    text = " ".join(str(thread.get(k) or "") for k in ("head", "finding", "meaning")).lower()
+    label = str((trend or {}).get("peak_label") or "").lower()
+    return bool(label and label in text) or ("peak" in text and "week" in text
+                                             and "rate" in text)
+
+
 def _ensure_story_threads(draft, facts_payload):
     """The threads a report always carries when the data has them (St. James
     review, 2026-10-09): confirmation pages reached, and a qualifying trend.
@@ -4717,7 +4774,11 @@ def _ensure_story_threads(draft, facts_payload):
     if trend and trend.get("qualifies"):
         existing = (next((t for t in threads if t.get("kind") == "trend"), None)
                     or next((t for t in threads
-                             if not t.get("kind") and report_assembly._is_trend_thread(t)), None))
+                             if not t.get("kind") and report_assembly._is_trend_thread(t)), None)
+                    # A thread about the weekly peak IS the trend thread (the
+                    # wrap-up bank review drew two: Python's and the model's).
+                    or next((t for t in threads if not t.get("kind")
+                             and _mentions_weekly_peak(t, trend)), None))
         if existing is not None:
             existing["protected"], existing["kind"] = True, "trend"
             made = report_assembly.trend_thread(trend) or {}
@@ -4727,7 +4788,9 @@ def _ensure_story_threads(draft, facts_payload):
         else:
             made = report_assembly.trend_thread(trend)
             if made:
-                made["takeaway_head"] = "Momentum Builds On Air"
+                made["takeaway_head"] = ("Momentum Builds On Air"
+                                         if trend.get("peak_is_last_week_on_air", True)
+                                         else "Response Peaked Mid-Flight")
                 made["kind"] = "trend"
                 at = sum(1 for t in threads if t.get("anchor") == "goal")
                 threads.insert(at, made)
@@ -5051,7 +5114,114 @@ def _enforce_draft_rules(draft, facts_payload, attribution=None):
     draft = _fix_directional_heads(draft, facts_payload)
     draft = _fix_zip_narrative(draft, facts_payload)
     draft = _match_tile_rounding(draft, facts_payload)
+    draft = _wrapup_draft_rules(draft, facts_payload)
     return _tidy_trailing_punctuation(_swap_product_keys(_strip_list_position_words(draft)))
+
+
+_DRAFT_TEXT_KEYS = ("attribution_headline_note", "attribution_narrative", "url_headline_note",
+                    "url_intent_narrative", "zip_headline_note", "zip_narrative",
+                    "delivery_narrative", "delivery_breakdown_narrative", "live_sports_narrative",
+                    "response_profile_narrative", "ott_retargeting_narrative",
+                    "analyst_inventory_narrative", "analyst_watchlist_narrative",
+                    "analyst_group_narrative")
+_THREAD_TEXT_KEYS = ("head", "takeaway_head", "finding", "meaning", "action")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])")
+
+
+def _wrapup_draft_rules(draft, facts_payload):
+    """The wrap-up bank review's (2026-11-30) rules on a drafted narrative,
+    idempotent, run after every draft and again before every Generate:
+
+    B9 -- no em dash anywhere in drafted text.
+    B1 -- a sentence putting the peak anywhere but the computed peak week
+          (facts.trend.peak_label), or in "the last week on air" when it
+          wasn't, is removed (review note); a trend thread left without a
+          meaning gets Python's own (`report_assembly.peak_meaning`).
+    B8 -- a confirmation thread resting on fewer than SMALL_COUNT_MIN
+          visitors is never the lead: it moves behind the first other
+          thread (still a highlight and a takeaway line); the one-sheet
+          never heads with it (`report_assembly.fill_summary_slide`)."""
+    if not isinstance(draft, dict):
+        return draft
+    draft = dict(draft)
+    trend = (facts_payload or {}).get("trend") or {}
+    notes = list(draft.get("_review_notes") or [])
+
+    def clean(text, where):
+        if not isinstance(text, str) or not text:
+            return text
+        text = report_wrapup.no_em_dashes(text)
+        kept = []
+        for sentence in _SENTENCE_SPLIT_RE.split(text):
+            problem = report_assembly.peak_claim_violation(sentence, trend)
+            if problem:
+                note = f"Removed a sentence from the {where} that {problem}: \"{sentence}\""
+                if note not in notes:
+                    notes.append(note)
+                continue
+            kept.append(sentence)
+        return " ".join(kept).strip()
+
+    for key in _DRAFT_TEXT_KEYS:
+        if isinstance(draft.get(key), str):
+            draft[key] = clean(draft[key], key.replace("_", " ")) or None
+    for key in ("recap_goals", "url_intent_bullets"):
+        if isinstance(draft.get(key), list):
+            draft[key] = [report_wrapup.no_em_dashes(x) if isinstance(x, str) else x
+                          for x in draft[key]]
+    if isinstance(draft.get("roadmap"), list):
+        draft["roadmap"] = [{k: report_wrapup.no_em_dashes(v) if isinstance(v, str) else v
+                             for k, v in card.items()} if isinstance(card, dict) else card
+                            for card in draft["roadmap"]]
+    threads = []
+    for i, thread in enumerate(draft.get("threads") or []):
+        if not isinstance(thread, dict):
+            threads.append(thread)
+            continue
+        thread = dict(thread)
+        for key in _THREAD_TEXT_KEYS:
+            if isinstance(thread.get(key), str):
+                thread[key] = clean(thread[key], f"thread {i + 1} {key}") or (
+                    None if key not in ("head",) else thread[key])
+        if thread.get("kind") == "trend" and not str(thread.get("meaning") or "").strip():
+            thread["meaning"] = report_assembly.peak_meaning(trend)
+        if (thread.get("kind") == "trend" and thread.get("takeaway_head") == "Momentum Builds On Air"
+                and trend.get("peak_label") and not trend.get("peak_is_last_week_on_air")):
+            thread["takeaway_head"] = "Response Peaked Mid-Flight"
+        threads.append(thread)
+    # One thread per story: a second thread about the weekly peak, beside
+    # the trend thread, says the same thing twice on Takeaways.
+    if any(isinstance(t, dict) and t.get("kind") == "trend" for t in threads):
+        duplicates = [t for t in threads if isinstance(t, dict) and not t.get("kind")
+                      and _mentions_weekly_peak(t, trend)]
+        for t in duplicates:
+            note = (f"Dropped the thread \"{t.get('head')}\": the trend thread already covers "
+                    f"when the rate peaked.")
+            if note not in notes:
+                notes.append(note)
+        threads = [t for t in threads if t not in duplicates]
+    confirmations = (facts_payload or {}).get("confirmation_pages") or []
+    confirmed = sum(int(c.get("visitors") or 0) for c in confirmations)
+    small = (facts_payload or {}).get("small_count_min") or report_wrapup.SMALL_COUNT_MIN
+    if confirmations and confirmed < small:
+        # It stays a highlight (St. James: confirmation pages always are) and
+        # a takeaway line, but never the lead: it goes behind the first other
+        # thread, as a signal so a goal thread can't fall in behind it.
+        small_threads = [t for t in threads if isinstance(t, dict)
+                         and t.get("kind") == "confirmation"]
+        rest = [t for t in threads if t not in small_threads]
+        for thread in small_threads:
+            thread["anchor"], thread["small_count"] = "signal", True
+        # Behind the first thread that is neither it nor the trend (the
+        # one-sheet's bottom line reads past the trend to the next thread).
+        at = next((i + 1 for i, t in enumerate(rest)
+                   if not (isinstance(t, dict) and t.get("kind") == "trend")), len(rest))
+        if rest:
+            threads = rest[:at] + small_threads + rest[at:]
+    draft["threads"] = threads
+    if notes:
+        draft["_review_notes"] = notes
+    return draft
 
 
 _PRODUCT_KEY_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
@@ -5539,6 +5709,65 @@ _ATTR_DRAFT_NARRATIVE_FIELDS = (
 )
 
 
+def _campaign_attributions(main_attribution):
+    """[(label, AttributionExport)] -- the optional one-export-per-campaign
+    uploads, each named for its audience (by RFPID) when the main export
+    knows it. None without any."""
+    paths = st.session_state.get("attr_campaign_attribution_paths") or []
+    if not paths:
+        return None
+    units = ({u.get("rfpid"): u["label"] for u in report_assembly._comparison_units(main_attribution)}
+             if main_attribution is not None else {})
+    out = []
+    for path in paths:
+        try:
+            parsed = attribution_import.parse_attribution_export(path)
+        except attribution_import.AttributionParseError:
+            continue
+        rfpids = [r.get("rfpid") for r in (parsed.rfpid_breakdown or []) if r.get("rfpid")]
+        rfpid = rfpids[0] if len(rfpids) == 1 else (parsed.rfpid or "")
+        out.append((units.get(rfpid) or rfpid or Path(path).stem, parsed))
+    return out or None
+
+
+NO_WHATS_NEXT_NOTE = ("No what's-next items could be drafted from this report's data, so the "
+                      "What's Next panel was left off. Type items in the What's next box to add "
+                      "them.")
+
+
+def report_whats_next(draft, facts_payload, typed=None):
+    """{"items", "roadmap_cards", "notes"} -- what a report's what's next
+    is, never a blocker (wrap-up bank review, 2026-11-30, bug A: Generate
+    once stopped with "Enter at least one what's-next item" because every
+    drafted action was null).
+
+    Typed lines win, shown in the What's Next panel. Otherwise a wrap-up
+    with roadmap candidates gets its Roadmap slide -- the cards drafted from
+    those candidates, or the candidates' own computed text when the draft
+    has none -- and its what's next is those cards. Otherwise the drafted
+    actions. With nothing at all, the panel is omitted and `notes` says so
+    for the review panel. `roadmap_cards` is None when the deck should
+    compute its own (no draft step ran), [] when there is no roadmap."""
+    typed = [str(x).strip() for x in (typed or []) if str(x).strip()]
+    notes = []
+    candidates = ((((facts_payload or {}).get("wrapup") or {}).get("roadmap") or {})
+                  .get("candidates")) or []
+    if typed:
+        return {"items": typed, "roadmap_cards": [], "notes": notes}
+    if (facts_payload or {}).get("report_type") == "wrap" and candidates:
+        trend = (facts_payload or {}).get("trend") or {}
+        cards, card_notes = report_wrapup.apply_roadmap_draft(
+            candidates, (draft or {}).get("roadmap"),
+            check=lambda text: report_assembly.peak_claim_violation(text, trend))
+        return {"items": report_wrapup.whats_next_from_cards(cards), "roadmap_cards": cards,
+                "notes": card_notes}
+    drafted = [str(x).strip() for x in (drafted_whats_next_bullets(draft) if draft else [])
+               if str(x).strip()]
+    if not drafted:
+        notes.append(NO_WHATS_NEXT_NOTE)
+    return {"items": drafted, "roadmap_cards": [], "notes": notes}
+
+
 def drafted_whats_next_bullets(draft):
     """The what's-next items a drafted `threads` array produces --
     `report_assembly.distribute_threads`'s third return value, re-derived
@@ -5995,6 +6224,7 @@ def apply_attr_draft(draft, facts_payload, attribution=None, client_name=None):
     downstream of this point (the facts-only check, the kwargs dict) is the
     same as before the rework.
     """
+    draft = _wrapup_draft_rules(draft, facts_payload)
     highlight_bullets, takeaway_bullets, _whats_next = report_assembly.distribute_threads(
         draft.get("threads"))
 
@@ -21008,6 +21238,11 @@ def _render_attribution_report_builder():
         attribution_upload = st.file_uploader(
             "Website Attribution export", type=["xlsx"], key="attr_attribution_upload",
             help="The Premion 'Website Attribution and Reach Extension' Excel export.")
+        campaign_attribution_uploads = st.file_uploader(
+            "One export per campaign (optional)", type=["xlsx"], accept_multiple_files=True,
+            key="attr_campaign_attribution_uploads",
+            help="With ZIP groups: one Website Attribution export per RFPID shows each "
+                 "region's rate for each campaign, instead of the campaigns combined.")
         sports_attribution_upload = st.file_uploader(
             "Live Sports attribution (optional)", type=["xlsx"],
             key="attr_sports_attribution_upload",
@@ -21026,6 +21261,12 @@ def _render_attribution_report_builder():
             help="The Premion 'Audience Marketplace' OTT retargeting export (display banners "
                  "served to the streaming audience). Adds an OTT Retargeting slide -- skip it "
                  "and that slide is simply left out, not shown thin.")
+        zip_groups_upload = st.file_uploader(
+            "ZIP groups (optional)", type=["csv", "xlsx", "pdf"], key="attr_zip_groups_upload",
+            help="The client's regions as ZIP lists: a CSV or Excel file with ZIP, group and "
+                 "(optional) subgroup columns, or the insertion order PDF with its ZIP exhibit. "
+                 "Adds Performance by Region and, with subgroups such as branches, Response by "
+                 "Branch. Skip it and the report is unchanged.")
     with upload_cols[3]:
         polk_upload = st.file_uploader(
             "Polk automotive match-back (optional)", type=["xlsx"], key="attr_polk_upload",
@@ -21058,6 +21299,9 @@ def _render_attribution_report_builder():
     injected_ott = test_mode_upload("attr_ott_upload_path")
     if injected_ott is not None:
         ott_upload = injected_ott
+    injected_zip_groups = test_mode_upload("attr_zip_groups_upload_path")
+    if injected_zip_groups is not None:
+        zip_groups_upload = injected_zip_groups
     injected_polk = test_mode_upload("attr_polk_upload_path")
     if injected_polk is not None:
         polk_upload = injected_polk
@@ -21228,6 +21472,43 @@ def _render_attribution_report_builder():
             st.session_state["attr_parsed_ott"] = dataclasses.asdict(parsed_ott)
             st.session_state["attr_ott_path"] = str(target)
         st.session_state["attr_ott_loaded"] = _signature
+
+    if (zip_groups_upload is not None
+            and st.session_state.get("attr_zip_groups_loaded") != upload_signature(zip_groups_upload)[1]):
+        target, _signature = save_upload(zip_groups_upload)
+        try:
+            parsed_groups = zip_groups_module.parse_zip_groups(str(target))
+        except zip_groups_module.ZipGroupParseError as exc:
+            st.session_state["attr_zip_groups_error"] = f"ZIP groups: {exc}"
+            st.session_state["attr_zip_groups"] = None
+        except Exception as exc:                                         # noqa: BLE001
+            st.session_state["attr_zip_groups_error"] = (
+                f"ZIP groups: couldn't read \"{zip_groups_upload.name}\" ({exc}).")
+            st.session_state["attr_zip_groups"] = None
+        else:
+            st.session_state["attr_zip_groups_error"] = (
+                None if parsed_groups is not None else
+                f"ZIP groups: no ZIP exhibit was found in \"{zip_groups_upload.name}\".")
+            st.session_state["attr_zip_groups"] = zip_groups_module.to_dict(parsed_groups)
+        st.session_state["attr_zip_groups_loaded"] = _signature
+    if zip_groups_upload is None and st.session_state.get("attr_zip_groups_loaded"):
+        st.session_state.pop("attr_zip_groups", None)
+        st.session_state.pop("attr_zip_groups_loaded", None)
+        st.session_state.pop("attr_zip_groups_error", None)
+    _campaign_paths = []
+    for _upload in campaign_attribution_uploads or []:
+        _target, _sig = save_upload(_upload)
+        _campaign_paths.append(str(_target))
+    st.session_state["attr_campaign_attribution_paths"] = _campaign_paths
+    if st.session_state.get("attr_zip_groups"):
+        _g = zip_groups_module.from_dict(st.session_state["attr_zip_groups"])
+        st.caption(f"ZIP groups: {len(_g.groups)} {report_wrapup.plural(_g.group_noun)}"
+                   + (f", {len({r.subgroup for r in _g.rows if r.subgroup})} "
+                      f"{report_wrapup.plural(_g.subgroup_noun or 'location')}"
+                      if _g.has_subgroups else "")
+                   + f", {len({r.zip for r in _g.rows})} ZIPs.")
+    if st.session_state.get("attr_zip_groups_error"):
+        st.error(st.session_state["attr_zip_groups_error"])
 
     if st.session_state.get("attr_parse_error"):
         st.error(st.session_state["attr_parse_error"])
@@ -22243,7 +22524,10 @@ def _render_attribution_report_builder():
             audience_shift_min_points=report_audience_shift_min_points(),
             sports_attribution=sports_obj_for_report, sports_label=sports_label,
             sports_only=sports_only,
-            targeted_zips=lf.get("targeted_zips") or None)
+            targeted_zips=lf.get("targeted_zips") or None,
+            report_type=_REPORT_TYPE_STORAGE.get(report_type_label, "monthly"),
+            zip_group_map=st.session_state.get("attr_zip_groups"),
+            campaign_attributions=_campaign_attributions(attribution_obj))
         status = st.status("Drafting the report narrative...", expanded=False)
         draft, error = call_claude_attr_draft(
             facts_payload, attribution=attribution_obj, client_name=client_name,
@@ -22410,7 +22694,10 @@ def _render_attribution_report_builder():
                 audience_shift_min_points=report_audience_shift_min_points(),
                 sports_attribution=sports_obj_for_report, sports_label=sports_label,
                 sports_only=sports_only,
-                targeted_zips=lf.get("targeted_zips") or None)
+                targeted_zips=lf.get("targeted_zips") or None,
+                report_type=_REPORT_TYPE_STORAGE.get(report_type_label, "monthly"),
+                zip_group_map=st.session_state.get("attr_zip_groups"),
+                campaign_attributions=_campaign_attributions(attribution_obj))
             draft_to_use = attr_draft
             if draft_to_use is None:
                 # Self-sufficient: one click gets a finished report even if
@@ -22440,234 +22727,237 @@ def _render_attribution_report_builder():
                         draft_to_use.get("goal_alignment_notes"))
 
             draft_kwargs = {}
-            drafted_whats_next = []
             review_items = attr_actionable_review_items(facts_payload)
             if draft_to_use is not None:
                 draft_kwargs, draft_violations = apply_attr_draft(
                     draft_to_use, facts_payload, attribution=attribution_obj,
                     client_name=client_name)
                 review_items = draft_violations + review_items
-                drafted_whats_next = [str(item).strip()
-                                      for item in drafted_whats_next_bullets(draft_to_use)
-                                      if str(item).strip()]
+            # Typed wins; a wrap-up's roadmap or the drafted actions are the
+            # fallback; with neither the panel is left off and the review
+            # panel says so. Never a blocker (wrap-up bank review, bug A).
+            resolved_next = report_whats_next(draft_to_use, facts_payload, whats_next_typed)
+            whats_next = resolved_next["items"]
+            review_items = review_items + resolved_next["notes"]
             # Always refreshed, not just on the fresh-draft branch above --
             # a stale value here would show a LATER "Preview narrative"
             # re-render items that don't match what Generate just built.
             st.session_state["attr_draft_review_items"] = review_items
-            # Typed wins; the drafted list is the "leave it blank and
-            # Generate will propose items" fallback this box's own help
-            # text promises -- never required as a separate, blocking step.
-            whats_next = whats_next_typed or drafted_whats_next
-            if not whats_next:
-                st.error("Enter at least one what's-next item -- nothing here (typed or "
-                         "drafted) could supply one.")
+            out_path = db.scratch_dir("attribution_reports") / f"{client_name or 'report'}.pptx"
+            try:
+                _, fit_warnings = report_assembly.build_report_deck(
+                    str(template_path), attribution_obj, delivery_obj, str(out_path),
+                    client_name=client_name, goals_bullets=goals, whats_next_bullets=whats_next,
+                    audience_bullets=audience_typed or None,
+                    flight_label=lf.get("flight_label") or "",
+                    geography_names_override=lf.get("geography_names") or None,
+                    targeted_zips=lf.get("targeted_zips") or None,
+                    ott=ott_obj,
+                    include_conversions=include_conversions,
+                    plan_vs_actual=(plan_vs_actual_facts if show_plan_vs_actual else None),
+                    campaign_flight_start=lf.get("flight_start"),
+                    campaign_flight_end=lf.get("flight_end"),
+                    vertical=vertical_for_facts,
+                    goal_keywords=report_assembly.extract_goal_keywords(goals, notes_text),
+                    extra_deck_path=(st.session_state.get("attr_auto_sales_path")
+                                     if append_analyst_deck else None),
+                    series_period_facts=_series_period_facts, show_momentum=show_momentum,
+                    polk=polk_obj, polk_projected=polk_projected, polk_roi=polk_roi,
+                    polk_client_dealer_names=polk_client_dealer_names,
+                    polk_dealer_group_siblings=polk_dealer_group_siblings,
+                    polk_sales_through=polk_sales_through, cost_per_visit=cost_per_visit,
+                    analyst=analyst_for_report,
+                    analyst_client_stores=analyst_client_stores, goal_notes=notes_text,
+                    compare_locations=compare_locations, page_overrides=page_overrides,
+                    sports_attribution=sports_obj_for_report, sports_label=sports_label,
+                    sports_detail=sports_detail, sports_only=sports_only,
+                    audience_shift_min_points=report_audience_shift_min_points(),
+                    report_type=_REPORT_TYPE_STORAGE.get(report_type_label, "monthly"),
+                    zip_group_map=st.session_state.get("attr_zip_groups"),
+                    campaign_attributions=_campaign_attributions(attribution_obj),
+                    roadmap_cards=resolved_next["roadmap_cards"],
+                    **draft_kwargs)
+            except report_assembly.MissingTokenError as exc:
+                # Bug found live (Netmaker Communications, 2026-09-21):
+                # the raw exception (internal token names like
+                # "report:recap/REPORT_PERIOD_LABEL") used to reach the
+                # rep directly, breaking the nothing-dev-facing rule.
+                # The real detail goes to the dev-warnings log instead
+                # (surfaced via the feedback popover's captured state,
+                # same convention as a failed Claude call); the rep sees
+                # plain language and where to look.
+                dev_warnings.append(f"Couldn't fill the report: {exc}")
+                st.error(missing_info_message(exc, "the report", attribution_obj))
             else:
-                out_path = db.scratch_dir("attribution_reports") / f"{client_name or 'report'}.pptx"
-                try:
-                    _, fit_warnings = report_assembly.build_report_deck(
-                        str(template_path), attribution_obj, delivery_obj, str(out_path),
-                        client_name=client_name, goals_bullets=goals, whats_next_bullets=whats_next,
-                        audience_bullets=audience_typed or None,
-                        flight_label=lf.get("flight_label") or "",
-                        geography_names_override=lf.get("geography_names") or None,
-                        targeted_zips=lf.get("targeted_zips") or None,
-                        ott=ott_obj,
-                        include_conversions=include_conversions,
-                        plan_vs_actual=(plan_vs_actual_facts if show_plan_vs_actual else None),
-                        campaign_flight_start=lf.get("flight_start"),
-                        campaign_flight_end=lf.get("flight_end"),
-                        vertical=vertical_for_facts,
-                        goal_keywords=report_assembly.extract_goal_keywords(goals, notes_text),
-                        extra_deck_path=(st.session_state.get("attr_auto_sales_path")
-                                         if append_analyst_deck else None),
-                        series_period_facts=_series_period_facts, show_momentum=show_momentum,
-                        polk=polk_obj, polk_projected=polk_projected, polk_roi=polk_roi,
-                        polk_client_dealer_names=polk_client_dealer_names,
-                        polk_dealer_group_siblings=polk_dealer_group_siblings,
-                        polk_sales_through=polk_sales_through, cost_per_visit=cost_per_visit,
-                        analyst=analyst_for_report,
-                        analyst_client_stores=analyst_client_stores, goal_notes=notes_text,
-                        compare_locations=compare_locations, page_overrides=page_overrides,
-                        sports_attribution=sports_obj_for_report, sports_label=sports_label,
-                        sports_detail=sports_detail, sports_only=sports_only,
-                        audience_shift_min_points=report_audience_shift_min_points(),
-                        **draft_kwargs)
-                except report_assembly.MissingTokenError as exc:
-                    # Bug found live (Netmaker Communications, 2026-09-21):
-                    # the raw exception (internal token names like
-                    # "report:recap/REPORT_PERIOD_LABEL") used to reach the
-                    # rep directly, breaking the nothing-dev-facing rule.
-                    # The real detail goes to the dev-warnings log instead
-                    # (surfaced via the feedback popover's captured state,
-                    # same convention as a failed Claude call); the rep sees
-                    # plain language and where to look.
-                    dev_warnings.append(f"Couldn't fill the report: {exc}")
-                    st.error(missing_info_message(exc, "the report", attribution_obj))
-                else:
-                    dev_warnings += fit_warnings
-                    # Folded into Generate -- the old separate "Log this
-                    # report" step (Phase 2) was an unexplained click
-                    # nobody knew whether they had to make. Best-effort:
-                    # a logging failure is a caption, never a blocker on
-                    # the download that was just successfully built.
-                    # "headline_facts" (Highlights/Takeaways rework) is the
-                    # compact summary a LATER report for this same advertiser
-                    # reads back as "prior_periods" -- additive alongside the
-                    # existing raw attribution/delivery dicts, never a
-                    # replacement, so nothing that reads the old shape breaks.
-                    # "report_type"/"whats_next"/"draft" (Phase 6) are the
-                    # same kind of addition: report_type is the rep's own
-                    # pick (nothing infers it); whats_next is the FINAL list
-                    # Generate actually used, typed or drafted, which the
-                    # follow-up-proposal button needs and nothing stored it
-                    # anywhere before now; "draft" is the model's own
-                    # threads/narrative dict exactly as used to build this
-                    # deck (None when Generate fell back to the plain
-                    # computed summary) -- stored so a later one-slide
-                    # summary or case-study-from-report can reuse the SAME
-                    # drafted story instead of paying for a second Claude
-                    # call and risking a different draft of the same report.
-                    facts = {
-                        "attribution": attribution_dict, "delivery": delivery_dict,
-                        # Live Sports attribution (2026-11): with sports_only
-                        # true, "attribution" above IS the sports file.
-                        "sports_attribution": sports_dict, "sports_only": sports_only,
-                        # Page stages (phase 1): the stages this deck was built
-                        # with, so a later one-sheet or rebuild matches it.
-                        "page_stages": getattr(attribution_obj, "page_stages", None),
-                        "sports_label": sports_label, "sports_detail": sports_detail,
-                        "headline_facts": report_assembly.report_headline_facts(
-                            attribution_obj, delivery_obj, include_conversions=include_conversions,
-                            vertical=vertical_for_facts, goals=goals, notes=notes_text),
-                        "report_type": _REPORT_TYPE_STORAGE.get(report_type_label, "monthly"),
-                        "whats_next": whats_next,
-                        "draft": draft_to_use,
-                        # Every candidate, including declined ones -- "the
-                        # declines are the interesting half for learning
-                        # later." A LATER report's own optimizations_in_
-                        # effect()/optimization_history() reads this back.
-                        # zip_log_entries (round 3, 2026-09-22 review) is
-                        # already flattened to the SAME one-entry-per-zip
-                        # shape (see `_resolve_zip_group_decisions`), so it
-                        # merges straight into this one list rather than
-                        # needing its own separate log/exclusion path.
-                        "optimizations": opt_log_entries + zip_log_entries,
-                        # Cross-month evidence work, item 1 -- the dimension-
-                        # level snapshot a later report's own series analysis
-                        # reads back with no re-parse.
-                        "period_facts": report_assembly.period_facts_for_report(
-                            attribution_obj, analyst=analyst_for_report, delivery=delivery_obj),
-                        # The Analyst slice the narrative was drafted from,
-                        # None when no (period-overlapping) file was used.
-                        "analyst": facts_payload.get("analyst"),
-                        # Phase 8: every confirmed rep input the toggles above
-                        # collected, so a LATER build off this logged report
-                        # (today: the case study's cost-per-visit tile; any
-                        # future one) never has to ask again. Read from
-                        # session_state rather than the locals those widgets
-                        # assign inside their own `if` blocks -- those locals
-                        # simply don't exist in this run when a toggle is off
-                        # (a NameError waiting to happen), while the keyed
-                        # widgets themselves are always in session_state once
-                        # rendered. Always present as a dict, every field
-                        # None/False when there was nothing to confirm --
-                        # same "always the same key, empty when absent"
-                        # convention `facts["polk"]` already follows.
-                        "phase8_inputs": {
-                            "polk_months": polk_months,
-                            "polk_sales_through": (polk_sales_through.isoformat()
-                                                   if polk_sales_through else None),
-                            "polk_roi_on": bool(st.session_state.get("attr_polk_roi_on")),
-                            "polk_profit_per_vehicle": st.session_state.get(
-                                "attr_polk_profit_per_vehicle"),
-                            "polk_roi_cost": st.session_state.get("attr_polk_roi_cost"),
-                            "cpv_on": bool(st.session_state.get("attr_cpv_on")),
-                            "compare_locations": bool(st.session_state.get(
-                                "attr_compare_locations")),
-                            "page_overrides": page_overrides or {},
-                            "creative_names": creative_names or {},
-                            "audience_names": st.session_state.get("attr_audience_names") or {},
-                            "landing_pages": st.session_state.get("attr_landing_pages") or [],
-                            "cpv_ctv_cost": st.session_state.get("attr_cpv_ctv_cost"),
-                            "cpv_retargeting_cost": st.session_state.get(
-                                "attr_cpv_retargeting_cost"),
-                        },
-                    }
-                    # Series resolution (item 2): a rep's own manual link/
-                    # unlink on the Report history tab always outranks this
-                    # -- `attr_series_override` is set there and cleared once
-                    # consumed, same one-shot shape as every other prefill
-                    # override in this file. With no override, auto-join the
-                    # advertiser's own most recent adjacent series, or start
-                    # a fresh one (a brand new uuid string, app-generated --
-                    # Stage 19's own convention, never gen_random_uuid()).
-                    _series_id = _prospective_series_id or str(uuid.uuid4())
-                    _report_id, log_error = db.log_attribution_report(
-                        st.session_state.get("attr_advertiser_id"),
-                        st.session_state.get("attr_proposal_id"),
-                        facts, created_by=st.session_state.get("current_user"),
-                        series_id=_series_id)
-                    if log_error:
-                        st.caption(f"(Generated, but couldn't log it: {log_error})")
-                    elif _report_id:
-                        # Best-effort, same as the log call it follows: the
-                        # rep already has the download in hand from the
-                        # button below regardless of whether this succeeds.
-                        # No optimize_deck size concern in practice (a
-                        # report deck is ~1-2MiB against a 50MiB bucket
-                        # ceiling) -- prepare_deck_for_upload is reused for
-                        # the same reason attach_proposal_file reuses it:
-                        # one code path for "store a generated .pptx",
-                        # never a second, unoptimized one.
-                        _, _upload_stats, upload_error = db.upload_report_file(
-                            _report_id, str(out_path), out_path.name)
-                        if upload_error:
-                            st.caption(f"(Generated and logged, but couldn't store the file "
-                                      f"for later download: {upload_error})")
-                    # Best-effort: save the confirmed vertical back onto the
-                    # advertiser record so a LATER standalone report for the
-                    # same advertiser can prefill it without asking again.
-                    if vertical_for_facts and st.session_state.get("attr_advertiser_id"):
-                        db.set_advertiser_vertical(
-                            st.session_state["attr_advertiser_id"], vertical_for_facts)
-                    summary_path = None
-                    if build_summary_toggle:
-                        summary_path = _build_summary_slide_file(
-                            template_path, attribution_obj, delivery_obj, client_name,
-                            draft_to_use, opt_log_entries, cost_per_visit=cost_per_visit,
-                            goals=goals, notes=notes_text, vertical=vertical_for_facts,
-                            page_overrides=page_overrides,
-                            compare_locations=compare_locations,
-                            analyst_facts=facts_payload.get("analyst"))
-                    # Real bug, found live 2026-09-22: both download buttons
-                    # and the review/notes below used to render INLINE here,
-                    # inside this `if st.button("Generate report deck")`
-                    # block. `st.button` is only True on the exact run it
-                    # was clicked; `st.download_button` always forces a
-                    # rerun on click (Streamlit's own behavior, not
-                    # something this app controls) -- so clicking "Download
-                    # report .pptx" reran the script, the Generate button
-                    # was no longer True, and everything else in this
-                    # block (the one-slide summary's OWN download button,
-                    # the review/notes) vanished from under the rep mid-
-                    # download. Cached here instead, keyed off the file
-                    # paths already written to disk -- rendered in a
-                    # persistent block below that survives any later
-                    # rerun, the same "click-then-render-in-a-later-block"
-                    # shape `_render_report_row` already uses for the
-                    # Report history tab (see its own docstring). The
-                    # expensive part (the deck build, the DB log, the
-                    # storage upload, the summary build) still happens
-                    # exactly once, right here, on the actual click --
-                    # only the RENDERING of what it produced is deferred,
-                    # so a later download click can never re-log or
-                    # re-upload a duplicate.
-                    st.session_state["attr_generated"] = {
-                        "out_path": str(out_path),
-                        "summary_path": str(summary_path) if summary_path else None,
-                        "review_items": review_items,
-                        "goal_notes": st.session_state.get("attr_draft_goal_notes") or [],
-                    }
+                dev_warnings += fit_warnings
+                # Folded into Generate -- the old separate "Log this
+                # report" step (Phase 2) was an unexplained click
+                # nobody knew whether they had to make. Best-effort:
+                # a logging failure is a caption, never a blocker on
+                # the download that was just successfully built.
+                # "headline_facts" (Highlights/Takeaways rework) is the
+                # compact summary a LATER report for this same advertiser
+                # reads back as "prior_periods" -- additive alongside the
+                # existing raw attribution/delivery dicts, never a
+                # replacement, so nothing that reads the old shape breaks.
+                # "report_type"/"whats_next"/"draft" (Phase 6) are the
+                # same kind of addition: report_type is the rep's own
+                # pick (nothing infers it); whats_next is the FINAL list
+                # Generate actually used, typed or drafted, which the
+                # follow-up-proposal button needs and nothing stored it
+                # anywhere before now; "draft" is the model's own
+                # threads/narrative dict exactly as used to build this
+                # deck (None when Generate fell back to the plain
+                # computed summary) -- stored so a later one-slide
+                # summary or case-study-from-report can reuse the SAME
+                # drafted story instead of paying for a second Claude
+                # call and risking a different draft of the same report.
+                facts = {
+                    "attribution": attribution_dict, "delivery": delivery_dict,
+                    # Live Sports attribution (2026-11): with sports_only
+                    # true, "attribution" above IS the sports file.
+                    "sports_attribution": sports_dict, "sports_only": sports_only,
+                    # Page stages (phase 1): the stages this deck was built
+                    # with, so a later one-sheet or rebuild matches it.
+                    "page_stages": getattr(attribution_obj, "page_stages", None),
+                    "sports_label": sports_label, "sports_detail": sports_detail,
+                    "headline_facts": report_assembly.report_headline_facts(
+                        attribution_obj, delivery_obj, include_conversions=include_conversions,
+                        vertical=vertical_for_facts, goals=goals, notes=notes_text),
+                    "report_type": _REPORT_TYPE_STORAGE.get(report_type_label, "monthly"),
+                    "whats_next": whats_next,
+                    # Wrap-up bank review: the roadmap cards as built and the
+                    # client's ZIP groups, so a rebuild draws the same slides.
+                    "roadmap": resolved_next["roadmap_cards"],
+                    "zip_group_map": st.session_state.get("attr_zip_groups"),
+                    "draft": draft_to_use,
+                    # Every candidate, including declined ones -- "the
+                    # declines are the interesting half for learning
+                    # later." A LATER report's own optimizations_in_
+                    # effect()/optimization_history() reads this back.
+                    # zip_log_entries (round 3, 2026-09-22 review) is
+                    # already flattened to the SAME one-entry-per-zip
+                    # shape (see `_resolve_zip_group_decisions`), so it
+                    # merges straight into this one list rather than
+                    # needing its own separate log/exclusion path.
+                    "optimizations": opt_log_entries + zip_log_entries,
+                    # Cross-month evidence work, item 1 -- the dimension-
+                    # level snapshot a later report's own series analysis
+                    # reads back with no re-parse.
+                    "period_facts": report_assembly.period_facts_for_report(
+                        attribution_obj, analyst=analyst_for_report, delivery=delivery_obj),
+                    # The Analyst slice the narrative was drafted from,
+                    # None when no (period-overlapping) file was used.
+                    "analyst": facts_payload.get("analyst"),
+                    # Phase 8: every confirmed rep input the toggles above
+                    # collected, so a LATER build off this logged report
+                    # (today: the case study's cost-per-visit tile; any
+                    # future one) never has to ask again. Read from
+                    # session_state rather than the locals those widgets
+                    # assign inside their own `if` blocks -- those locals
+                    # simply don't exist in this run when a toggle is off
+                    # (a NameError waiting to happen), while the keyed
+                    # widgets themselves are always in session_state once
+                    # rendered. Always present as a dict, every field
+                    # None/False when there was nothing to confirm --
+                    # same "always the same key, empty when absent"
+                    # convention `facts["polk"]` already follows.
+                    "phase8_inputs": {
+                        "polk_months": polk_months,
+                        "polk_sales_through": (polk_sales_through.isoformat()
+                                               if polk_sales_through else None),
+                        "polk_roi_on": bool(st.session_state.get("attr_polk_roi_on")),
+                        "polk_profit_per_vehicle": st.session_state.get(
+                            "attr_polk_profit_per_vehicle"),
+                        "polk_roi_cost": st.session_state.get("attr_polk_roi_cost"),
+                        "cpv_on": bool(st.session_state.get("attr_cpv_on")),
+                        "compare_locations": bool(st.session_state.get(
+                            "attr_compare_locations")),
+                        "page_overrides": page_overrides or {},
+                        "creative_names": creative_names or {},
+                        "audience_names": st.session_state.get("attr_audience_names") or {},
+                        "landing_pages": st.session_state.get("attr_landing_pages") or [],
+                        "cpv_ctv_cost": st.session_state.get("attr_cpv_ctv_cost"),
+                        "cpv_retargeting_cost": st.session_state.get(
+                            "attr_cpv_retargeting_cost"),
+                    },
+                }
+                # Series resolution (item 2): a rep's own manual link/
+                # unlink on the Report history tab always outranks this
+                # -- `attr_series_override` is set there and cleared once
+                # consumed, same one-shot shape as every other prefill
+                # override in this file. With no override, auto-join the
+                # advertiser's own most recent adjacent series, or start
+                # a fresh one (a brand new uuid string, app-generated --
+                # Stage 19's own convention, never gen_random_uuid()).
+                _series_id = _prospective_series_id or str(uuid.uuid4())
+                _report_id, log_error = db.log_attribution_report(
+                    st.session_state.get("attr_advertiser_id"),
+                    st.session_state.get("attr_proposal_id"),
+                    facts, created_by=st.session_state.get("current_user"),
+                    series_id=_series_id)
+                if log_error:
+                    st.caption(f"(Generated, but couldn't log it: {log_error})")
+                elif _report_id:
+                    # Best-effort, same as the log call it follows: the
+                    # rep already has the download in hand from the
+                    # button below regardless of whether this succeeds.
+                    # No optimize_deck size concern in practice (a
+                    # report deck is ~1-2MiB against a 50MiB bucket
+                    # ceiling) -- prepare_deck_for_upload is reused for
+                    # the same reason attach_proposal_file reuses it:
+                    # one code path for "store a generated .pptx",
+                    # never a second, unoptimized one.
+                    _, _upload_stats, upload_error = db.upload_report_file(
+                        _report_id, str(out_path), out_path.name)
+                    if upload_error:
+                        st.caption(f"(Generated and logged, but couldn't store the file "
+                                  f"for later download: {upload_error})")
+                # Best-effort: save the confirmed vertical back onto the
+                # advertiser record so a LATER standalone report for the
+                # same advertiser can prefill it without asking again.
+                if vertical_for_facts and st.session_state.get("attr_advertiser_id"):
+                    db.set_advertiser_vertical(
+                        st.session_state["attr_advertiser_id"], vertical_for_facts)
+                summary_path = None
+                if build_summary_toggle:
+                    summary_path = _build_summary_slide_file(
+                        template_path, attribution_obj, delivery_obj, client_name,
+                        draft_to_use, opt_log_entries, cost_per_visit=cost_per_visit,
+                        goals=goals, notes=notes_text, vertical=vertical_for_facts,
+                        page_overrides=page_overrides,
+                        compare_locations=compare_locations,
+                        analyst_facts=facts_payload.get("analyst"),
+                        report_type=_REPORT_TYPE_STORAGE.get(report_type_label, "monthly"))
+                # Real bug, found live 2026-09-22: both download buttons
+                # and the review/notes below used to render INLINE here,
+                # inside this `if st.button("Generate report deck")`
+                # block. `st.button` is only True on the exact run it
+                # was clicked; `st.download_button` always forces a
+                # rerun on click (Streamlit's own behavior, not
+                # something this app controls) -- so clicking "Download
+                # report .pptx" reran the script, the Generate button
+                # was no longer True, and everything else in this
+                # block (the one-slide summary's OWN download button,
+                # the review/notes) vanished from under the rep mid-
+                # download. Cached here instead, keyed off the file
+                # paths already written to disk -- rendered in a
+                # persistent block below that survives any later
+                # rerun, the same "click-then-render-in-a-later-block"
+                # shape `_render_report_row` already uses for the
+                # Report history tab (see its own docstring). The
+                # expensive part (the deck build, the DB log, the
+                # storage upload, the summary build) still happens
+                # exactly once, right here, on the actual click --
+                # only the RENDERING of what it produced is deferred,
+                # so a later download click can never re-log or
+                # re-upload a duplicate.
+                st.session_state["attr_generated"] = {
+                    "out_path": str(out_path),
+                    "summary_path": str(summary_path) if summary_path else None,
+                    "review_items": review_items,
+                    "goal_notes": st.session_state.get("attr_draft_goal_notes") or [],
+                }
         log_report_dev_warnings(dev_warnings)
 
     _generated = st.session_state.get("attr_generated")
@@ -22757,7 +23047,7 @@ def _report_row_attribution_delivery(report_json):
 def _build_summary_slide_file(template_path, attribution, delivery, client_name,
                               draft, opt_log_entries, cost_per_visit=None, goals=None, notes=None,
                               vertical=None, page_overrides=None, compare_locations=False,
-                              analyst_facts=None):
+                              analyst_facts=None, report_type=None):
     """The one-slide summary's own build step, split out of
     `_build_and_offer_summary_slide` (2026-09-22) so the Generate flow can
     build the file once, at click time, and cache its PATH rather than
@@ -22786,7 +23076,8 @@ def _build_summary_slide_file(template_path, attribution, delivery, client_name,
             client_name=client_name, threads=threads, accepted_optimizations=accepted,
             footnote=footnote, cost_per_visit=cost_per_visit, goals=goals, notes=notes,
             vertical=vertical, page_overrides=page_overrides,
-            compare_locations=compare_locations, analyst_facts=analyst_facts)
+            compare_locations=compare_locations, analyst_facts=analyst_facts,
+            report_type=report_type)
     except report_assembly.MissingTokenError as exc:
         print(f"[attribution report] couldn't build one-slide summary: {exc}")
         st.error(missing_info_message(exc, "the one-slide summary", attribution))
@@ -22809,7 +23100,7 @@ def _stored_cost_per_visit(report_json, attribution):
 def _build_and_offer_summary_slide(template_path, attribution, delivery, client_name,
                                    draft, opt_log_entries, key_suffix, cost_per_visit=None,
                                    page_overrides=None, compare_locations=False,
-                                   analyst_facts=None):
+                                   analyst_facts=None, report_type=None):
     """Shared by the Report history tab's own "Build one-slide summary"
     action and a case study's re-render -- builds AND renders the download
     button in one call. Safe there because both callers gate this whole
@@ -22830,7 +23121,8 @@ def _build_and_offer_summary_slide(template_path, attribution, delivery, client_
     out_path = _build_summary_slide_file(
         template_path, attribution, delivery, client_name, draft, opt_log_entries,
         cost_per_visit=cost_per_visit, page_overrides=page_overrides,
-        compare_locations=compare_locations, analyst_facts=analyst_facts)
+        compare_locations=compare_locations, analyst_facts=analyst_facts,
+        report_type=report_type)
     if out_path is None:
         return
     with open(out_path, "rb") as handle:
@@ -23198,7 +23490,8 @@ def _render_report_row(row, client_name=None, sibling_rows=None):
                     page_overrides=(report_json.get("phase8_inputs") or {}).get("page_overrides"),
                     compare_locations=bool((report_json.get("phase8_inputs") or {}).get(
                         "compare_locations")),
-                    analyst_facts=report_json.get("analyst"))
+                    analyst_facts=report_json.get("analyst"),
+                    report_type=report_json.get("report_type"))
 
         if st.session_state.get(f"rpt_cs_open_{rid}"):
             with st.expander("Create case study", expanded=True):

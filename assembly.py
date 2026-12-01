@@ -2083,8 +2083,9 @@ def condense_media_plan_table(slide, num_data_rows, extra_total_rows=0, header_r
     # Never larger than the template intended, however much room there is.
     # Reduced until every row's text actually fits; smaller type wraps to
     # fewer lines, so this converges.
-    font_pt = template_font
-    while font_pt > _MIN_TABLE_FONT_PT:
+    font_floor = max(_MIN_TABLE_FONT_PT, int(min_font_pt or 0))
+    font_pt = max(template_font, font_floor)
+    while font_pt > font_floor:
         fixed, needed, tightened = layout(font_pt)
         if fixed + sum(needed) <= available:
             break
@@ -2149,7 +2150,7 @@ def condense_media_plan_table(slide, num_data_rows, extra_total_rows=0, header_r
 
 
 def condense_avails_table(slide, num_data_rows, header_rows=1, template_metrics=None,
-                          table_shape=None, reserve=0):
+                          table_shape=None, reserve=0, min_font_pt=None):
     """Shrink the avails table's rows (and their font) so it can't run past
     whatever sits below it, the same problem condense_media_plan_table
     solves for the media plan -- but for a table with no totals/footer row
@@ -2169,6 +2170,12 @@ def condense_avails_table(slide, num_data_rows, header_rows=1, template_metrics=
     one table (the attribution report deck's Delivery Recap, which has
     both a publishers and a creatives table), the caller has to say which
     one it means.
+
+    `min_font_pt` (the attribution report deck, wrap-up review 2026-11-30):
+    a readability floor above `_MIN_TABLE_FONT_PT`. The type never goes
+    below it -- a template authored smaller is raised to it -- and a table
+    that still won't fit at that size keeps the row heights its text needs
+    and runs long (with the overflow warning) rather than being squeezed.
     """
     table_shape = table_shape or _find_table_shape(slide)
     if table_shape is None:
@@ -2237,8 +2244,9 @@ def condense_avails_table(slide, num_data_rows, header_rows=1, template_metrics=
             return roomy, rows, roomy_heads
         return sum(head_needs), rows, head_needs
 
-    font_pt = template_font
-    while font_pt > _MIN_TABLE_FONT_PT:
+    font_floor = max(_MIN_TABLE_FONT_PT, int(min_font_pt or 0))
+    font_pt = max(template_font, font_floor)
+    while font_pt > font_floor:
         fixed, needed, tightened = layout(font_pt)
         if fixed + sum(needed) <= available:
             break
@@ -2253,8 +2261,9 @@ def condense_avails_table(slide, num_data_rows, header_rows=1, template_metrics=
     budget = available - fixed
     # Past this point the table physically cannot fit -- same graceful
     # degradation as the media plan: clamp to what's there instead of
-    # shipping the overlap, and say so.
-    if sum(needed) > budget:
+    # shipping the overlap, and say so. With a readability floor the rows
+    # keep what their text needs instead (the table runs long, warned).
+    if sum(needed) > budget and not min_font_pt:
         share = max(_row_text_height(1, font_pt), Emu(int(budget / len(needed))))
         needed = [min(height, share) for height in needed]
     bare = sum(_row_text_height(_lines_in_row(table, index, font_pt), font_pt)
