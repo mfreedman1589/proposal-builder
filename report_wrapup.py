@@ -234,18 +234,12 @@ def momentum_facts(attribution, delivery=None, ott=None, report_type=None):
         sentences.append(f"The attributed rate was highest in launch week, at "
                          f"{pct(first['rate'])}.")
     if eased:
+        # The rate trend by its own figures. The chart's bars show delivery;
+        # the narrative never sets a delivery change beside the rate
+        # (pacing is not a cause, 2026-12-03).
         month = _FULL_MONTHS[last["start"].month - 1]
-        if step and step["direction"] == "down" and step["date"] <= last["start"]:
-            sentences.append(f"It eased in {month}, after daily delivery stepped down from about "
-                             f"{thousands(step['before'])} to {thousands(step['after'])} "
-                             f"impressions on {step['label']}.")
-        else:
-            sentences.append(f"It eased after {peak['label']}, to {pct(last['rate'])} in the "
-                             f"last complete week.")
-    elif step:
-        sentences.append(f"Daily delivery stepped {step['direction']} from about "
-                         f"{thousands(step['before'])} to {thousands(step['after'])} impressions "
-                         f"on {step['label']}.")
+        sentences.append(f"It eased in {month}, to {pct(last['rate'])} in the last complete "
+                         f"week.")
     if ctr and ctr["direction"] == "up":
         verb = "moved the other way, rising" if eased else "rose"
         sentences.append(f"Retargeting click-through {verb} from {pct(ctr['low']['ctr'])} in the "
@@ -299,7 +293,7 @@ def momentum_payload(m):
             "delivery_step_change": ({"date": m["step"]["label"],
                                       "avg_daily_before": round(m["step"]["before"]),
                                       "avg_daily_after": round(m["step"]["after"]),
-                                      "note": "Timing only: never call it the cause."}
+                                      "note": "For the chart and the roadmap card only, never beside the rate."}
                                      if m["step"] else None),
             "summary": m["narrative"]}
 

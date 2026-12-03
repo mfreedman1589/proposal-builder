@@ -11,6 +11,8 @@ the real client's files are local only (tests/test_wrapup_real.py).
 QA rules R93-R109 (R103-R109: the 2026-12-01/02 follow-ups).
 """
 import copy
+import dataclasses
+import re
 import os
 import sys
 import tempfile
@@ -220,9 +222,10 @@ def check_momentum():
     flat = [(day, 30_000 + (500 if day.day % 2 else -500)) for day, _v in daily()]
     check("day-to-day wobble is no step", rw.step_change(flat) is None)
     m = rw.momentum_facts(a, d, o, "wrap")
-    check("the narrative says when, never why",
-          "after daily delivery stepped down" in m["narrative"] and "because" not in m["narrative"]
-          and "due to" not in m["narrative"], m["narrative"])
+    check("the narrative tells the rate trend by its own figures, never delivery (R110)",
+          "It eased in November, to 3.20% in the last complete week." in m["narrative"]
+          and not re.search(r"deliver|impressions|pacing|because|due to", m["narrative"]),
+          m["narrative"])
     check("retargeting click-through per week rides the same weeks",
           all(w["ctr"] is not None for w in m["weeks"]) and m["ctr"]["direction"] == "up")
     check("a monthly report gets no momentum slide",
@@ -359,14 +362,16 @@ def check_small_counts_and_dashes():
                           "meaning": "The offers did the work.", "action": None}],
              "zip_narrative": "Palmyra led — by far."}
     out = app._wrapup_draft_rules(draft, facts)
-    first = out["threads"][0]
-    check("a 17-visitor confirmation thread is never the lead",
-          first["head"] == "Offers Drew Visitors" and out["threads"][1]["kind"] == "confirmation",
+    small = next(t for t in out["threads"] if t.get("kind") == "confirmation")
+    check("a 17-visitor confirmation thread is no highlight of its own (R111)",
+          small["finding"] is None and small["meaning"] is None and small["small_count"],
           out["threads"])
-    check("...but keeps its highlight and takeaway line (St. James: always a highlight)",
-          out["threads"][1]["finding"] and out["threads"][1]["meaning"])
-    hi, _ta, _wn = ra.distribute_threads(out["threads"])
-    check("...so the first highlight is the other thread", hi[0][0] == "Offers Drew Visitors", hi)
+    hi, ta, _wn = ra.distribute_threads(out["threads"])
+    check("...so Highlights and Takeaways carry only the other thread",
+          [h for h, _x in hi] == ["Offers Drew Visitors"] and len(ta) == 1, (hi, ta))
+    check("...and the review list says why",
+          any("too few to stand as a highlight" in n for n in out["_review_notes"]),
+          out["_review_notes"])
     check("no em dash survives in a thread or a narrative",
           "—" not in str(out), out["zip_narrative"])
     check("no_em_dashes reads a spaced dash as a comma",
@@ -374,6 +379,8 @@ def check_small_counts_and_dashes():
     big = ra.build_facts_payload(attribution(confirmations=60), d, goals=[], report_type="wrap")
     out = app._wrapup_draft_rules(draft, big)
     check("60 confirmation visitors keep the lead", out["threads"][0]["kind"] == "confirmation")
+    check("...as one total under a plain label, the drafted lines kept (no page title in them)",
+          out["threads"][0]["finding"] == "17 visitors confirmed.", out["threads"][0])
 
 
 def check_basis_note_and_tiles():
@@ -494,8 +501,17 @@ def check_one_sheet():
                            "small_count": True, "anchor": "signal",
                            "finding": "17 visitors reached a confirmation page.",
                            "meaning": "17 visitors confirmed."}]
+    # R111's supporting detail says "completed contact forms": that is not ad
+    # completion, and must not cost the one-sheet its completion takeaway.
+    detail = trend_only + [{"head": "Offer Pages Led", "kind": "offer", "anchor": "signal",
+                            "finding": "The offer pages led, plus 17 completed contact forms.",
+                            "meaning": "The offer pages led, plus 17 completed contact forms."},
+                           {"head": "Visitors Reached Confirmation Pages", "small_count": True,
+                            "kind": "confirmation", "anchor": "signal", "finding": None,
+                            "meaning": None}]
     for label, threads in (("no threads at all", []), ("only the trend thread", trend_only),
-                           ("a trend and a 17-visitor confirmation thread", small)):
+                           ("a trend and a 17-visitor confirmation thread", small),
+                           ("a takeaway carrying 'plus 17 completed contact forms'", detail)):
         out = TMP / f"sheet_{len(threads)}.pptx"
         ra.build_summary_slide(str(TEMPLATE), str(out), attribution=a, delivery=d,
                                client_name="Example Bank", threads=threads,
@@ -732,6 +748,148 @@ def check_offer_pages():
           and thread.get("takeaway_head"), thread)
 
 
+def check_pacing_is_not_a_cause():
+    print("\nR110. Pacing is not a cause: no delivery or pacing change beside the rate")
+    import app
+    a, d = attribution(), delivery()
+    facts = ra.build_facts_payload(a, d, goals=[], ott=ott(), report_type="wrap")
+    bank = ("The campaign built response steadily over six weeks at roughly 32,000 average daily "
+            "impressions, reaching a peak attributed rate of 4.70% during Oct 18\u201324; the rate "
+            "eased in November after daily delivery stepped down from about 32,000 to about "
+            "21,000 impressions on Oct 19.")
+    draft = {"threads": [
+        {"head": "Steady Weight Drove the Peak", "takeaway_head": "Steady Weight Drove the Peak",
+         "anchor": "goal", "finding": "The attributed rate rose from 3.90% to 4.70% by week six. "
+                                      "After daily delivery stepped down on Oct 19, the rate eased.",
+         "meaning": bank, "action": "Hold a steady weight for the full flight."},
+        {"head": "Offers Drew Visitors", "anchor": "signal",
+         "finding": "3,100 visitors viewed the business offer.",
+         "meaning": "3,100 visitors viewed the business offer, the most of any page."}],
+        "attribution_narrative": "The rate eased in November once pacing slowed. Banking "
+                                 "Intenders responded at 4.80%.",
+        "delivery_narrative": "Daily delivery stepped down from about 32,000 to about 21,000 "
+                              "impressions on Oct 19, and the campaign delivered in full."}
+    hits = app._pacing_cause_violations(draft)
+    check("the bank takeaway, the 'after daily delivery stepped down' highlight, the heading "
+          "and the narrative sentence are all caught",
+          {f for f, _s in hits} == {"thread 1 finding", "thread 1 meaning",
+                                    "thread 1 takeaway_head", "attribution_narrative"}, hits)
+    check("...a delivery narrative and an action are not read",
+          not any("delivery_narrative" in f or "action" in f for f, _s in hits), hits)
+    check("the corrective retry is told the rule", "pacing_cause" in app._RULE_CORRECTIONS
+          and "pacing_cause" in app._sentence_rule_violations(draft, facts))
+    out = app._enforce_draft_rules(copy.deepcopy(draft), facts, a)
+    trend = next(t for t in out["threads"] if t.get("kind") == "trend")
+    shown = " ".join(str(t.get(k) or "") for t in out["threads"]
+                     for k in ("head", "takeaway_head", "finding", "meaning"))
+    check("no highlight or takeaway names delivery, pacing, weight or daily impressions",
+          not re.search(r"deliver|pacing|\bweight\b|daily|impressions a day", shown, re.I), shown)
+    check("...the heading is the rate trend's own",
+          trend["head"] == "Response Built Over Six Weeks"
+          and trend["takeaway_head"] == "The Rate Peaked in Week Six", trend)
+    _hi, ta, _wn = ra.distribute_threads(out["threads"])
+    check("...and the takeaway keeps a heading of its own (never blank)",
+          ta[0][0] == "The Rate Peaked in Week Six", ta)
+    check("...and the takeaway is Python's: the rise, then the easing",
+          trend["meaning"] == "The weekly attributed rate climbed from 3.90% to 4.70% over six "
+                              "weeks, then eased over the following three weeks.", trend["meaning"])
+    check("the rate sentence beside the removed one stays",
+          "rose from 3.90% to 4.70%" in str(trend["finding"]), trend["finding"])
+    check("the narrative keeps its other sentence and loses the pacing one",
+          out["attribution_narrative"] == "Banking Intenders responded at 4.80%.",
+          out["attribution_narrative"])
+    check("the delivery narrative and the action are untouched",
+          out["delivery_narrative"] == draft["delivery_narrative"]
+          and trend["action"] == "Hold a steady weight for the full flight.")
+    check("the review list names what was removed",
+          sum("pacing is not a cause" in n for n in out["_review_notes"]) >= 3
+          and any("Replaced the heading \"Steady Weight Drove the Peak\"" in n
+                  for n in out["_review_notes"]), out["_review_notes"])
+    again = app._enforce_draft_rules(copy.deepcopy(out), facts, a)
+    check("idempotent: a second pass changes nothing", again["threads"] == out["threads"])
+    for ok in ("The attributed rate rose from 3.90% to 4.70% by week six.",
+               "Retargeting click-through rose from 0.08% to 0.27%.",
+               "Piedmont delivered 44% of impressions and 70% of the response.",
+               "The campaign delivered 1,834,176 impressions in full."):
+        check(f"left alone: {ok[:48]}", not app._pacing_cause_problem(ok, True))
+    monthly = ra.build_facts_payload(a, d, goals=[], report_type="monthly")
+    out = app._enforce_draft_rules(copy.deepcopy(draft), monthly, a)
+    shown = " ".join(str(t.get(k) or "") for t in out["threads"]
+                     for k in ("head", "takeaway_head", "finding", "meaning"))
+    check("a mid-flight (monthly) report is held to the same rule",
+          not re.search(r"deliver|pacing|\bweight\b|daily", shown, re.I), shown)
+    repeats = [n for t in out["threads"] for k in ("finding", "meaning")
+               for s_ in app._split_sentences(str(t.get(k) or ""))
+               for n in set(re.findall(r"\d[\d,.]*%?", s_)) if len(n) > 2
+               and len(re.findall(re.escape(n) + r"(?![\d,.%])", s_)) > 1]
+    check("no sentence repeats the same figure", not repeats, repeats)
+
+
+def check_confirmation_wording():
+    print("\nR111. Confirmation pages: one total, a plain label, never a page title")
+    import app
+    d = delivery()
+
+    def bank(contact, popup, generic):
+        a = attribution(confirmations=0)
+        urls = {u: v for u, v in a.by_url.items() if "thank-you" not in u}
+        urls.update({f"{SITE}/thank-you/contact.html": contact,
+                     f"{SITE}/thank-you/contact-popup.html": popup,
+                     f"{SITE}/thank-you/thank-you.html": generic})
+        return staged(dataclasses.replace(a, by_url=urls))
+
+    a = bank(11, 4, 2)
+    facts = ra.build_facts_payload(a, d, goals=[], ott=ott(), report_type="wrap")
+    titles = [p["label"] for p in facts["confirmation_pages"]]
+    check("the facts carry the pages summed under one label",
+          facts["confirmation_total"] == {"total": 17, "label": "completed contact forms"},
+          (facts.get("confirmation_total"), titles))
+    draft = {"threads": [
+        {"head": "Visitors Reached Confirmation Pages", "anchor": "signal",
+         "finding": f"Attributed visitors reached a confirmation page: {titles[0]} drew 11 "
+                    f"visitors, {titles[1]} 4 and {titles[2]} 2.",
+         "meaning": f"The {titles[0]} page drew the most confirmation-page visits (11 visitors)."},
+        {"head": "Rates Compared", "anchor": "signal",
+         "finding": f"190 visitors viewed the compare page. The {titles[0]} page drew 11.",
+         "meaning": "190 visitors compared rates."}]}
+    out = app._enforce_draft_rules(copy.deepcopy(draft), facts, a)
+    hi, ta, _wn = ra.distribute_threads(out["threads"])
+    shown = " ".join(f"{h} {x}" for h, x in hi + ta)
+    check("under 25: no confirmation highlight or takeaway of its own",
+          not any("Confirmation" in h or "Completing" in h for h, _x in hi + ta), (hi, ta))
+    check("...and no page title anywhere in Highlights or Takeaways",
+          not any(t.lower() in shown.lower() for t in titles), shown)
+    offer = next(t for t in out["threads"] if t.get("kind") == "offer")
+    check("...the count rides on the offer pages' takeaway as a supporting detail",
+          offer["meaning"].endswith(", plus 17 completed contact forms."), offer["meaning"])
+    check("...and 17 traces to the facts (the facts-only check passes it)",
+          not app._attr_draft_number_violations([("takeaway", offer["meaning"])], facts))
+    again = app._enforce_draft_rules(copy.deepcopy(out), facts, a)
+    check("idempotent: the detail is added once",
+          next(t for t in again["threads"] if t.get("kind") == "offer")["meaning"]
+          == offer["meaning"] and again["threads"] == out["threads"])
+    a = bank(40, 15, 5)
+    facts = ra.build_facts_payload(a, d, goals=[], ott=ott(), report_type="wrap")
+    out = app._enforce_draft_rules(copy.deepcopy(draft), facts, a)
+    confirm = next(t for t in out["threads"] if t.get("kind") == "confirmation")
+    check("25 or more: one highlight, the total under its plain label",
+          confirm["finding"] == "60 completed contact forms came from attributed visitors."
+          and "60 completed contact forms" in confirm["meaning"], confirm)
+    shown = " ".join(str(t.get(k) or "") for t in out["threads"] for k in ("finding", "meaning"))
+    check("...still no page title, in that thread or any other",
+          not any(t.lower() in shown.lower() for t in titles), shown)
+    check("...and the offer takeaway carries no 'plus' detail",
+          "plus" not in next(t for t in out["threads"] if t.get("kind") == "offer")["meaning"])
+    mixed = {"confirmation_pages": [{"label": "Thank You / Tour", "visitors": 20},
+                                    {"label": "Thank You / Contact", "visitors": 30}]}
+    check("two kinds of confirmation page: the plain generic label",
+          ra.confirmation_summary(mixed) == {"total": 50, "label": "confirmation-page visits"})
+    check("a minority kind doesn't name the total",
+          ra.confirmation_summary({"confirmation_pages": [
+              {"label": "Thank You", "visitors": 40}, {"label": "Tour Scheduled", "visitors": 25}]})
+          == {"total": 65, "label": "confirmation-page visits"})
+
+
 def check_takeaway_figures():
     print("\nR107. Every takeaway carries a figure; a rise then an easing is told rise first")
     import app
@@ -754,9 +912,9 @@ def check_takeaway_figures():
     check("the trend takeaway leads with the rise: from X% to Y% over N weeks",
           trend.startswith("The weekly attributed rate climbed from 3.90% to 4.70% over six weeks"),
           trend)
-    check("...then the easing, beside the delivery step change",
-          "then eased over the following three weeks, after daily delivery stepped down by "
-          "about a third on Oct 19" in trend, trend)
+    check("...then the easing, by when it came and never beside a delivery change (R110)",
+          trend.endswith("then eased over the following three weeks.")
+          and "deliver" not in trend, trend)
     check("'momentum slipped' is gone, with a review note",
           "momentum" not in trend.lower()
           and any("no figure behind it" in n for n in out["_review_notes"]), out["_review_notes"])
@@ -865,6 +1023,8 @@ def main():
     check_audience_narrative()
     check_offer_pages()
     check_takeaway_figures()
+    check_pacing_is_not_a_cause()
+    check_confirmation_wording()
     check_timing_and_retargeting_narratives()
     check_branch_chart()
     check_deck()

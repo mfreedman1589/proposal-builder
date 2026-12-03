@@ -5031,18 +5031,6 @@ def trend_thread(trend):
     }
 
 
-def _step_down_words(before, after):
-    """"by about a third" for a 34% step; where no plain fraction is close,
-    the two daily levels (figures the facts carry), never a new percentage."""
-    share = 1 - after / before
-    for value, words in ((0.25, "a quarter"), (1 / 3, "a third"), (0.5, "half"),
-                         (2 / 3, "two thirds"), (0.75, "three quarters")):
-        if abs(share - value) <= 0.035:
-            return f"by about {words}"
-    return (f"from about {_int(round(before, -2))} to about {_int(round(after, -2))} "
-            f"impressions a day")
-
-
 def trend_takeaway_head(trend):
     """The trend takeaway's heading when the peak came before the last week
     on air: the rise, which is what the line under it leads with."""
@@ -5061,8 +5049,8 @@ def peak_meaning(trend):
         return (f"Response peaked in the last week on air ({label}), so the next flight starts "
                 f"from a stronger base.")
     if label and number:
-        # Rise first, with its figures; then the easing, beside any delivery
-        # step change (follow-ups, 2026-12-01). Never an unanchored negative.
+        # Rise first, with its figures; then the easing (follow-ups,
+        # 2026-12-01). Never an unanchored negative.
         word = _NUMBER_WORDS.get(number, str(number))
         on_air = [w for w in trend.get("weeks") or [] if not w.get("dark")]
         first = on_air[0]["attributed_rate"] if on_air else None
@@ -5074,13 +5062,10 @@ def peak_meaning(trend):
         later = [w for w in on_air[number:] if not w.get("still_accruing")]
         if later and later[-1]["attributed_rate"] < trend["peak_rate"]:
             n = len(later)
+            # The easing is told by when it came, never by a delivery or
+            # pacing change beside it (pacing is not a cause, 2026-12-03).
             text += (f", then eased over the following "
                      f"{'week' if n == 1 else _NUMBER_WORDS.get(n, str(n)) + ' weeks'}")
-            step = trend.get("delivery_step_change") or {}
-            before, after = step.get("avg_daily_before"), step.get("avg_daily_after")
-            if before and after and after < before:
-                text += (f", after daily delivery stepped down {_step_down_words(before, after)}"
-                         f" on {step.get('date')}")
         return text + "."
     if swing.get("direction") == "up":
         return (f"{swing.get('last_label', 'The later flight')} outperformed the first, so the "
@@ -7431,13 +7416,11 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
     _basis = region_geography_basis(delivery if not sports_only else None, facts.get("wrapup"))
     if _basis:
         facts["geography_basis"] = _basis
-    # The trend's takeaway states an easing beside the delivery step change
-    # when there is one (`peak_meaning`).
-    _step = ((facts.get("wrapup") or {}).get("weekly_momentum") or {}).get("delivery_step_change")
-    if _step and isinstance(facts.get("trend"), dict):
-        facts["trend"] = {**facts["trend"], "delivery_step_change": _step}
     # B8: counts too small to lead.
     facts["small_count_min"] = report_wrapup.SMALL_COUNT_MIN
+    # Every confirmation page as one total under one plain label: what a
+    # highlight or takeaway says instead of a page title (2026-12-03).
+    facts["confirmation_total"] = confirmation_summary(facts)
     return facts
 
 
@@ -7623,6 +7606,39 @@ def _norm_head(text):
 
 
 IDEAS_HEADING = "Ideas to consider:"
+
+
+# What a site's confirmation pages are, in plain words (2026-12-03): a
+# highlight or takeaway never shows a raw page title ("Thank You / Contact
+# Popup"), it gives every confirmation page summed under one label.
+_CONFIRMATION_LABELS = (("contact", "completed contact forms"),
+                        ("inquir", "completed contact forms")) + _CONFIRMATION_KINDS
+CONFIRMATION_GENERIC_LABEL = "confirmation-page visits"
+
+
+def confirmation_summary(facts_payload):
+    """{"total", "label"} for the site's confirmation pages, or None without
+    any. The total is the goal path's confirmation step when it has one
+    (page visits), else every confirmation page's visitors added up. The
+    label names what was completed (`_CONFIRMATION_LABELS`) only when one
+    kind of page holds most of the total and no second kind is present; otherwise it is "confirmation-page visits"."""
+    pages = (facts_payload or {}).get("confirmation_pages") or []
+    if not pages:
+        return None
+    summed = sum(int(p.get("visitors") or 0) for p in pages)
+    step = next((st.get("page_visits") for st in (facts_payload or {}).get("goal_path") or []
+                 if st.get("step") == "Confirmation pages"), None)
+    total = int(step or summed)
+    by_kind = {}
+    for page in pages:
+        name = str(page.get("label") or "").lower()
+        label = next((words for token, words in _CONFIRMATION_LABELS if token in name), None)
+        if label:
+            by_kind[label] = by_kind.get(label, 0) + int(page.get("visitors") or 0)
+    label = CONFIRMATION_GENERIC_LABEL
+    if len(by_kind) == 1 and summed and next(iter(by_kind.values())) * 2 > summed:
+        label = next(iter(by_kind))
+    return {"total": total, "label": label}
 
 
 def distribute_threads(threads):
@@ -14299,7 +14315,8 @@ def summary_fallback_takeaways(attribution, delivery, client_name=None, covered=
                     f"{phrase[0].upper() + phrase[1:]} visits with timing data came within 3 "
                     f"days of an ad."))
     vcr, frequency = _get(delivery, "vcr"), _get(delivery, "frequency")
-    if vcr and "completion" not in covered and "completed" not in covered:
+    # Ad completion already on the slide, never "completed contact forms".
+    if vcr and not re.search(r"completion|completed\s+[\d.]+%|watched through", covered):
         tail = (f", at an average frequency of {frequency:.1f} per household" if frequency else "")
         out.append(("Ads Were Watched Through",
                     f"Viewers completed {_pct(vcr, 1)} of the streaming ads{tail}."))

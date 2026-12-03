@@ -686,10 +686,11 @@ def check_confirmation_pages(rep):
     confirm = [t for t in enforced["threads"] if t.get("kind") == "confirmation"]
     rep.check("missing from the draft -> added as a protected highlight thread",
              len(confirm) == 1 and confirm[0]["protected"], enforced["threads"])
-    rep.check("...leading with the confirmation-page visits total, each page with its own "
-             "visitors (the labeling rule)",
-             confirm and confirm[0]["finding"].startswith("65 confirmation-page visits")
-             and "40 visitors" in confirm[0]["finding"] and "25" in confirm[0]["finding"], confirm)
+    rep.check("...the confirmation-page visits total under one plain label, no page title "
+             "(QA R111)",
+             confirm and confirm[0]["finding"] == "65 confirmation-page visits came from "
+                                                  "attributed visitors."
+             and "Thank You" not in confirm[0]["finding"] + confirm[0]["meaning"], confirm)
     stripped_meaning = _draft(threads=[{
         "head": "Confirmation Pages Reached", "anchor": "goal", "goal_ref": GOALS[0],
         "finding": "40 visitors reached the Thank You confirmation page.",

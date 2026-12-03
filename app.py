@@ -3422,14 +3422,17 @@ def attr_wrapup_prompt_rules(facts_payload):
         "visitors) can support a takeaway line but never the FIRST thread, never a thread's "
         "head, and never the report's lead.** **The peak week is facts.trend.peak_label: a "
         "sentence about when response peaked names that week, and says \"the last week on "
-        "air\" only when facts.trend.peak_is_last_week_on_air is true.**",
+        "air\" only when facts.trend.peak_is_last_week_on_air is true.**"
+        " **A highlight or takeaway about the rate tells the rate's own story: the weeks it "
+        "built, the rate it reached, the month it eased. Delivery levels, pacing and daily "
+        "impressions are shown on the charts.**",
         ("**Every thread's \"meaning\" (the takeaway line) carries at least one figure from the "
          "facts: a count, a rate, a share or a multiple. A takeaway with no figure is left off "
          "the deck.** **A rate that rose and later eased is written rise first: the rate it "
-         "climbed from, the rate it reached and over how many weeks; then the easing, in the "
-         "same sentence as facts.trend.delivery_step_change when there is one (\"after daily "
-         "delivery stepped down\"). Write what the figures did; a line about momentum, energy "
-         "or fatigue with no figure behind it is left off.**"
+         "climbed from, the rate it reached and over how many weeks; then the easing and "
+         "when it came (\"then eased over the following three weeks\"). Write what the rate "
+         "figures did; a line about momentum, energy or fatigue with no figure behind it is "
+         "left off.**"
          if report_wrapup.is_wrap(facts_payload.get("report_type")) else "")]
     rules = [r for r in rules if r]
     stages = facts_payload.get("page_stages") or {}
@@ -3443,10 +3446,11 @@ def attr_wrapup_prompt_rules(facts_payload):
     schema = ""
     if wrap.get("weekly_momentum"):
         rules.append(
-            "**Momentum (facts.wrapup.weekly_momentum):** the weekly attributed rate with the "
-            "average daily delivery behind it. A delivery step change is TIMING, never a cause: "
-            "\"after daily delivery stepped down\", never \"because\" or \"due to\". A week "
-            "marked still_accruing is never a decline.")
+            "**Momentum (facts.wrapup.weekly_momentum):** the weekly attributed rate. A thread "
+            "or narrative about it describes the rate trend by its own figures: the weeks it "
+            "built, the rate it reached, the month it eased. Delivery levels belong to the "
+            "chart and to the roadmap card that carries them. A week marked still_accruing is "
+            "never a decline.")
     # Said to the model only when the regions carry response figures (a
     # ZIP-group file). With delivery lines alone the rule is enforced in code
     # (`_regions_not_dmas`) and the prompt is left as it was: the extra
@@ -3664,7 +3668,7 @@ How to write about it:
 **Report rules from the St. James review (2026-10-09) -- each one is checked after you respond:**
 - **One percentage per fact.** A page, a group, a ZIP or a creative gets one percentage at most in a sentence; give a page its visitor count, a group its visit_share, a flight or week its attributed rate. A share and a second percentage for the same item ("10% of attributed page visits and 21.7% of attributed visitors") is one fact said twice -- pick one.
 - **Claims follow the data.** Response claims (attributed rate, visits, "strongest", "most efficient") are made only about dimensions the export carries attribution for: market, audience, creative, ZIP, page, day of week, device, recency, referral, and the weeks/flights in "trend". Daypart, hour and publisher delivery mix are DELIVERY facts -- describe them as delivery ("most impressions ran 7PM–midnight"), and keep every rate/response/targeting recommendation to the dimensions above.
-- **Confirmation pages.** For an auto dealer (facts.vertical "auto", or facts.analyst present) online-conversion pages -- confirmation, thank-you, checkout -- are never a highlight, a takeaway or a thread; the Where Visitors Went slide keeps their data. Otherwise, when "confirmation_pages" is non-empty, one goal thread reports them in the words "reached a confirmation page": the confirmation step's total as confirmation-page visits ("114 confirmation-page visits"), and any single page by its own visitors ("49 visitors reached the Thank You page"). The conversion vocabulary belongs to facts.conversions alone. Python adds the thread if you leave it out.
+- **Confirmation pages.** For an auto dealer (facts.vertical "auto", or facts.analyst present) online-conversion pages -- confirmation, thank-you, checkout -- are never a highlight, a takeaway or a thread; the Where Visitors Went slide keeps their data. Otherwise, when "confirmation_pages" is non-empty, highlights and takeaways give them as ONE figure in plain words, facts.confirmation_total: its "total" with its "label" ("114 confirmation-page visits", "42 completed contact forms"). A thread or takeaway says what was completed, in those words, and leaves the page titles to the Where Visitors Went slide. When the total is at or above facts.small_count_min, one goal thread reports it; below that, it is a supporting detail at the end of another takeaway ("..., plus 17 completed contact forms"). The conversion vocabulary belongs to facts.conversions alone. Python adds the thread if you leave it out.
 - **Goal path.** "goal_path" is ONE column of steps grouped by what a page is for, whatever location it belongs to (location/product pages, sign-up, pricing & purchase, confirmation), each with "page_visits" (a sum) and its "top_pages" (single pages). The slide shows only this table -- no location comparison; compare locations only when "goal_path_by_location" is present (the rep turned it on). **Each step stands on its own count:** write what visitors REACHED ("Attributed visitors reached every step of the membership path, including 114 confirmation-page visits"), joining steps only with "and" or a comma -- the counts are separate pages, so no verb of motion or cause sits between two steps, and the path is called by "path_noun" ("the membership path").
 - **Page stages.** When "page_stages" is present, the site's pages are grouped into stages named in the client's own words (each stage's "label"), and "goal_path" and "intent" ARE those stages. Cite a page group only as one of these stages, with its own "page_visits" -- or, on a dealer site ("page_stages"."page_types" present), as one of those page types (the Auto-Sales Analyst's own categories: "New VDP", "Used VDP", "New Car Search"...), named exactly, with its own "page_visits"; the slide's rows are those page types. The one share of page visits that may be written is "evaluate_act_share_of_page_visits" (as in "page_stages"."headline") -- no other page-visit share. Pages in the Existing customer stage are existing customers, never new interest or prospects. Lead with the campaign's own pages ("campaign_pages") when naming specific pages.
 - **Where Visitors Went lines are about THIS campaign's pages.** Every URL bullet names a real page or step from "goal_path"/"confirmation_pages" with its own figure; "goal_path_details" are Python-written specifics to draw on (the confirmation-step detail first -- e.g. "34 of the 114 confirmation-page visits were tour bookings"). A line that names no page and cites no figure is replaced.
@@ -4456,6 +4460,7 @@ def _sentence_rule_violations(draft, facts_payload, attribution=None):
         "ended_line": _ended_line_violations(draft, facts_payload),
         "incremental": _incremental_violations(draft, facts_payload),
         "optimize_dimension": _optimize_dimension_violations(draft),
+        "pacing_cause": _pacing_cause_violations(draft),
     }
 
 
@@ -4494,6 +4499,9 @@ _RULE_CORRECTIONS = {
     "incremental": ("called visitors incremental, though how many visitors the two campaigns "
                     "share is unknown -- say what each campaign brought"),
     "optimize_dimension": "recommended daypart or publisher optimization, which this report never recommends",
+    "pacing_cause": ("set a delivery or pacing change (or average daily impressions) beside the "
+                     "rate -- describe the rate trend by its own figures: the weeks it built, the "
+                     "rate it reached, when it eased; delivery levels stay on the chart"),
 }
 _RULE_REVIEW_NOTES = {
     "flow_verbs": "says one page step led to or drove another, which page-visit counts can't show",
@@ -4512,6 +4520,8 @@ _RULE_REVIEW_NOTES = {
     "ended_line": "recommends a change to an audience whose lines have ended",
     "incremental": "calls visitors incremental when the campaigns' overlap is unknown",
     "optimize_dimension": "recommends daypart or publisher optimization",
+    "pacing_cause": ("explains the rate with a delivery or pacing change, or quotes daily "
+                     "impressions (pacing is not a cause)"),
     "incremental_rewritten": ("called visitors incremental when the campaigns' overlap is "
                               "unknown; a reworded sentence without it took its place"),
     "incremental_sentence": ("called visitors incremental when the campaigns' overlap is "
@@ -4699,28 +4709,159 @@ def _fix_zip_actions(draft, facts_payload):
     return draft
 
 
-def _confirmation_finding(total, listed):
-    """The step total is page visits ("114 confirmation-page visits"); each
-    single page named after it is visitors (the labeling rule)."""
-    if total:
-        return f"{total:,} confirmation-page visits — {listed}."
-    return f"Attributed visitors reached a confirmation page: {listed}."
+def _confirmation_is_small(facts_payload):
+    summary = report_assembly.confirmation_summary(facts_payload)
+    small = (facts_payload or {}).get("small_count_min") or report_wrapup.SMALL_COUNT_MIN
+    return bool(summary) and summary["total"] < small
+
+
+def _confirmation_finding(facts_payload):
+    """The confirmation highlight: one total under one plain label."""
+    summary = report_assembly.confirmation_summary(facts_payload)
+    return f"{summary['total']:,} {summary['label']} came from attributed visitors."
 
 
 def _confirmation_meaning(confirmations, facts_payload):
     """A specific takeaway for the confirmation thread: which locations the
-    completions came from when the pages name them, else which page led."""
+    completions came from when the pages name them, else the total."""
     locations = (facts_payload or {}).get("goal_locations") or []
     named = [loc for loc in locations
              if any(loc.lower() in str(c["label"]).lower() for c in confirmations)]
+    summary = report_assembly.confirmation_summary(facts_payload)
     if len(named) >= 2:
-        top = confirmations[0]["label"]
-        shared = not any(loc.lower() in str(top).lower() for loc in locations)
-        return (f"Completions came from both {named[0]} and {named[1]}"
-                + (f", alongside the shared {top} page." if shared else "."))
-    top = confirmations[0]
-    return (f"The {top['label']} page drew the most confirmation-page visits "
-            f"({int(top.get('visitors') or 0):,} visitors).")
+        return (f"Completions came from both {named[0]} and {named[1]}: "
+                f"{summary['total']:,} {summary['label']} in all.")
+    return (f"Visitors who saw the campaign went on to act on the site: "
+            f"{summary['total']:,} {summary['label']}.")
+
+
+def _confirmation_title_re(facts_payload):
+    """Matches a raw confirmation page title in a sentence, or None. A
+    one-word title ("Success") counts only as "the Success page"."""
+    parts = []
+    for page in (facts_payload or {}).get("confirmation_pages") or []:
+        label = str(page.get("label") or "").strip()
+        if len(label) < 4:
+            continue
+        escaped = re.escape(label).replace(r"\ ", r"\s+")
+        parts.append(rf"\b{escaped}\b" if " " in label
+                     else rf"\b{escaped}\s+(?:confirmation\s+)?page\b")
+    return re.compile("|".join(sorted(parts, key=len, reverse=True)), re.IGNORECASE) if parts else None
+
+
+def _confirmation_wording(threads, facts_payload, notes):
+    """Confirmation pages in Highlights and Takeaways (2026-12-03), idempotent.
+
+    No highlight or takeaway shows a raw confirmation page title: the
+    confirmation thread's own lines give way to the summed total under its
+    plain label, and a sentence naming a title in any other thread is
+    removed. A total under the small-count minimum is no highlight of its
+    own: the thread loses its lines (its action stays) and the count rides
+    as a supporting detail on the offer pages' takeaway when there is one."""
+    summary = report_assembly.confirmation_summary(facts_payload)
+    if not summary or _is_auto(facts_payload):
+        return threads
+    confirmations = (facts_payload or {}).get("confirmation_pages") or []
+    title = _confirmation_title_re(facts_payload)
+    small = _confirmation_is_small(facts_payload)
+    out = []
+    for thread in threads:
+        if not isinstance(thread, dict):
+            out.append(thread)
+            continue
+        thread = dict(thread)
+        if thread.get("kind") == "confirmation":
+            if small:
+                if thread.get("finding") or thread.get("meaning"):
+                    note = (f"Left the confirmation pages out of Highlights: "
+                            f"{summary['total']:,} {summary['label']} is too few to stand as a "
+                            f"highlight on its own.")
+                    if note not in notes:
+                        notes.append(note)
+                thread["finding"], thread["meaning"], thread["small_count"] = None, None, True
+            else:
+                for key, made in (("finding", _confirmation_finding(facts_payload)),
+                                  ("meaning", _confirmation_meaning(confirmations, facts_payload))):
+                    text = str(thread.get(key) or "")
+                    if not text.strip() or (title and title.search(text)):
+                        thread[key] = made
+            out.append(thread)
+            continue
+        if title:
+            for key in ("finding", "meaning"):
+                text = thread.get(key)
+                if not isinstance(text, str) or not title.search(text):
+                    continue
+                kept = [s_ for s_ in _SENTENCE_SPLIT_RE.split(text) if not title.search(s_)]
+                note = (f"Removed a sentence naming a confirmation page by its page title from "
+                        f"the thread \"{thread.get('head')}\": \"{text}\"")
+                if note not in notes:
+                    notes.append(note)
+                thread[key] = " ".join(kept).strip() or None
+        out.append(thread)
+    if small:
+        detail = f"plus {summary['total']:,} {summary['label']}"
+        offer = next((t for t in out if isinstance(t, dict) and t.get("kind") == "offer"
+                      and str(t.get("meaning") or "").strip()), None)
+        if offer is not None and detail not in offer["meaning"]:
+            offer["meaning"] = offer["meaning"].rstrip().rstrip(".") + f", {detail}."
+    return out
+
+
+# Pacing is not a cause (2026-12-03). The rep may not know why a campaign
+# paced the way it did, and a client reads "after daily delivery stepped
+# down" as the reason the rate moved. Charts show delivery; a highlight, a
+# takeaway or a narrative describes the rate trend itself.
+_DAILY_DELIVERY_RE = re.compile(
+    r"\b(?:average|avg\.?)\s+daily\b|\bdaily\s+(?:impressions?|delivery|weight|average|pacing)\b|"
+    r"\bimpressions\s+(?:a|per|each)\s+day\b|\bper[- ]day\s+(?:impressions|delivery)\b",
+    re.IGNORECASE)
+_PACING_CHANGE_RE = re.compile(
+    r"\b(?:delivery|pacing|weight)\s+(?:\w+\s+){0,2}?(?:stepped|dropped|slowed|fell|eased|"
+    r"tapered|ramped|increased|rose|lightened|declined|changed|shifted|drove|lifted|built|"
+    r"(?:was|were)\s+(?:cut|reduced|pulled\s+back|lowered|raised))\b|"
+    r"\bstep[- ]change\b|"
+    r"\b(?:steady|steadier|even|consistent|heavier|lighter|reduced|lower|higher|sustained|"
+    r"launch)\s+(?:weight|pacing|delivery)\b", re.IGNORECASE)
+_STEPPED_RE = re.compile(r"\bstep(?:ped|s)?[- ](?:down|up)\b", re.IGNORECASE)
+_DELIVERY_WORD_RE = re.compile(r"\bdeliver\w*|\bpacing\b|\bweight\b|\bimpressions\b", re.IGNORECASE)
+_RATE_WORD_RE = re.compile(r"\b(?:rates?|response|responded|momentum|peak(?:ed|s)?|eased|"
+                           r"visits?|visitors?)\b", re.IGNORECASE)
+_PACING_HIGHLIGHT_KEYS = ("head", "takeaway_head", "finding", "meaning")
+
+
+def _pacing_cause_problem(sentence, highlight):
+    """Whether a sentence breaks the pacing rule. In a highlight or takeaway
+    (`highlight`): any quote of daily impressions, and any delivery or
+    pacing change set beside the rate. In a narrative: only the second, and
+    a daily figure only beside the rate (a delivery narrative may describe
+    delivery)."""
+    sentence = str(sentence or "")
+    daily = _DAILY_DELIVERY_RE.search(sentence)
+    change = _PACING_CHANGE_RE.search(sentence) or (
+        _STEPPED_RE.search(sentence) and _DELIVERY_WORD_RE.search(sentence))
+    if highlight and (daily or change):
+        return True
+    return bool((daily or change) and _RATE_WORD_RE.search(sentence))
+
+
+def _pacing_cause_violations(draft):
+    """[(field, sentence)] -- a highlight, takeaway or narrative sentence
+    that explains a rate change with a delivery or pacing change, or quotes
+    average daily impressions. Delivery narratives are about delivery and
+    are not read; actions and the roadmap are recommendations, not
+    explanations, and are not read either."""
+    out = []
+    for label, holder, key in _draft_fields(draft):
+        if isinstance(key, str) and (key == "action" or key.startswith("delivery_")):
+            continue
+        if isinstance(holder, list):        # a URL bullet
+            continue
+        highlight = key in _PACING_HIGHLIGHT_KEYS
+        for sentence in _split_sentences(holder[key]):
+            if _pacing_cause_problem(sentence, highlight):
+                out.append((label, sentence.strip()))
+    return out
 
 
 def _mentions_weekly_peak(thread, trend):
@@ -4753,18 +4894,17 @@ def _ensure_story_threads(draft, facts_payload):
             existing = next((t for t in threads
                              if 0 <= str(t.get("finding") or "").lower().find("confirmation page") < 80),
                             None)
-        shown = confirmations[:3]
-        pieces = [f"{c['label']} drew {c['visitors']:,} visitors" if i == 0
-                  else f"{c['label']} {c['visitors']:,}" for i, c in enumerate(shown)]
-        listed = pieces[0] if len(pieces) == 1 else ", ".join(pieces[:-1]) + " and " + pieces[-1]
-        total = next((st.get("page_visits") for st in (facts_payload or {}).get("goal_path") or []
-                      if st.get("step") == "Confirmation pages"), None)
-        if existing is not None:
+        if _confirmation_is_small(facts_payload):
+            # Too few to be a highlight of its own: no thread is added, and a
+            # drafted one is marked so `_confirmation_wording` empties it.
+            if existing is not None:
+                existing["kind"] = "confirmation"
+        elif existing is not None:
             existing["protected"], existing["kind"] = True, "confirmation"
             if not str(existing.get("finding") or "").strip():
                 # Its own finding didn't survive the sentence rules -- the
                 # highlight still says what the facts say.
-                existing["finding"] = _confirmation_finding(total, listed)
+                existing["finding"] = _confirmation_finding(facts_payload)
             if not str(existing.get("meaning") or "").strip():
                 existing["meaning"] = _confirmation_meaning(confirmations, facts_payload)
         else:
@@ -4773,7 +4913,7 @@ def _ensure_story_threads(draft, facts_payload):
                 "takeaway_head": "Visitors Are Completing Actions",
                 "anchor": "goal" if goals else "signal",
                 "goal_ref": goals[0] if goals else None,
-                "finding": _confirmation_finding(total, listed),
+                "finding": _confirmation_finding(facts_payload),
                 "meaning": _confirmation_meaning(confirmations, facts_payload),
                 "action": None, "action_tier": 1, "protected": True, "kind": "confirmation"})
     comparison = (facts_payload or {}).get("creative_comparison")
@@ -5433,17 +5573,23 @@ def _wrapup_draft_rules(draft, facts_payload):
           (facts.trend.peak_label), or in "the last week on air" when it
           wasn't, is removed (review note); a trend thread left without a
           meaning gets Python's own (`report_assembly.peak_meaning`).
-    B8 -- a confirmation thread resting on fewer than SMALL_COUNT_MIN
-          visitors is never the lead: it moves behind the first other
-          thread (still a highlight and a takeaway line); the one-sheet
-          never heads with it (`report_assembly.fill_summary_slide`)."""
+    B8 -- confirmation pages are one summed total under a plain label,
+          never a page title; a total under SMALL_COUNT_MIN is no highlight
+          of its own and rides on the offer pages' takeaway
+          (`_confirmation_wording`).
+    Pacing -- no highlight, takeaway or narrative explains the rate with a
+          delivery or pacing change, or quotes daily impressions
+          (`_pacing_cause_problem`)."""
     if not isinstance(draft, dict):
         return draft
     draft = dict(draft)
     trend = (facts_payload or {}).get("trend") or {}
     notes = list(draft.get("_review_notes") or [])
 
-    def clean(text, where):
+    def clean(text, where, pacing=None):
+        # pacing: True for a highlight or takeaway line, False for a
+        # narrative, None where the pacing rule doesn't read (delivery
+        # narratives, actions).
         if not isinstance(text, str) or not text:
             return text
         text = report_wrapup.no_em_dashes(text)
@@ -5452,6 +5598,8 @@ def _wrapup_draft_rules(draft, facts_payload):
             problem = report_assembly.peak_claim_violation(sentence, trend)
             if not problem and _UNANCHORED_NEGATIVE_RE.search(sentence):
                 problem = "states a decline with no figure behind it"
+            if not problem and pacing is not None and _pacing_cause_problem(sentence, pacing):
+                problem = _RULE_REVIEW_NOTES["pacing_cause"]
             if problem:
                 note = f"Removed a sentence from the {where} that {problem}: \"{sentence}\""
                 if note not in notes:
@@ -5462,7 +5610,8 @@ def _wrapup_draft_rules(draft, facts_payload):
 
     for key in _DRAFT_TEXT_KEYS:
         if isinstance(draft.get(key), str):
-            draft[key] = clean(draft[key], key.replace("_", " ")) or None
+            draft[key] = clean(draft[key], key.replace("_", " "),
+                               None if key.startswith("delivery_") else False) or None
     for key in ("recap_goals", "url_intent_bullets"):
         if isinstance(draft.get(key), list):
             draft[key] = [report_wrapup.no_em_dashes(x) if isinstance(x, str) else x
@@ -5479,8 +5628,23 @@ def _wrapup_draft_rules(draft, facts_payload):
         thread = dict(thread)
         for key in _THREAD_TEXT_KEYS:
             if isinstance(thread.get(key), str):
-                thread[key] = clean(thread[key], f"thread {i + 1} {key}") or (
+                thread[key] = clean(thread[key], f"thread {i + 1} {key}",
+                                    True if key in ("takeaway_head", "finding", "meaning")
+                                    else None) or (
                     None if key not in ("head",) else thread[key])
+        # Pacing is not a cause: a heading saying so ("Steady Weight Drove
+        # the Peak") gives way to the takeaway heading when that is clean,
+        # else to the rate trend's own heading.
+        if _pacing_cause_problem(thread.get("head"), True):
+            was = thread["head"]
+            own = str(thread.get("takeaway_head") or "").strip()
+            thread["head"] = (own if own and not _pacing_cause_problem(own, True) else
+                              (report_assembly.trend_takeaway_head(trend) if trend.get("peak_label")
+                               else "Response Over the Flight"))
+            note = (f"Replaced the heading \"{was}\": a heading never explains the rate with "
+                    f"delivery or pacing.")
+            if note not in notes:
+                notes.append(note)
         if thread.get("kind") == "trend" and not str(thread.get("meaning") or "").strip():
             thread["meaning"] = report_assembly.peak_meaning(trend)
         # A rise that later eased is told rise first, with the rate it
@@ -5500,6 +5664,14 @@ def _wrapup_draft_rules(draft, facts_payload):
                                                      "Response Peaked Mid-Flight", None, "")
                      or thread.get("takeaway_head") == thread.get("head"))):
             thread["takeaway_head"] = report_assembly.trend_takeaway_head(trend)
+            if (report_assembly._norm_head(thread["takeaway_head"])
+                    == report_assembly._norm_head(thread.get("head"))):
+                # The same words as the highlight's heading would leave the
+                # takeaway with no heading at all (a takeaway never repeats
+                # a highlight's): name the peak week instead.
+                number = trend.get("peak_week_number")
+                word = report_assembly._NUMBER_WORDS.get(number, str(number))
+                thread["takeaway_head"] = f"The Rate Peaked in Week {str(word).capitalize()}"
         threads.append(thread)
     # One thread per story: a second thread about the weekly peak, beside
     # the trend thread, says the same thing twice on Takeaways.
@@ -5518,24 +5690,7 @@ def _wrapup_draft_rules(draft, facts_payload):
     # figures (tests/test_attribution_report_rules.py).
     if report_wrapup.is_wrap((facts_payload or {}).get("report_type")):
         threads = _takeaways_carry_figures(threads, facts_payload, notes)
-    confirmations = (facts_payload or {}).get("confirmation_pages") or []
-    confirmed = sum(int(c.get("visitors") or 0) for c in confirmations)
-    small = (facts_payload or {}).get("small_count_min") or report_wrapup.SMALL_COUNT_MIN
-    if confirmations and confirmed < small:
-        # It stays a highlight (St. James: confirmation pages always are) and
-        # a takeaway line, but never the lead: it goes behind the first other
-        # thread, as a signal so a goal thread can't fall in behind it.
-        small_threads = [t for t in threads if isinstance(t, dict)
-                         and t.get("kind") == "confirmation"]
-        rest = [t for t in threads if t not in small_threads]
-        for thread in small_threads:
-            thread["anchor"], thread["small_count"] = "signal", True
-        # Behind the first thread that is neither it nor the trend (the
-        # one-sheet's bottom line reads past the trend to the next thread).
-        at = next((i + 1 for i, t in enumerate(rest)
-                   if not (isinstance(t, dict) and t.get("kind") == "trend")), len(rest))
-        if rest:
-            threads = rest[:at] + small_threads + rest[at:]
+    threads = _confirmation_wording(threads, facts_payload, notes)
     draft["threads"] = threads
     if notes:
         draft["_review_notes"] = notes
@@ -5640,6 +5795,8 @@ def _story_meaning(thread, facts_payload):
     if kind == "trend" and f.get("trend"):
         return (report_assembly.trend_thread(f["trend"]) or {}).get("meaning")
     if kind == "confirmation" and f.get("confirmation_pages"):
+        if _confirmation_is_small(f):
+            return None
         return _confirmation_meaning(f["confirmation_pages"], f)
     if kind == "offer":
         return (_offer_pages_thread(f) or {}).get("meaning")

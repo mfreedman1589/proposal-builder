@@ -258,8 +258,8 @@ def check_auto_story():
     check("an auto report never gets the confirmation story thread",
           not any(t.get("kind") == "confirmation"
                   for t in app._ensure_story_threads({"threads": []}, facts)["threads"]))
-    non_auto = dict(facts, vertical="fitness", analyst=None,
-                    confirmation_pages=[{"label": "Thank You", "visitors": 4}])
+    non_auto = dict(facts, vertical="fitness", analyst=None, goal_path=[],
+                    confirmation_pages=[{"label": "Thank You", "visitors": 40}])
     check("...while any other report still does",
           any(t.get("kind") == "confirmation"
               for t in app._ensure_story_threads({"threads": []}, non_auto)["threads"]))

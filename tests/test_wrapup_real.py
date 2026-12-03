@@ -8,6 +8,7 @@ Expected values are the hand-revised target deck's own figures ("the
 wrap-up bank fixture (2026-11-30)").
 """
 import json
+import re
 import os
 import sys
 from pathlib import Path
@@ -123,6 +124,25 @@ def main():
           "last week on air" not in sentences)
     check("B2: no impression-basis footnote for a 1-impression difference", "differs" not in sentences)
     check("B9: no em dash in a sentence", "—" not in sentences)
+    story = " ".join(sh.text_frame.text for key in ("report:highlights", "report:momentum",
+                                                    "report:takeaways")
+                     for sh in prs.slides[keys.index(key)].shapes
+                     if sh.has_text_frame and not sh.text_frame.text.isupper())
+    check("R110: no highlight, takeaway or momentum line names delivery, pacing, weight or "
+          "daily impressions",
+          not re.search(r"daily (?:delivery|impressions)|average daily|impressions a day|stepped down|"
+                        r"pacing|\bweight\b|32[,.]4",
+                        story, re.IGNORECASE), story[:600])
+    check("R110: the trend takeaway is the rise, then the easing",
+          "climbed from 3.87% to 4.74% over six weeks, then eased over the following three "
+          "weeks." in story, story[-900:])
+    repeats = [(n, s_) for s_ in re.split(r"(?<=[.!?])\s+|[\n\v]", sentences)
+               for n in set(re.findall(r"\d[\d,]*(?:\.\d+)?%?", s_)) if len(n.strip(",")) > 2
+               and len(re.findall(r"(?<![\d,.])" + re.escape(n) + r"(?![\d,.%])", s_)) > 1]
+    check("R110: no sentence in the deck repeats a figure", not repeats, repeats[:3])
+    check("R111: no confirmation page title in Highlights or Takeaways; 17 completed contact "
+          "forms ride on the offer pages' takeaway",
+          "Thank You" not in story and "plus 17 completed contact forms." in story, story[-900:])
     sizes = [run.font.size.pt for s in prs.slides for sh in s.shapes if sh.has_table
              for r in sh.table.rows for c in r.cells for p in c.text_frame.paragraphs
              for run in p.runs if run.font.size is not None and run.text.strip()]
