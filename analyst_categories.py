@@ -60,19 +60,44 @@ def extract_type(url):
     return 'New' if re.search(r'202[5-7]', u) else 'Used'
 
 
+RESEARCH_PAGE_PATTERNS = (
+    '/blog', '/blogs/', '/news/', '/article', '/research/', '-vs-', '-versus-',
+    'comparison', 'trim-level', 'trim-guide', 'buyers-guide', 'buying-guide',
+    '-review', '/reviews/', 'model-research', 'showroom/', '/research', '-research',
+)
+
+
+def is_research_page(url):
+    """Blog posts, comparisons and model guides carry a year in the URL but
+    are not vehicles (the Analyst's own rule)."""
+    if extract_vin(url) != 'N/A':
+        return False                       # a page carrying a real VIN is a vehicle
+    try:
+        path = urlparse(str(url) if '://' in str(url) else 'http://' + str(url)).path.lower()
+    except Exception:                                                     # noqa: BLE001
+        path = str(url).lower()
+    return any(p in path for p in RESEARCH_PAGE_PATTERNS)
+
+
 def _categorize(u):
-    """The Analyst's `categorize`, unchanged: 'VDP' before New/Used."""
+    """The Analyst's `categorize` as of its TEGNA-public branch (2026-11-05),
+    unchanged: 'VDP' before New/Used. Research pages are Other; offers and
+    specials come before Service; a URL carrying a real VIN is a vehicle."""
     u = str(u).lower()
+    if is_research_page(u):
+        return 'Other'
     if any(x in u for x in ['thank', 'confirm', 'success']):
         return 'Online Conversions'
     if u.endswith('.com/') or u.endswith('.com'):
         return 'Homepage'
+    if any(x in u for x in ['incentive', 'offers', 'offerdetail', 'specials', 'promotions',
+                            'rebate']):
+        return 'Incentives/Offers'
+    if get_year(u) and extract_vin(u) != 'N/A':
+        return 'VDP'
     if any(x in u for x in ['service', 'parts', 'collision', 'appointment', 'maintenance']):
         return 'Service'
-    if any(x in u for x in ['incentive', 'offers', 'specials', 'promotions', 'rebate']):
-        return 'Incentives/Offers'
-    if 'index.htm' in u or u.endswith('searchnew.aspx') or u.endswith('searchused.aspx') \
-            or u.endswith('searchall.aspx'):
+    if 'index.htm' in u or u.endswith('searchnew.aspx') or u.endswith('searchused.aspx')             or u.endswith('searchall.aspx'):
         if 'new' in u:
             return 'New Car Search'
         if 'used' in u or 'preowned' in u:
