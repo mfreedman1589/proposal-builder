@@ -824,6 +824,79 @@ def check_pacing_is_not_a_cause():
                and len(re.findall(re.escape(n) + r"(?![\d,.%])", s_)) > 1]
     check("no sentence repeats the same figure", not repeats, repeats)
 
+    # Roadmap cards (2026-12-04): the WHY is evidence about response, never
+    # a delivery or pacing change; no part of a card quotes daily impressions.
+    cands = facts["wrapup"]["roadmap"]["candidates"]
+    steady = next(c for c in cands if c["id"] == "steady_pacing")
+    check("the steady-weight card's WHY is the rate trend, with no delivery figure",
+          steady["why"] == "Response built for six weeks, and visitors per impression kept rising."
+          and not any("daily" in k for k in steady["facts"]), steady)
+    check("...its headline and HOW still recommend a steady weight",
+          "steady weight" in steady["headline"] and "launch weight" in steady["how"], steady)
+    card_text = " ".join(c[k] for c in cands for k in ("headline", "why", "how"))
+    check("no computed card quotes daily impressions or a delivery step",
+          not re.search(r"impressions a day|daily|stepped down|delivery (?:stepped|eased|fell)",
+                        card_text, re.I), card_text)
+    drafted = {"roadmap": [{
+        "id": "steady_pacing", "headline": "Hold a steady weight all flight",
+        "why": "Response built for six weeks and eased after delivery stepped down.",
+        "how": "Pace the next flight evenly from start to finish."}]}
+    got = app.report_whats_next(drafted, facts)
+    card = got["roadmap_cards"][0]
+    check("a drafted WHY naming a delivery change reverts to the computed one, with a note",
+          card["why"] == steady["why"] and card["headline"] == "Hold a steady weight all flight"
+          and any("delivery or pacing change" in n for n in got["notes"]), got)
+    drafted["roadmap"][0]["why"] = "Response built for six weeks."
+    drafted["roadmap"][0]["how"] = "Hold about 32,000 impressions a day for the full flight."
+    got = app.report_whats_next(drafted, facts)
+    check("a drafted HOW quoting daily impressions reverts too",
+          got["roadmap_cards"][0]["how"] == steady["how"]
+          and got["roadmap_cards"][0]["why"] == "Response built for six weeks.", got)
+
+
+def check_response_on_impressions():
+    print("\nR15. One percentage per group: a response share never beside its impression share")
+    import app
+    a, d = attribution(), delivery()
+    facts = ra.build_facts_payload(a, d, goals=[], ott=ott(), report_type="wrap")
+    bank = ("A smaller group of 65 ZIP codes returned 67% of the attributed response while "
+            "accounting for 20% of impressions, pointing to a clear geographic concentration "
+            "of response.")
+    on = ("65 ZIP codes returned 67% of the attributed response on 20% of impressions, while "
+          "147 ZIP codes returned 13% of the response on 53% of impressions.")
+    draft = {"threads": [
+        {"head": "ZIP Response Concentrated in Key Areas", "anchor": "signal", "finding": None,
+         "meaning": bank, "action": None},
+        {"head": "Offers Drew Visitors", "anchor": "signal",
+         "finding": "3,100 visitors viewed the business offer.",
+         "meaning": "3,100 visitors viewed the business offer, the most of any page."}],
+        "zip_narrative": on}
+    hits = app._double_percent_violations(draft)
+    check("the bank's ZIP takeaway and the 'on 20% of impressions' sentence are both caught",
+          {f for f, _s in hits} == {"thread 1 meaning", "zip_narrative"}, hits)
+    out = app._strip_rule_violations(copy.deepcopy(draft), facts, a)
+    check("the takeaway keeps its response share and loses the impression share",
+          out["threads"][0]["meaning"] == "A smaller group of 65 ZIP codes returned 67% of the "
+          "attributed response, pointing to a clear geographic concentration of response.",
+          out["threads"][0]["meaning"])
+    check("...each group in a two-group sentence keeps one percentage",
+          out["zip_narrative"] == "65 ZIP codes returned 67% of the attributed response, while "
+                                  "147 ZIP codes returned 13% of the response.", out["zip_narrative"])
+    check("...and the review list shows what each read before",
+          sum("Cut the impression share" in n for n in out["_review_notes"]) == 2,
+          out["_review_notes"])
+    check("a second pass changes nothing",
+          app._strip_rule_violations(copy.deepcopy(out), facts, a)["threads"] == out["threads"]
+          and not app._double_percent_violations(out))
+    check("the short form is cut the same way",
+          app._one_percentage_per_group("147 ZIPs returned 13% on 53% of impressions.")
+          == "147 ZIPs returned 13%.")
+    for ok in ("65 ZIP codes returned 67% of the attributed response.",
+               "The attributed rate rose from 3.90% to 4.70% by week six.",
+               "Banking Intenders responded at 4.80% against 3.40% for business owners.",
+               "About 50% of page visits went to the two offer pages."):
+        check(f"left alone: {ok[:48]}", not app._double_percent_problem(ok))
+
 
 def check_confirmation_wording():
     print("\nR111. Confirmation pages: one total, a plain label, never a page title")
@@ -1024,6 +1097,7 @@ def main():
     check_offer_pages()
     check_takeaway_figures()
     check_pacing_is_not_a_cause()
+    check_response_on_impressions()
     check_confirmation_wording()
     check_timing_and_retargeting_narratives()
     check_branch_chart()

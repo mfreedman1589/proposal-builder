@@ -814,13 +814,13 @@ def roadmap_candidates(*, momentum=None, zip_summary=None, banner_contrast=None,
         out.append({
             "id": "steady_pacing",
             "headline": "Keep the campaign on air at a steady weight",
-            "why": (f"Response built for {NUMBER_WORDS.get(weeks_built, weeks_built)} weeks at about "
-                    f"{thousands(step['before'])} impressions a day and eased after delivery "
-                    f"stepped down to about {thousands(step['after'])}."),
+            # Pacing is not a cause (R110): the evidence is the rate trend,
+            # never the delivery step that made this a candidate.
+            "why": (f"Response built for {NUMBER_WORDS.get(weeks_built, weeks_built)} weeks, and "
+                    "visitors per impression kept rising."),
             "how": ("Pace the next flight evenly from start to finish. To grow, hold the launch "
                     "weight for the full flight."),
-            "facts": {"avg_daily_before": round(step["before"]), "avg_daily_after": round(step["after"]),
-                      "step_date": step["label"], "weeks_built": weeks_built,
+            "facts": {"weeks_built": weeks_built,
                       "launch_rate": round(momentum["first"]["rate"], 4),
                       "peak_rate": round(momentum["peak"]["rate"], 4)}})
     high = (zip_summary or {}).get("high") or {}
@@ -899,7 +899,8 @@ def apply_roadmap_draft(candidates, drafted, check=None):
     (in the draft's order), each card's wording the draft's when every
     number in it is one its candidate's own text carries, else the
     candidate's. With no usable draft, every candidate's own card. `notes`
-    are review lines for anything replaced."""
+    are review lines for anything replaced. `check(text, key)` returns what
+    is wrong with a drafted headline, why or how, or None."""
     by_id = {c["id"]: c for c in candidates}
     notes, cards = [], []
     picked = []
@@ -914,7 +915,7 @@ def apply_roadmap_draft(candidates, drafted, check=None):
         card = {"id": cid}
         for key in ("headline", "why", "how"):
             text = no_em_dashes(str((drafted_by_id.get(cid) or {}).get(key) or "").strip())
-            problem = check(text) if (check and text) else None
+            problem = check(text, key) if (check and text) else None
             if text and _numbers(text) <= allowed and not problem:
                 card[key] = text
             else:

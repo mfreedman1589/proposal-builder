@@ -3449,7 +3449,7 @@ def attr_wrapup_prompt_rules(facts_payload):
             "**Momentum (facts.wrapup.weekly_momentum):** the weekly attributed rate. A thread "
             "or narrative about it describes the rate trend by its own figures: the weeks it "
             "built, the rate it reached, the month it eased. Delivery levels belong to the "
-            "chart and to the roadmap card that carries them. A week marked still_accruing is "
+            "chart. A week marked still_accruing is "
             "never a decline.")
     # Said to the model only when the regions carry response figures (a
     # ZIP-group file). With delivery lines alone the rule is enforced in code
@@ -3475,7 +3475,8 @@ def attr_wrapup_prompt_rules(facts_payload):
             "you judge worth doing, most important first (3-4 when there are that many; every "
             "candidate is already a real, rule-checked move). Keep each card's id. You may "
             "reword its headline, why and how, but WHY cites only the numbers in that "
-            "candidate's own text and facts, and HOW stays the same move. Never add a card "
+            "candidate's own text and facts and is evidence about response (the rate, the "
+            "visitors, the clicks), and HOW stays the same move. Never add a card "
             "that isn't a candidate, never recommend a product already bought, never a daypart "
             "or publisher change. A thread's \"action\" may stay null on a wrap-up: the roadmap "
             "carries what's next.")
@@ -3890,6 +3891,43 @@ _DOUBLE_PCT_RES = (
 )
 
 
+# "67% of the attributed response on 20% of impressions", "... while
+# accounting for 20% of impressions", "13% on 53% of impressions": a response
+# share and the impression share behind it, two percentages for one group.
+# Group 1 is the response share, which stays when the rest is cut.
+_RESPONSE_ON_IMPRESSIONS_RE = re.compile(
+    r"(\d[\d,.]*%(?:\s+of\s+(?:the\s+|all\s+)?(?:attributed\s+)?(?:site\s+)?"
+    r"(?:response|responses|visitors|visits))?)"
+    r",?\s+(?:on|from|with|against|despite|but|while|yet)\s+"
+    r"(?:(?:only|just|about|roughly|receiving|getting|taking|seeing|holding|"
+    r"accounting\s+for|making\s+up|representing)\s+){0,3}"
+    r"\d[\d,.]*%\s+of\s+(?:the\s+|all\s+|total\s+|delivered\s+)*(?:impressions|delivery)\b",
+    re.IGNORECASE)
+
+
+def _one_percentage_per_group(sentence):
+    """The sentence with each "X% of response on Y% of impressions" cut back
+    to its response share, or None when that doesn't leave a sentence clear
+    of the two-percentage rule."""
+    trimmed = _RESPONSE_ON_IMPRESSIONS_RE.sub(lambda m: m.group(1), sentence)
+    if trimmed == sentence or _double_percent_problem(trimmed):
+        return None
+    return trimmed
+
+
+def _double_percent_problem(sentence):
+    if len(_PCT_RE.findall(sentence)) < 1:
+        return False
+    both = _PAGE_SHARE_RE.search(sentence) and _VISITOR_SHARE_RE.search(sentence)
+    # A rate AND a share stated for the same item ("a 20.98% attributed
+    # rate ... on a 1.8% impression share").
+    rate_and_share = ((_RATE_PCT_RE.search(sentence) or re.search(r"\brate\b", sentence))
+                      and _SHARE_PCT_RE.search(sentence)
+                      and len(_PCT_RE.findall(sentence)) >= 2)
+    return bool(both or rate_and_share or any(p.search(sentence) for p in _DOUBLE_PCT_RES)
+                or _RESPONSE_ON_IMPRESSIONS_RE.search(sentence))
+
+
 def _double_percent_violations(draft):
     """[(field, sentence)] -- two percentages for the same item: a page's
     share of visits AND its share of visitors, a percentage repeated in
@@ -3898,15 +3936,7 @@ def _double_percent_violations(draft):
     out = []
     for label, holder, key in _draft_fields(draft):
         for sentence in _split_sentences(holder[key]):
-            if len(_PCT_RE.findall(sentence)) < 1:
-                continue
-            both = _PAGE_SHARE_RE.search(sentence) and _VISITOR_SHARE_RE.search(sentence)
-            # A rate AND a share stated for the same item ("a 20.98%
-            # attributed rate ... on a 1.8% impression share").
-            rate_and_share = ((_RATE_PCT_RE.search(sentence) or re.search(r"\brate\b", sentence))
-                              and _SHARE_PCT_RE.search(sentence)
-                              and len(_PCT_RE.findall(sentence)) >= 2)
-            if both or rate_and_share or any(p.search(sentence) for p in _DOUBLE_PCT_RES):
+            if _double_percent_problem(sentence):
                 out.append((label, sentence.strip()))
     return out
 
@@ -4581,6 +4611,14 @@ def _strip_rule_violations(draft, facts_payload, attribution=None, rewrite="defa
                 removed.append((label, rule, sentence.strip()))
                 kept.append(dropped)
                 continue
+            if rule == "double_percent":
+                # A response share beside its impression share: keep the
+                # response share, the one figure the sentence is about.
+                trimmed = _one_percentage_per_group(sentence)
+                if trimmed:
+                    removed.append((label, "double_percent_trimmed", sentence.strip()))
+                    kept.append(trimmed)
+                    continue
             if rule:
                 removed.append((label, rule, sentence.strip()))
             else:
@@ -4590,6 +4628,10 @@ def _strip_rule_violations(draft, facts_payload, attribution=None, rewrite="defa
     if removed:
         notes = list(draft.get("_review_notes") or [])
         for label, rule, sentence in removed:
+            if rule == "double_percent_trimmed":
+                notes.append(f"Cut the impression share from a sentence in the {label} (one "
+                             f"percentage per fact); it read: \"{sentence}\"")
+                continue
             why = _RULE_REVIEW_NOTES.get(rule, "states a day range the export doesn't report")
             notes.append(f"Removed a sentence from the {label} that {why}: \"{sentence}\" -- "
                          f"review that the section still reads well.")
@@ -4845,12 +4887,25 @@ def _pacing_cause_problem(sentence, highlight):
     return bool((daily or change) and _RATE_WORD_RE.search(sentence))
 
 
+def _roadmap_pacing_problem(text, key):
+    """What is wrong with a drafted roadmap card's text under the pacing
+    rule, or None. No part of a card quotes daily impressions; its WHY (the
+    evidence) never names a delivery or pacing change. The headline and HOW
+    are the recommendation, and may say to run at a steady weight."""
+    for sentence in _split_sentences(text):
+        if _DAILY_DELIVERY_RE.search(sentence):
+            return "quoted daily impressions"
+        if key == "why" and _pacing_cause_problem(sentence, True):
+            return "gave a delivery or pacing change as the reason"
+    return None
+
+
 def _pacing_cause_violations(draft):
     """[(field, sentence)] -- a highlight, takeaway or narrative sentence
     that explains a rate change with a delivery or pacing change, or quotes
     average daily impressions. Delivery narratives are about delivery and
-    are not read; actions and the roadmap are recommendations, not
-    explanations, and are not read either."""
+    are not read; actions are recommendations, not explanations, and are
+    not read either. Roadmap cards: `_roadmap_pacing_problem`."""
     out = []
     for label, holder, key in _draft_fields(draft):
         if isinstance(key, str) and (key == "action" or key.startswith("delivery_")):
@@ -6235,7 +6290,8 @@ def report_whats_next(draft, facts_payload, typed=None):
         trend = (facts_payload or {}).get("trend") or {}
         cards, card_notes = report_wrapup.apply_roadmap_draft(
             candidates, (draft or {}).get("roadmap"),
-            check=lambda text: report_assembly.peak_claim_violation(text, trend))
+            check=lambda text, key: (report_assembly.peak_claim_violation(text, trend)
+                                     or _roadmap_pacing_problem(text, key)))
         return {"items": report_wrapup.whats_next_from_cards(cards), "roadmap_cards": cards,
                 "notes": card_notes}
     drafted = [str(x).strip() for x in (drafted_whats_next_bullets(draft) if draft else [])
