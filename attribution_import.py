@@ -468,6 +468,11 @@ class AttributionExport:
     # "attributed", "visitors"}]. Two or more = the campaign tracked two
     # sites (a dealer group's site and the store's own).
     by_pixel: list = field(default_factory=list)
+    # Every Advertiser tab row, the no-pixel ones included: [{"client",
+    # "pixel", "delivered", "attributed", "visitors"}]. A grouped advertiser
+    # lists each client up to three times (its own pixel, the group's
+    # central pixel, the no-pixel remainder); group_report.py reads this.
+    by_advertiser: list = field(default_factory=list)
     # A stitched workbook's "Period Summary" tab: [{"period",
     # "impression_factor", "visitor_factor", "estimated"}]; [] for a plain
     # export. Estimated periods are footnoted, never shown as actuals.
@@ -863,6 +868,14 @@ def parse_attribution_export(path, source_name=None, slot="standard", strict=Tru
                             "attributed": _clean_int(r.get("attributed impressions")),
                             "visitors": _clean_int(r.get("attributed unique visitors"))}
                            for r in rows if not isinstance(r.get("advertiser pixel"), (int, float))]
+        result.by_advertiser = [
+            {"client": str(r.get("client") or "").strip(),
+             "pixel": ("" if isinstance(r.get("advertiser pixel"), (int, float))
+                       else str(r.get("advertiser pixel") or "").strip()),
+             "delivered": _clean_int(r.get("delivered impressions")),
+             "attributed": _clean_int(r.get("attributed impressions")),
+             "visitors": _clean_int(r.get("attributed unique visitors"))}
+            for r in _sheet_rows(ws) if str(r.get("client") or "").strip()]
         if rows:
             result.client_name = str(rows[0].get("client") or "").strip()
             result.advertiser_pixel = str(rows[0].get("advertiser pixel") or "").strip()

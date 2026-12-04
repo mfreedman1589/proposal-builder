@@ -958,3 +958,25 @@ create table if not exists public.page_stage_maps (
 grant select, insert, update, delete on table public.page_stage_maps to service_role;
 
 alter table public.page_stage_maps enable row level security;
+
+
+-- ---------------------------------------------------------------------------
+-- Stage 25: group_profiles -- one row per grouped advertiser (a dealer group,
+-- an agency account across markets) for the group report: its stores, each
+-- store's sites, RFPIDs and advertiser names, its market, and which guesses a
+-- rep confirmed. The id is generated (never the advertiser set), so adding
+-- or dropping a store keeps the profile; an upload is matched to a profile
+-- by the RFPIDs and advertiser names they share.
+-- (group_report.py, db.fetch_group_profiles / db.save_group_profile)
+-- ---------------------------------------------------------------------------
+create table if not exists public.group_profiles (
+    group_id     text primary key,
+    display_name text,
+    profile      jsonb not null default '{}'::jsonb,
+    updated_at   timestamptz not null default now(),
+    updated_by   text
+);
+-- Data API access: service_role only (see "Grants" at the top).
+grant select, insert, update, delete on table public.group_profiles to service_role;
+
+alter table public.group_profiles enable row level security;

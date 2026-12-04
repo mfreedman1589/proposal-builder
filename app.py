@@ -67,6 +67,7 @@ from audience_catalog import (CATEGORY_DESCRIPTIONS, all_categories, catalog_war
                               category_matches, clear_catalog_cache, load_audience_catalog,
                               tag_list, validate_segments, visible_catalog)
 import draft_followups  # noqa: E402
+import group_report_page  # noqa: E402 -- group reports, behind the GROUP_REPORTS flag
 import sports_lineup  # noqa: E402 -- the sports packages, rates, seasons and rules
 import segment_recommend  # noqa: E402 -- structured draft follow-up items
 import targeting_check  # noqa: E402 -- Targeting text vs a line's segments, post-draft
@@ -21304,6 +21305,33 @@ def _cached_parse_sports_attribution(path):
     return _parse_attribution_by_digest(_file_digest(path), str(path), "sports")
 
 
+@st.cache_data(show_spinner=False)
+def _parse_ott_by_digest(digest, path):
+    return attribution_import.parse_ott_retargeting_export(path)
+
+
+def render_group_report_mode(attribution):
+    """The group report's section of the page (group_report_page.py). True
+    when it took the page over."""
+    delivery = (_cached_parse_delivery(st.session_state["attr_delivery_path"])
+                if st.session_state.get("attr_delivery_path")
+                and st.session_state.get("attr_parsed_delivery") else None)
+    ott_path = st.session_state.get("attr_ott_path")
+    ott = (_parse_ott_by_digest(_file_digest(ott_path), str(ott_path))
+           if ott_path and st.session_state.get("attr_parsed_ott") else None)
+
+    def template_path():
+        local_fallback = Path(__file__).parent / "REPORT_MASTER_v0_6.pptx"
+        path, _version_id, warning = db.report_master_deck(
+            str(local_fallback) if local_fallback.exists() else None)
+        return path, warning
+
+    return group_report_page.render(
+        attribution, delivery, ott, template_path_fn=template_path, save_upload=save_upload,
+        test_mode_upload=test_mode_upload,
+        signature=_file_digest(st.session_state["attr_attribution_path"]))
+
+
 def _attr_sports_only():
     """True when only the Live Sports attribution file is loaded: the report
     is then about the sports campaign alone, and the sports file is the
@@ -22061,6 +22089,14 @@ def _render_attribution_report_builder():
         return
 
     delivery_dict = st.session_state.get("attr_parsed_delivery")
+    # Group report (behind the GROUP_REPORTS flag, off by default): suggested
+    # when the export lists more than one advertiser, and the rep can untick
+    # it -- then, and always with the flag off, nothing below changes.
+    if (group_report_page.group_reports_enabled() and not sports_only
+            and st.session_state.get("attr_attribution_path")):
+        _group_attribution = _cached_parse_attribution(st.session_state["attr_attribution_path"])
+        if render_group_report_mode(_group_attribution):
+            return
     if sports_only:
         # A sports export has no advertiser tab; the delivery file's sports
         # block names the client and the package's real flight, which is

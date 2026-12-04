@@ -1,0 +1,470 @@
+"""Group reports (2026-12): one report for a grouped advertiser, derived from
+the export set alone. Synthetic data throughout (tests/group_report_fixture.py,
+QA-TEST names); the real group's files are local only
+(tests/test_group_report_real.py).
+
+    python tests/test_group_report.py
+
+What is held here:
+  * stores, RFPIDs, the central pixel and each store's site come from the
+    exports with no roster; a guess is a question for the rep, never a block
+  * one store under two advertiser names is one store with a row per campaign
+  * a campaign with no store-pixel attribution shows a dash, never 0%
+  * the data checks go to the rep's review list and never into the deck
+  * a roster's messy RFPIDs (whitespace, blanks, repeats, do-not-air rows)
+    never raise
+  * a saved profile is found by the RFPIDs and names an upload shares with it
+  * the feature is off unless the GROUP_REPORTS flag is set, and a normal
+    two-advertiser report is untouched when the rep unticks group mode
+"""
+import os
+import sys
+import tempfile
+from datetime import date, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tests"))
+os.chdir(REPO)
+os.environ["PROPOSAL_BUILDER_TEST_MODE"] = "1"
+os.environ.setdefault("PROPOSAL_BUILDER_TODAY", "2026-12-04")
+os.environ.pop("GROUP_REPORTS", None)
+
+import openpyxl  # noqa: E402
+
+import attribution_import as ai  # noqa: E402
+import group_report as gr  # noqa: E402
+import group_roster_import as gri  # noqa: E402
+from group_report_fixture import (CENTRAL, G, GROUP_SITE, PERIOD, ROWS, STRAY_SITE, adv,  # noqa: E402
+                                  delivery_for, retargeting_for, write_attribution)
+
+TMP = Path(tempfile.mkdtemp(prefix="group_report_"))
+TEMPLATE = REPO / "REPORT_MASTER_v0_19.pptx"
+failures = []
+
+
+def check(label, condition, detail=""):
+    if condition:
+        print(f"  PASS  {label}")
+    else:
+        failures.append(label)
+        print(f"  FAIL  {label}" + (f"  -- {str(detail)[:400]}" if detail else ""))
+
+
+ATTRIBUTION_PATH = write_attribution(TMP / "attribution.xlsx")
+ATTRIBUTION = ai.parse_attribution_export(str(ATTRIBUTION_PATH))
+DELIVERY = delivery_for()
+OTT = retargeting_for()
+
+
+def store_named(group, part):
+    return next((s for s in group.stores if part in s.name), None)
+
+
+# ---------------------------------------------------------------------------
+def check_rfpid_cleaning():
+    print("\n== RFPIDs are cleaned of pasted whitespace ==")
+    for raw, want in (("\t\nRFPID-900104", "RFPID-900104"), ("RFPID-900104  ", "RFPID-900104"),
+                      ("RFPID - 900103", "RFPID-900103"), (" rfpid_900101", "RFPID-900101"),
+                      (900104, "RFPID-900104"), ("", ""), (None, ""), ("TBD", "")):
+        check(f"{raw!r} -> {want!r}", gr.clean_rfpid(raw) == want, gr.clean_rfpid(raw))
+    check("domain_of drops www and the path",
+          gr.domain_of("https://www.Example.test/a/b?x=1") == "example.test")
+
+
+def check_derivation():
+    print("\n== Stores from the exports alone ==")
+    check("the Advertiser tab keeps every row, no-pixel rows included",
+          len(ATTRIBUTION.by_advertiser) == 3 * len(ROWS) - 1, len(ATTRIBUTION.by_advertiser))
+    check("more than one advertiser suggests a group", gr.looks_like_group(ATTRIBUTION))
+    check("the pixel under several advertisers is the central pixel",
+          gr.central_pixel_of(ATTRIBUTION) == CENTRAL)
+    g = gr.build_group(ATTRIBUTION, DELIVERY, OTT)
+    check("every campaign has its RFPID, tied by its figures",
+          sorted(c.rfpid for c in g.campaigns) == sorted(f"RFPID-{r[1]}" for r in ROWS),
+          [c.rfpid for c in g.campaigns])
+    check("14 campaigns roll up to 13 stores", (len(g.campaigns), len(g.stores)) == (14, 13),
+          (len(g.campaigns), len(g.stores)))
+    south = store_named(g, "Southside")
+    check("one store under two advertiser names keeps a row per campaign",
+          south is not None and len(south.campaigns) == 2
+          and {c.label for c in south.campaigns} == {"Spanish-language campaign",
+                                                     "Streaming TV campaign"},
+          south and [c.label for c in south.campaigns])
+    check("that guess is a question for the rep",
+          any(q["kind"] == "same_store" for q in g.questions), g.questions)
+    check("a retargeting ad's destination names the site",
+          store_named(g, "North Ford").sites == ["qatestmotorsnorthford.test"])
+    east = store_named(g, "East Toyota")
+    check("a store whose ad lands on another store's site is matched by name instead",
+          east.sites == ["qatestmotorstoyotaeast.test"], east.sites)
+    check("... and that goes on the review list",
+          any(c["kind"] == "retargeting_site" and "East Toyota" in c["text"] for c in g.checks))
+    check("a site with no campaign joins the store its ad creative names",
+          STRAY_SITE in store_named(g, "Lakeside").sites, store_named(g, "Lakeside").sites)
+    check("the group's own site is not a store", g.group_sites == [GROUP_SITE], g.group_sites)
+    check("no site is left unassigned", g.unassigned_sites == [], g.unassigned_sites)
+    check("own + central attributed impressions are the campaign's attributed impressions",
+          all(c.attributed == (r[3] or 0) + r[4] for c, r in
+              ((g.campaign_for_rfpid(f"RFPID-{r[1]}"), r) for r in ROWS)))
+    check("the Spanish buy's goal is counted once, not once per line",
+          g.campaign_for_rfpid("RFPID-900103").booked == round(150000 / 1.004),
+          g.campaign_for_rfpid("RFPID-900103").booked)
+    check("the group name comes from the central pixel", g.name == G, g.name)
+    check("a dealer group is recognised as automotive", g.is_auto)
+    return g
+
+
+def check_no_central_pixel():
+    print("\n== A group with no central pixel ==")
+    path = write_attribution(TMP / "no_central.xlsx", central=None)
+    g = gr.build_group(ai.parse_attribution_export(str(path)), DELIVERY, OTT)
+    check("no central pixel", g.central_pixel == "")
+    check("stores still derive", len(g.stores) == 13, len(g.stores))
+    check("central attributed impressions are zero", g.totals["attributed_central"] == 0)
+
+
+def check_data_checks(g):
+    print("\n== Data checks: the rep's review list ==")
+    kinds = {}
+    for c in g.checks:
+        kinds.setdefault(c["kind"], []).append(c["text"])
+    check("no store-pixel attribution is named",
+          any("store pixel not connected to this advertiser" in t
+              for t in kinds.get("no_store_pixel", [])), kinds.get("no_store_pixel"))
+    check("a rate over 3x the group median is flagged",
+          any("North Ford" in t and "Check pixel/landing page" in t
+              for t in kinds.get("rate_high", [])), kinds.get("rate_high"))
+    check("a rate under a third of the median is flagged",
+          any("Harbor Volvo" in t for t in kinds.get("rate_low", [])), kinds.get("rate_low"))
+    check("an outsized share of the central pixel is flagged",
+          any("Spanish" in t and "Check central pixel setup" in t
+              for t in kinds.get("central_share", [])), kinds.get("central_share"))
+    check("delivery under 95% of goal is flagged",
+          any("Harbor Volvo" in t and "80%" in t for t in kinds.get("pacing", [])),
+          kinds.get("pacing"))
+    summit = g.campaign_for_rfpid("RFPID-900114")
+    pace = gr.pacing(summit, g.as_of)
+    check("a goal is prorated for a flight still running",
+          pace is not None and 0.95 <= pace <= 1.05
+          and not any("Summit" in t for t in kinds.get("pacing", [])), pace)
+    check("mid-period launches are noted",
+          any("Bayview Nissan" in t for t in kinds.get("mid_period_launch", [])),
+          kinds.get("mid_period_launch"))
+    check("a paused retargeting campaign is never flagged",
+          not any("paused" in c["text"].lower() for c in g.checks))
+    extra = [{"campaign": "STN - QA-TEST Other Client - PREM OTT/CTV - RFPID - 900199",
+              "start": PERIOD[0], "end": PERIOD[1], "booked": 1000, "delivered": 990}]
+    g2 = gr.build_group(ATTRIBUTION, delivery_for(extra=extra), OTT)
+    check("a delivering campaign with no store is flagged",
+          any(c["kind"] == "no_store" and "900199" in c["text"] for c in g2.checks))
+    profile = gr.confirm_profile(g.profile)
+    profile["stores"].append({"id": "s99", "name": f"{G} Closed Store", "rfpids": ["RFPID-900150"],
+                              "advertisers": [adv("Closed Store")], "sites": [], "market": "",
+                              "active": True, "confirmed": True, "campaign_labels": {}})
+    g3 = gr.build_group(ATTRIBUTION, DELIVERY, OTT, profile=profile)
+    check("a profile store with no delivery is flagged",
+          any(c["kind"] == "no_delivery" and "Closed Store" in c["text"] for c in g3.checks))
+    check("a confirmed profile asks nothing again", g3.questions == [], g3.questions)
+
+
+def check_scoreboard(g):
+    print("\n== Scoreboard ==")
+    rows = gr.scoreboard_rows(g)
+    check("every campaign is a row", len(rows) == 14)
+    rated = [r["rate"] for r in rows if r["rate"] is not None]
+    check("sorted by attributed rate, best first", rated == sorted(rated, reverse=True))
+    last = rows[-1]
+    check("no store-pixel attribution sorts last with no rate and no attributed figure",
+          last["rate"] is None and last["attributed"] is None and "Southside" in last["store"],
+          last)
+    check("rows split across slides past 12, evenly",
+          [len(p) for p in gr.scoreboard_pages(rows)] == [7, 7],
+          [len(p) for p in gr.scoreboard_pages(rows)])
+    check("19 rows read 10 + 9", [len(p) for p in gr.scoreboard_pages(list(range(19)))] == [10, 9])
+    check("no Market column without markets", not g.show_market_column)
+    profile = gr.confirm_profile(g.profile)
+    for i, store in enumerate(profile["stores"]):
+        store["market"] = "Market One" if i % 2 else "Market Two"
+    g2 = gr.build_group(ATTRIBUTION, DELIVERY, OTT, profile=profile)
+    check("a Market column once stores span more than one market", g2.show_market_column)
+    for store in profile["stores"]:
+        store["market"] = "Market One"
+    check("... and not when they share one",
+          not gr.build_group(ATTRIBUTION, DELIVERY, OTT, profile=profile).show_market_column)
+
+
+def check_text(g):
+    print("\n== Summary, highlights and takeaways ==")
+    lines = gr.summary_lines(g)
+    site_line = next((d for h, d in lines if "group site" in h.lower()), "")
+    added = str(g.totals["store_site_visits"] + g.totals["group_site_visits"])
+    check("one line sets store-site visits beside the group site's, never added",
+          "counted in each" in site_line and added not in site_line.replace(",", ""), site_line)
+    highs = gr.highlights(g)
+    check("3-4 highlights", 3 <= len(highs) <= 4, len(highs))
+    text = " ".join(h + " " + d for h, d in highs + gr.takeaways(g))
+    check("no highlight or takeaway names delivery or pacing beside a rate",
+          not any(word in text.lower() for word in ("pacing", "of goal", "booked")), text)
+    check("no highlight leads with online conversions",
+          "conversion" not in " ".join(h for h, _d in highs).lower())
+    check("every takeaway carries a figure",
+          all(any(ch.isdigit() for ch in d) for _h, d in gr.takeaways(g)))
+    sentences = [s for _h, d in gr.takeaways(g) + highs for s in d.split(". ")]
+    check("no sentence gives ads and households as one figure",
+          not any(" ads " in f" {s} " and "household" in s for s in sentences), sentences)
+    sports = SimpleNamespace(delivered_impressions=168000, package_type="PREM TV - LIVE NFL",
+                             rfpids=["RFPID-900201"])
+    delivery = delivery_for()
+    delivery.live_sports = sports
+    g2 = gr.build_group(ATTRIBUTION, delivery, OTT)
+    line = next((d for h, d in gr.summary_lines(g2) if "sports" in h.lower()), "")
+    check("live sports is one summary line, impressions only",
+          "168,000" in line and "goal" not in line and "%" not in line, line)
+
+
+def check_roster():
+    print("\n== The optional roster ==")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Campaign Details"
+    ws.append([f"{G} campaign details"])
+    ws.append([])
+    ws.append(["Month", "Store", "CTV impressions", "Store address", "Notes",
+               "Store homepage URL", "RFPID", "Campaign"])
+    month = datetime(2026, 11, 1)
+    for name, rf, d, _own, _c, _v, site, _rt in ROWS:
+        rfpid = f"RFPID-{rf}"
+        campaign = "Group"
+        store = adv(name)
+        if name == "East Toyota":
+            rfpid = f"\t\nRFPID-{rf}"
+        if name == "West Toyota":
+            rfpid = f"RFPID-{rf}  "
+        if name == "Bayview Nissan":
+            rfpid = None                    # blank on purpose
+        if name == "Southside Ford":
+            rfpid, campaign, store = "  ", "Spanish CTV", adv("Ford of Southside")
+        ws.append([month, store, d, "1 Main St, Townsville, VA 22182", None,
+                   f"https://www.{site}/", rfpid, campaign])
+    ws.append([month, adv("Closed Kia"), 0, "2 Main St, Townsville, MD 21117",
+               "Sold — do not air", "https://www.qatestmotorsclosedkia.test/", "RFPID-900160",
+               "Group"])
+    ws.append([month, adv("North Ford"), 200000, None, None, None, "RFPID-900101", "Group"])
+    ws.append([datetime(2026, 12, 1), adv("North Ford"), 1, None, None, None, "RFPID-900101",
+               "Group"])
+    path = TMP / "roster.xlsx"
+    wb.save(path)
+    rows, note = gri.parse_roster(str(path), month=date(2026, 11, 15),
+                                  zip_to_market=lambda z: {"22182": "Market One",
+                                                           "21117": "Market Two"}.get(z, ""))
+    check("the roster reads with no note", note is None and len(rows) == 16, (note, len(rows)))
+    by_store = {}
+    for r in rows:
+        by_store.setdefault(r["store"], []).append(r)
+    check("pasted whitespace is stripped from RFPIDs",
+          by_store[adv("East Toyota")][0]["rfpid"] == "RFPID-900104"
+          and by_store[adv("West Toyota")][0]["rfpid"] == "RFPID-900105")
+    check("two blank RFPIDs are plain rows", sum(1 for r in rows if r["rfpid"] == "") == 2)
+    check("a do-not-air row is inactive", by_store[adv("Closed Kia")][0]["active"] is False)
+    check("the month filter drops other months", len(by_store[adv("North Ford")]) == 2)
+    g = gr.build_group(ATTRIBUTION, DELIVERY, OTT, roster=rows)
+    check("the roster's stores are the report's stores", len(g.stores) == 13, len(g.stores))
+    south = store_named(g, "Southside")
+    check("a blank RFPID is filled from the exports",
+          south is not None and sorted(c.rfpid for c in south.campaigns)
+          == ["RFPID-900102", "RFPID-900103"], south and [c.rfpid for c in south.campaigns])
+    check("... and the roster's campaign type labels the row",
+          south and {c.label for c in south.campaigns} == {"Spanish-language campaign",
+                                                           "Group campaign"},
+          south and [c.label for c in south.campaigns])
+    bay = store_named(g, "Bayview")
+    check("the other blank RFPID is filled too",
+          bay is not None and bay.campaigns[0].rfpid == "RFPID-900109")
+    check("a do-not-air store raises no 'no delivery' flag",
+          not any(c["kind"] == "no_delivery" for c in g.checks),
+          [c for c in g.checks if c["kind"] == "no_delivery"])
+    check("markets come from the store address", bool(g.markets), g.markets)
+    check("the roster settles the same-store guess",
+          not any(q["kind"] == "same_store" for q in g.questions), g.questions)
+    unreadable = TMP / "not_a_roster.xlsx"
+    wb2 = openpyxl.Workbook()
+    wb2.active.append(["nothing", "useful"])
+    wb2.save(unreadable)
+    rows2, note2 = gri.parse_roster(str(unreadable))
+    check("a workbook with no roster table is a sentence, not an error",
+          rows2 == [] and note2 and "Store column" in note2, note2)
+    rows3, note3 = gri.parse_roster(str(TMP / "missing.xlsx"))
+    check("a file that will not open is a sentence, not an error", rows3 == [] and bool(note3))
+
+
+def check_profile_matching(g):
+    print("\n== A saved profile is found by overlap ==")
+    saved = gr.confirm_profile(g.profile)
+    other = gr.new_profile("QA-TEST Other Group")
+    other["stores"] = [{"id": "s1", "name": "Elsewhere", "rfpids": ["RFPID-800001"],
+                        "advertisers": ["QA-TEST Elsewhere"], "sites": []}]
+    signals = gr.upload_signals(ATTRIBUTION, DELIVERY, OTT)
+    check("the profile sharing RFPIDs and names is found",
+          gr.match_profile([other, saved], signals) is saved)
+    check("an unrelated profile is not", gr.match_profile([other], signals) is None)
+    check("the profile id is generated, not the advertiser set",
+          len(saved["id"]) == 36 and G not in saved["id"])
+    fewer = [r for r in ROWS if r[0] not in ("Harbor Volvo", "Summit Buick")]
+    more = fewer + [("New Store Acura", 900120, 90000, 900, 90, 80,
+                     "qatestmotorsnewstoreacura.test", None)]
+    path = write_attribution(TMP / "next_month.xlsx", rows=more)
+    nxt = ai.parse_attribution_export(str(path))
+    found = gr.match_profile([other, saved], gr.upload_signals(nxt))
+    check("dropping two stores and adding one keeps the profile", found is saved)
+    g2 = gr.build_group(nxt, delivery_for(more), retargeting_for(more), profile=saved)
+    check("the profile's id is unchanged", g2.profile["id"] == saved["id"])
+    check("only the new store is unconfirmed",
+          [s.name for s in g2.stores if not s.confirmed] == [adv("New Store Acura")],
+          [s.name for s in g2.stores if not s.confirmed])
+    check("a dropped store with no delivery is on the review list",
+          sum(1 for c in g2.checks if c["kind"] == "no_delivery") == 2)
+    renamed = gr.confirm_profile(g.profile)
+    next(s for s in renamed["stores"] if "North Ford" in s["name"])["name"] = "QA-TEST North"
+    g3 = gr.build_group(ATTRIBUTION, DELIVERY, OTT, profile=renamed)
+    check("a rep's store name is kept", store_named(g3, "QA-TEST North") is not None)
+
+
+def check_deck(g):
+    print("\n== The deck ==")
+    if not TEMPLATE.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    from pptx import Presentation
+    import group_report_slides as gs
+    import package_check
+    import slide_map
+    out = TMP / "group.pptx"
+    gs.build_group_deck(str(TEMPLATE), g, ATTRIBUTION, DELIVERY, str(out),
+                        report_title="November 2026 Group Report", whats_next=None)
+    problems = package_check.check_package(str(out))
+    check("the deck is a sound package", not problems, problems)
+    prs = Presentation(str(out))
+    keys = [slide_map.notes_key(s) for s in prs.slides]
+    want = (["report:recap", "report:highlights"] + [gs.SCOREBOARD_KEY] * 2 + [gs.HIGHLIGHTS_KEY]
+            + ["report:delivery_recap", "report:takeaways"] + [gs.STORE_KEY] * 14)
+    check("slide order: cover, summary, scoreboard, highlights, delivery, takeaways, appendix",
+          keys == want, keys)
+
+    def text_of(slide):
+        parts = []
+        for shape in slide_map.iter_all_shapes(slide.shapes):
+            if shape.has_text_frame:
+                parts.append(shape.text_frame.text)
+            if shape.has_table:
+                for row in shape.table.rows:
+                    parts.append(" | ".join(c.text_frame.text for c in row.cells))
+        return "\n".join(parts)
+
+    texts = [text_of(s) for s in prs.slides]
+    board = texts[2] + "\n" + texts[3]
+    check("every campaign is on the scoreboard",
+          all(adv(r[0]) in board for r in ROWS if r[0] not in ("Southside Ford",
+                                                               "Ford of Southside")))
+    dash_row = next((line for line in board.splitlines() if "Streaming TV campaign" in line), "")
+    check("no store-pixel attribution shows a dash, never 0%",
+          dash_row.count(gr.NO_VALUE) >= 2 and "0.00%" not in dash_row, dash_row)
+    check("... with a footnote saying why", "site pixel is not connected" in texts[3])
+    check("the scoreboard ends on the group total",
+          "Group total" in texts[3] and "Group total" not in texts[2])
+    check("no token is left unfilled", not any("{{" in t for t in texts),
+          [t[:200] for t in texts if "{{" in t][:2])
+    check("no data check reaches the deck",
+          not any(phrase in "\n".join(texts) for phrase in
+                  ("Check pixel", "Check central pixel", "group median", "Assumed:")))
+    check("with no next steps typed, the takeaways slide carries the takeaways alone",
+          "{{WHATS_NEXT" not in texts[6] and "WHAT'S NEXT" not in texts[6], texts[6][:200])
+    store_text = next(t for t in texts[7:] if "Southside" in t)
+    check("a store page lists each of its campaigns",
+          "Spanish-language campaign" in store_text and "Streaming TV campaign" in store_text)
+    check("... and footnotes that store visitors do not add up to the group's",
+          "do not add up to the group total" in store_text)
+    check("the group's own site has a page that says it is not a store",
+          "not a store" in texts[-1], texts[-1][:200])
+    out2 = TMP / "group_next.pptx"
+    gs.build_group_deck(str(TEMPLATE), g, ATTRIBUTION, None, str(out2),
+                        whats_next=["Refresh creative in January"])
+    prs2 = Presentation(str(out2))
+    keys2 = [slide_map.notes_key(s) for s in prs2.slides]
+    check("no delivery export: no delivery slide", "report:delivery_recap" not in keys2)
+    took = text_of(prs2.slides[keys2.index("report:takeaways")])
+    check("typed next steps appear", "Refresh creative in January" in took)
+
+
+def check_page():
+    print("\n== The page: behind the flag, and the rep can switch it off ==")
+    import db
+    db.fetch_audiences = lambda: (None, "stubbed for test isolation")
+    import group_report_page
+    check("the flag is off by default", not group_report_page.group_reports_enabled())
+    from streamlit.testing.v1 import AppTest
+
+    def run(flag):
+        if flag:
+            os.environ["GROUP_REPORTS"] = "1"
+        else:
+            os.environ.pop("GROUP_REPORTS", None)
+        at = AppTest.from_file(str(REPO / "app.py"), default_timeout=300)
+        at.session_state["authed"] = True
+        at.session_state["page_choice"] = "Attribution reports"
+        at.session_state["attr_attribution_upload_path"] = str(ATTRIBUTION_PATH)
+        at.run()
+        return at
+
+    def labels(at):
+        return [c.label for c in at.checkbox]
+
+    def subheaders(at):
+        return [s.value for s in at.subheader]
+
+    off = run(False)
+    check("flag off: no exception", not off.exception, off.exception)
+    check("flag off: no group checkbox", "Build this as a group report" not in labels(off))
+    check("flag off: the usual page carries on", "Group report" not in subheaders(off))
+    on = run(True)
+    check("flag on: no exception", not on.exception, on.exception)
+    check("flag on: group mode is suggested", "Build this as a group report" in labels(on))
+    check("flag on: the group section takes the page",
+          "Group report" in subheaders(on) and "2. Confirm the client" not in subheaders(on),
+          subheaders(on))
+    buttons = [b.label for b in on.button]
+    check("Generate is offered with guesses unconfirmed", "Generate group report" in buttons,
+          buttons)
+    box = next(c for c in on.checkbox if c.label == "Build this as a group report")
+    box.uncheck().run()
+    check("unticked: no exception", not on.exception, on.exception)
+    check("unticked: the usual report carries on, unchanged",
+          "Group report" not in subheaders(on) and subheaders(on) == subheaders(off),
+          (subheaders(on), subheaders(off)))
+    os.environ.pop("GROUP_REPORTS", None)
+
+
+def main():
+    check_rfpid_cleaning()
+    g = check_derivation()
+    check_no_central_pixel()
+    check_data_checks(g)
+    check_scoreboard(g)
+    check_text(g)
+    check_roster()
+    check_profile_matching(g)
+    check_deck(g)
+    check_page()
+    print()
+    if failures:
+        print(f"{len(failures)} FAILED:")
+        for label in failures:
+            print(f"  - {label}")
+        sys.exit(1)
+    print("All group report checks passed.")
+
+
+if __name__ == "__main__":
+    main()

@@ -525,6 +525,49 @@ def save_page_stage_map(domain, stage_map, updated_by=None):
 
 
 # ---------------------------------------------------------------------------
+# Group profiles (Stage 25): the group report's stores, sites and names
+# ---------------------------------------------------------------------------
+def fetch_group_profiles():
+    """(profiles, warning): every saved group profile (the `profile` dicts,
+    each carrying its own id), or ([], warning) when Supabase can't be
+    reached or the table isn't there yet -- the report is then built from
+    the exports alone, which is always enough."""
+    client = get_client()
+    if client is None:
+        return [], "Supabase isn't configured (no SUPABASE_URL / SUPABASE_SERVICE_KEY)"
+    try:
+        rows = _fetch_all(client, "group_profiles", "group_id,display_name,profile")
+    except Exception as exc:
+        return [], f"Couldn't load saved group profiles ({describe_error(exc)})"
+    profiles = []
+    for row in rows:
+        profile = dict(row.get("profile") or {})
+        profile["id"] = row.get("group_id")
+        profile.setdefault("name", row.get("display_name") or "")
+        profiles.append(profile)
+    return profiles, None
+
+
+def save_group_profile(profile, updated_by=None):
+    """Insert or replace one group profile, keyed on its own generated id.
+    Returns (ok, error)."""
+    client = get_client()
+    if client is None:
+        return False, "Supabase isn't configured"
+    if not (profile or {}).get("id"):
+        return False, "The group profile has no id to save under"
+    try:
+        client.table("group_profiles").upsert(
+            {"group_id": profile["id"], "display_name": profile.get("name") or "",
+             "profile": _json_safe(profile), "updated_by": updated_by,
+             "updated_at": datetime.now(timezone.utc).isoformat()},
+            on_conflict="group_id").execute()
+        return True, None
+    except Exception as exc:
+        return False, describe_error(exc)
+
+
+# ---------------------------------------------------------------------------
 # Audience catalog (Stage 3)
 # ---------------------------------------------------------------------------
 # The catalog is ~370 rows today but PostgREST caps a select at 1000 by

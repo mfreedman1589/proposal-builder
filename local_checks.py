@@ -56,6 +56,7 @@ DECK_PATHS = (
     "targeting_map.py", "avails_grid.py", "deck_render.py", "optimize_deck.py",
     "package_check.py", "report_assembly.py", "report_charts.py",
     "report_wrapup.py", "report_wrapup_slides.py",
+    "group_report_slides.py",
     "build_master_*.py", "build_gdw_slides.py", "build_targeting_map_slide.py",
     "build_v0_*.py", "build_report_master*.js", "migrate_report_master_*.py",
     "render_case_study_images.py", "render_slide_vault_images.py",

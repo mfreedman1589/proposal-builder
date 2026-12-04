@@ -213,6 +213,7 @@ LOCAL_ONLY = {
     "test_group_backward_compat.py": (CLIENT,),
     "test_group_geo_autofill.py": (CLIENT,),          # a Wide Orbit schedule
     "test_group_plan_order_invariance.py": (CLIENT,),
+    "test_group_report_real.py": (CLIENT, DECK),      # a real group's exports and roster
     "test_group_plan_selection.py": (CLIENT,),
     "test_group_scenarios.py": (CLIENT, NET),
     "test_intake_area.py": (CLIENT,),
