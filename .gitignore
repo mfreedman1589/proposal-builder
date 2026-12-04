@@ -150,3 +150,7 @@ tests/fixtures/wrap_bank/
 # The QA ledger export (python qa_ledger.py). Generated from qa_findings, and
 # its finding titles name real clients.
 /qa/ledger.md
+
+# Group report fixtures: a real grouped advertiser's attribution, delivery and
+# Audience Marketplace exports plus a roster workbook (2026-12). Local only.
+tests/fixtures/group_report/
