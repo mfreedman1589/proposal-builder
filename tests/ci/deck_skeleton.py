@@ -65,7 +65,7 @@ DECKS = {
 }
 MANIFEST = OUT_DIR / "manifest.json"
 # Code whose string literals are anchors matched against slide text.
-ANCHOR_SOURCES = ["slide_map.py", "assembly.py", "report_assembly.py"]
+ANCHOR_SOURCES = ["slide_map.py", "assembly.py", "report_assembly.py", "report_wrapup_slides.py"]
 
 DROP_PREFIXES = ("customXml/", "docProps/custom.xml", "ppt/authors.xml", "ppt/comments/",
                  "ppt/commentAuthors.xml", "ppt/fonts/", "ppt/webextensions/",
