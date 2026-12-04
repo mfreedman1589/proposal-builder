@@ -855,7 +855,8 @@ def check_pacing_is_not_a_cause():
 
 
 def check_response_on_impressions():
-    print("\nR15. One percentage per group: a response share never beside its impression share")
+    print("\nR15. Two percentages: one quantity stated twice is caught; a response share "
+          "beside an impression share is allowed")
     import app
     a, d = attribution(), delivery()
     facts = ra.build_facts_payload(a, d, goals=[], ott=ott(), report_type="wrap")
@@ -864,38 +865,52 @@ def check_response_on_impressions():
             "of response.")
     on = ("65 ZIP codes returned 67% of the attributed response on 20% of impressions, while "
           "147 ZIP codes returned 13% of the response on 53% of impressions.")
+    # Allowed: two different quantities (the concentration framing).
+    allowed = (
+        bank, on,
+        "65 ZIPs returned 67% of the response on 20% of impressions; 147 ZIPs returned 13% on 53%.",
+        "147 ZIPs returned 13% on 53% of impressions.",
+        "Piedmont and Hampton Roads delivered 44% of impressions and 70% of the response.",
+        "20% of impressions drove 67% of the response.",
+        "65 ZIP codes returned 67% of the attributed response.",
+        "The attributed rate rose from 3.90% to 4.70% by week six.",
+        "Banking Intenders responded at 4.80% against 3.40% for business owners.",
+        "About 50% of page visits went to the two offer pages.")
+    for ok in allowed:
+        check(f"allowed: {ok[:60]}", not app._double_percent_problem(ok))
+    # Caught: the same quantity twice.
+    same = (
+        ("a page's share of visits and its share of visitors",
+         "The offer page drew 12% of page visits and 9% of visitors."),
+        ("a share restated in parentheses",
+         "65 ZIP codes returned 67% of the attributed response (67.2%)."),
+        ("a share and what it reached", "The page took 31% of visits and reached 28%."),
+        ("a restated share after an allowed pair",
+         "65 ZIPs returned 67% of the response on 20% of impressions (20.3%)."),
+        ("a ZIP's rate and its impression share (R15, St. James)",
+         "ZIP 22101 posted a 20.98% attributed rate at a 1.8% share of impressions."))
+    for label, bad in same:
+        check(f"caught: {label}", app._double_percent_problem(bad), bad)
+
     draft = {"threads": [
         {"head": "ZIP Response Concentrated in Key Areas", "anchor": "signal", "finding": None,
          "meaning": bank, "action": None},
         {"head": "Offers Drew Visitors", "anchor": "signal",
          "finding": "3,100 visitors viewed the business offer.",
          "meaning": "3,100 visitors viewed the business offer, the most of any page."}],
-        "zip_narrative": on}
+        "zip_narrative": on + " " + same[1][1]}
     hits = app._double_percent_violations(draft)
-    check("the bank's ZIP takeaway and the 'on 20% of impressions' sentence are both caught",
-          {f for f, _s in hits} == {"thread 1 meaning", "zip_narrative"}, hits)
+    check("in a draft, only the restated share is a violation",
+          hits == [("zip_narrative", same[1][1])], hits)
     out = app._strip_rule_violations(copy.deepcopy(draft), facts, a)
-    check("the takeaway keeps its response share and loses the impression share",
-          out["threads"][0]["meaning"] == "A smaller group of 65 ZIP codes returned 67% of the "
-          "attributed response, pointing to a clear geographic concentration of response.",
-          out["threads"][0]["meaning"])
-    check("...each group in a two-group sentence keeps one percentage",
-          out["zip_narrative"] == "65 ZIP codes returned 67% of the attributed response, while "
-                                  "147 ZIP codes returned 13% of the response.", out["zip_narrative"])
-    check("...and the review list shows what each read before",
-          sum("Cut the impression share" in n for n in out["_review_notes"]) == 2,
-          out["_review_notes"])
-    check("a second pass changes nothing",
-          app._strip_rule_violations(copy.deepcopy(out), facts, a)["threads"] == out["threads"]
-          and not app._double_percent_violations(out))
-    check("the short form is cut the same way",
-          app._one_percentage_per_group("147 ZIPs returned 13% on 53% of impressions.")
-          == "147 ZIPs returned 13%.")
-    for ok in ("65 ZIP codes returned 67% of the attributed response.",
-               "The attributed rate rose from 3.90% to 4.70% by week six.",
-               "Banking Intenders responded at 4.80% against 3.40% for business owners.",
-               "About 50% of page visits went to the two offer pages."):
-        check(f"left alone: {ok[:48]}", not app._double_percent_problem(ok))
+    check("the bank's ZIP takeaway is kept as drafted, both shares in it",
+          out["threads"][0]["meaning"] == bank, out["threads"][0]["meaning"])
+    check("the ZIP narrative keeps both groups' shares and loses only the restated one",
+          out["zip_narrative"] == on, out["zip_narrative"])
+    check("...with one review note, for the removed sentence",
+          sum("67.2%" in n for n in out.get("_review_notes") or []) == 1
+          and not any("of impressions" in n for n in out.get("_review_notes") or []),
+          out.get("_review_notes"))
 
 
 def check_confirmation_wording():

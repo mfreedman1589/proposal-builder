@@ -3891,31 +3891,38 @@ _DOUBLE_PCT_RES = (
 )
 
 
-# "67% of the attributed response on 20% of impressions", "... while
-# accounting for 20% of impressions", "13% on 53% of impressions": a response
-# share and the impression share behind it, two percentages for one group.
-# Group 1 is the response share, which stays when the rest is cut.
-_RESPONSE_ON_IMPRESSIONS_RE = re.compile(
-    r"(\d[\d,.]*%(?:\s+of\s+(?:the\s+|all\s+)?(?:attributed\s+)?(?:site\s+)?"
-    r"(?:response|responses|visitors|visits))?)"
-    r",?\s+(?:on|from|with|against|despite|but|while|yet)\s+"
-    r"(?:(?:only|just|about|roughly|receiving|getting|taking|seeing|holding|"
-    r"accounting\s+for|making\s+up|representing)\s+){0,3}"
-    r"\d[\d,.]*%\s+of\s+(?:the\s+|all\s+|total\s+|delivered\s+)*(?:impressions|delivery)\b",
-    re.IGNORECASE)
+# The concentration framing (Matt, 2026-12-04): a response share beside an
+# impression share is two different quantities, and is allowed -- "67% of the
+# attributed response on 20% of impressions", "... while accounting for 20%
+# of impressions", "13% on 53% of impressions", "44% of impressions and 70%
+# of the response". The two-percentage rule is for one quantity stated twice.
+_IMPRESSION_SHARE = (r"\d[\d,.]*%\s+of\s+(?:the\s+|all\s+|total\s+|delivered\s+)*"
+                     r"(?:impressions|delivery)\b")
+_RESPONSE_SHARE = (r"\d[\d,.]*%\s+of\s+(?:the\s+|all\s+|total\s+)*(?:attributed\s+)?(?:site\s+)?"
+                   r"(?:response|responses|visitors|visits)\b")
+_SHARE_LINK = (r"(?:,?\s+(?:on|from|with|against|despite|but|while|yet|and)\s+"
+               r"(?:(?:only|just|about|roughly|receiving|getting|taking|seeing|holding|"
+               r"accounting\s+for|making\s+up|representing)\s+){0,3}|\s*\(\s*)")
+_RESPONSE_AND_IMPRESSION_SHARE_RES = (
+    # response share (its noun may be elided: "13% on 53% of impressions")
+    # then the impression share
+    re.compile(r"(?:" + _RESPONSE_SHARE + r"|\d[\d,.]*%)" + _SHARE_LINK + _IMPRESSION_SHARE,
+               re.IGNORECASE),
+    # impression share, then the response share
+    re.compile(_IMPRESSION_SHARE + _SHARE_LINK + _RESPONSE_SHARE, re.IGNORECASE),
+)
 
 
-def _one_percentage_per_group(sentence):
-    """The sentence with each "X% of response on Y% of impressions" cut back
-    to its response share, or None when that doesn't leave a sentence clear
-    of the two-percentage rule."""
-    trimmed = _RESPONSE_ON_IMPRESSIONS_RE.sub(lambda m: m.group(1), sentence)
-    if trimmed == sentence or _double_percent_problem(trimmed):
-        return None
-    return trimmed
+def _without_concentration_pairs(sentence):
+    """The sentence with each response-share / impression-share pair taken
+    out, so what is left can be read for one quantity stated twice."""
+    for pattern in _RESPONSE_AND_IMPRESSION_SHARE_RES:
+        sentence = pattern.sub(" 0% ", sentence)
+    return sentence
 
 
 def _double_percent_problem(sentence):
+    """Two percentages for the same quantity in one sentence."""
     if len(_PCT_RE.findall(sentence)) < 1:
         return False
     both = _PAGE_SHARE_RE.search(sentence) and _VISITOR_SHARE_RE.search(sentence)
@@ -3924,15 +3931,17 @@ def _double_percent_problem(sentence):
     rate_and_share = ((_RATE_PCT_RE.search(sentence) or re.search(r"\brate\b", sentence))
                       and _SHARE_PCT_RE.search(sentence)
                       and len(_PCT_RE.findall(sentence)) >= 2)
-    return bool(both or rate_and_share or any(p.search(sentence) for p in _DOUBLE_PCT_RES)
-                or _RESPONSE_ON_IMPRESSIONS_RE.search(sentence))
+    rest = _without_concentration_pairs(sentence)
+    return bool(both or rate_and_share or any(p.search(rest) for p in _DOUBLE_PCT_RES))
 
 
 def _double_percent_violations(draft):
-    """[(field, sentence)] -- two percentages for the same item: a page's
+    """[(field, sentence)] -- two percentages for the same quantity: a page's
     share of visits AND its share of visitors, a percentage repeated in
     parentheses, "X% ... and reaching Y%", or a share phrase restated as a
-    percentage. One percentage per fact (St. James review, 2026-10-09)."""
+    percentage. One percentage per fact (St. James review, 2026-10-09). A
+    response share beside an impression share is two quantities and is
+    allowed (Matt, 2026-12-04)."""
     out = []
     for label, holder, key in _draft_fields(draft):
         for sentence in _split_sentences(holder[key]):
@@ -4611,14 +4620,6 @@ def _strip_rule_violations(draft, facts_payload, attribution=None, rewrite="defa
                 removed.append((label, rule, sentence.strip()))
                 kept.append(dropped)
                 continue
-            if rule == "double_percent":
-                # A response share beside its impression share: keep the
-                # response share, the one figure the sentence is about.
-                trimmed = _one_percentage_per_group(sentence)
-                if trimmed:
-                    removed.append((label, "double_percent_trimmed", sentence.strip()))
-                    kept.append(trimmed)
-                    continue
             if rule:
                 removed.append((label, rule, sentence.strip()))
             else:
@@ -4628,10 +4629,6 @@ def _strip_rule_violations(draft, facts_payload, attribution=None, rewrite="defa
     if removed:
         notes = list(draft.get("_review_notes") or [])
         for label, rule, sentence in removed:
-            if rule == "double_percent_trimmed":
-                notes.append(f"Cut the impression share from a sentence in the {label} (one "
-                             f"percentage per fact); it read: \"{sentence}\"")
-                continue
             why = _RULE_REVIEW_NOTES.get(rule, "states a day range the export doesn't report")
             notes.append(f"Removed a sentence from the {label} that {why}: \"{sentence}\" -- "
                          f"review that the section still reads well.")
