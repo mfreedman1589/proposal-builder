@@ -21329,7 +21329,8 @@ def render_group_report_mode(attribution):
     return group_report_page.render(
         attribution, delivery, ott, template_path_fn=template_path, save_upload=save_upload,
         test_mode_upload=test_mode_upload,
-        signature=_file_digest(st.session_state["attr_attribution_path"]))
+        signature=_file_digest(st.session_state["attr_attribution_path"]),
+        analyst=st.session_state.get("attr_parsed_analyst"))
 
 
 def _attr_sports_only():

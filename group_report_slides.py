@@ -46,6 +46,17 @@ def _fmt_goal(pace):
     return f"{pace * 100:.0f}%" if pace is not None else gr.NO_VALUE
 
 
+def _fmt_sold(figures):
+    return f"{figures['sold']:,} of {figures['viewed']:,}" if figures else gr.NO_VALUE
+
+
+def _fmt_l2b(figures):
+    if not figures or figures.get("new_pct") is None and figures.get("used_pct") is None:
+        return gr.NO_VALUE
+    return " / ".join(f"{figures[k]:.1f}%" if figures.get(k) is not None else gr.NO_VALUE
+                      for k in ("new_pct", "used_pct"))
+
+
 def _flight(c):
     if not (c.flight_start and c.flight_end):
         return gr.NO_VALUE
@@ -165,16 +176,20 @@ def _fill_scoreboard(slide, group, rows, page, pages, total_row):
                          "Every campaign in the group, ranked by attributed rate.",
                          "CAMPAIGNS BY ATTRIBUTED RATE")
     market = group.show_market_column
-    fields = ["store"] + (["market"] if market else []) + ["imps", "goal", "attr", "rate", "ctr"]
+    vehicles = bool(group.analyst)
+    fields = (["store"] + (["market"] if market else []) + ["imps", "goal", "attr", "rate", "ctr"]
+              + (["sold", "l2b"] if vehicles else []))
     headers = (["Store"] + (["Market"] if market else [])
                + ["Impressions", "Delivery vs. goal", "Attributed impressions", "Attributed rate",
-                  "Retargeting CTR"])
+                  "Retargeting CTR"]
+               + (["Viewed Vehicles Sold", "Look-to-Book new / used"] if vehicles else []))
 
     def cells(r):
         return {"store": r["store"], "market": r.get("market") or "",
                 "imps": _fmt_int(r["impressions"]), "goal": _fmt_goal(r["pacing"]),
                 "attr": _fmt_int(r["attributed"]), "rate": _fmt_pct(r["rate"]),
-                "ctr": _fmt_pct(r["retargeting_ctr"])}
+                "ctr": _fmt_pct(r["retargeting_ctr"]),
+                "sold": _fmt_sold(r.get("vehicles")), "l2b": _fmt_l2b(r.get("vehicles"))}
 
     warnings = rws._fill_table(slide, parts["table"], headers, [cells(r) for r in rows], fields,
                                total_row)
@@ -185,6 +200,9 @@ def _fill_scoreboard(slide, group, rows, page, pages, total_row):
     if any(r["retargeting_ctr"] is None for r in rows):
         notes.append("A dash under Retargeting CTR: no retargeting ran.")
     notes.append("Attributed impressions count ads followed by a site visit.")
+    if vehicles:
+        notes.append(f"Vehicle figures are per store, {group.analyst['coverage']}: vehicles our "
+                     f"audience viewed that have since sold, not sales credited to the campaign.")
     ra._add_basis_footnote(slide, " ".join(notes))
     return warnings
 
@@ -194,7 +212,9 @@ def _total_row(group):
     goal = (t["delivered_against_booked"] / t["booked"]) if t.get("booked") else None
     return {"store": "Group total", "market": "", "imps": _fmt_int(t["impressions"]),
             "goal": _fmt_goal(goal), "attr": _fmt_int(t["attributed"]),
-            "rate": _fmt_pct(t["rate"]), "ctr": _fmt_pct(t["retargeting_ctr"])}
+            "rate": _fmt_pct(t["rate"]), "ctr": _fmt_pct(t["retargeting_ctr"]),
+            "sold": _fmt_sold((group.analyst or {}).get("totals")),
+            "l2b": _fmt_l2b((group.analyst or {}).get("totals"))}
 
 
 def _fill_highlights(slide, group):
@@ -253,7 +273,14 @@ def _fill_store(slide, group, store):
     market = f" · {store.market}" if store.market else ""
     parts = rws._parts(slide)
     rws._set_text(parts["title"], store.name)
-    rws._set_text(parts["subtitle"], f"Store detail{market}")
+    figures = ((group.analyst or {}).get("by_store") or {}).get(store.store_id)
+    vehicles = ""
+    if group.analyst:
+        vehicles = (f" · Viewed Vehicles Sold: {_fmt_sold(figures)}"
+                    + (f" · Look-to-Book: {gr.look_to_book_text(figures)}"
+                       if figures and gr.look_to_book_text(figures) else "")
+                    if figures else f" · Viewed Vehicles Sold: {gr.NO_VALUE} (site not scanned)")
+    rws._set_text(parts["subtitle"], f"Store detail{market}{vehicles}")
     rws._set_text(parts["left_header"], "CAMPAIGN RESULTS")
     rws._geom(parts["left_header"], 0.5, 2.1, 12.33)
     rws._geom(parts["table"], 0.5, 2.45, 12.33)
@@ -308,7 +335,9 @@ def _fill_group_site(slide, group):
     parts = rws._parts(slide)
     name = ", ".join(group.group_sites)
     rws._set_text(parts["title"], f"{group.name} group site")
-    rws._set_text(parts["subtitle"], f"{name}: the group's own site, not a store.")
+    figures = (group.analyst or {}).get("group_site")
+    rws._set_text(parts["subtitle"], f"{name}: the group's own site, not a store."
+                  + (f" Viewed Vehicles Sold: {_fmt_sold(figures)}." if figures else ""))
     rws._set_text(parts["left_header"], "GROUP SITE RESULTS")
     rws._geom(parts["left_header"], 0.5, 2.1, 12.33)
     rws._geom(parts["table"], 0.5, 2.45, 12.33)

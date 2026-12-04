@@ -398,6 +398,85 @@ def check_deck(g):
     check("typed next steps appear", "Refresh creative in January" in took)
 
 
+def analyst_facts(skip=("Harbor Volvo", "Summit Buick")):
+    """A facts JSON v2 as analyst_import leaves it: a block per scanned
+    site, none for the stores in `skip` (a firewall blocked them)."""
+    sites, blocks, seen = [], {}, set()
+    for name, _rf, _d, _own, _c, _v, site, _rt in ROWS:
+        if name in skip or site in seen:
+            continue
+        seen.add(site)
+        slug = site.split(".")[0]
+        sites.append({"site_id": slug, "dealer_name": adv(name), "domain": site,
+                      "is_group_site": False})
+        blocks[slug] = {"vehicles_shopped": 100, "vehicles_sold": 40, "look_to_book_pct": 40.0,
+                        "look_to_book_pct_new": 30.0, "look_to_book_pct_used": 55.0}
+    sites.append({"site_id": "group", "dealer_name": G, "domain": GROUP_SITE,
+                  "is_group_site": True})
+    blocks["group"] = {"vehicles_shopped": 50, "vehicles_sold": 10, "look_to_book_pct": 20.0,
+                       "look_to_book_pct_new": None, "look_to_book_pct_used": 20.0}
+    return {"schema_version": 2, "is_group": True, "period_start": "2026-11-01",
+            "period_end": "2026-11-30", "sites": sites, "by_site": blocks,
+            "totals": {"vehicles_shopped": 1150, "vehicles_sold": 450,
+                       "look_to_book_pct_new": 30.0, "look_to_book_pct_used": 52.0}}
+
+
+def check_sold_vehicles():
+    print("\n== Sold-vehicle figures: coverage, dashes, wording ==")
+    g = gr.build_group(ATTRIBUTION, DELIVERY, OTT)
+    gr.attach_analyst(g, analyst_facts())
+    a = g.analyst
+    check("coverage says which store sites the figures cover",
+          a["coverage"] == "based on 11 of 13 store sites and the group site", a["coverage"])
+    harbor = store_named(g, "Harbor Volvo")
+    check("a store that was not scanned has no figures, not zeros",
+          harbor.store_id not in a["by_store"])
+    check("... and is on the review list",
+          any(c["kind"] == "not_scanned" and "Harbor Volvo" in c["text"] for c in g.checks))
+    check("totals are summed from the sites that were scanned",
+          (a["totals"]["viewed"], a["totals"]["sold"]) == (11 * 100 + 50, 11 * 40 + 10),
+          a["totals"])
+    check("the file's Look-to-Book is not claimed for sites it does not cover",
+          a["totals"]["new_pct"] is None and a["totals"]["used_pct"] is None)
+    full = gr.build_group(ATTRIBUTION, DELIVERY, OTT)
+    gr.attach_analyst(full, analyst_facts(skip=()))
+    check("with every site scanned the file's New and Used Look-to-Book stand",
+          (full.analyst["totals"]["new_pct"], full.analyst["totals"]["used_pct"]) == (30.0, 52.0))
+    highs = gr.highlights(full)
+    check("New vs Used Look-to-Book leads the highlights",
+          "30.0% for new" in highs[0][1] and "52.0% for used" in highs[0][1], highs[0])
+    text = " ".join(h + " " + d for h, d in gr.summary_lines(full) + highs + gr.takeaways(full))
+    check("the wording is viewed, never shopped, and never credits a sale",
+          "viewed" in text and not any(w in text.lower() for w in
+                                       ("shopped", "units sold", "sold by the campaign",
+                                        "missed opportunit")), text)
+    check("every sold-vehicle sentence states its coverage",
+          all("store sites" in d for h, d in gr.summary_lines(full) + highs + gr.takeaways(full)
+              if "sold" in d or "Look-to-Book" in d))
+    if not TEMPLATE.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    from pptx import Presentation
+    import group_report_slides as gs
+    import slide_map
+    out = TMP / "group_vehicles.pptx"
+    gs.build_group_deck(str(TEMPLATE), g, ATTRIBUTION, DELIVERY, str(out))
+    rows = []
+    for slide in Presentation(str(out)).slides:
+        for shape in slide_map.iter_all_shapes(slide.shapes):
+            if shape.has_table and slide_map.notes_key(slide) == gs.SCOREBOARD_KEY:
+                rows += [[c.text_frame.text for c in r.cells] for r in shape.table.rows]
+    header = rows[0]
+    check("the scoreboard gains Viewed Vehicles Sold and Look-to-Book",
+          header[-2:] == ["Viewed Vehicles Sold", "Look-to-Book new / used"], header)
+    harbor_row = next(r for r in rows if "Harbor Volvo" in r[0])
+    check("an unscanned store shows a dash, never zero",
+          harbor_row[-2:] == [gr.NO_VALUE, gr.NO_VALUE], harbor_row)
+    north = next(r for r in rows if "North Ford" in r[0])
+    check("a scanned store shows sold of viewed and New / Used",
+          north[-2:] == ["40 of 100", "30.0% / 55.0%"], north)
+
+
 def check_page():
     print("\n== The page: behind the flag, and the rep can switch it off ==")
     import db
@@ -456,6 +535,7 @@ def main():
     check_roster()
     check_profile_matching(g)
     check_deck(g)
+    check_sold_vehicles()
     check_page()
     print()
     if failures:

@@ -35,6 +35,7 @@ from datetime import date, timedelta
 from urllib.parse import urlparse
 
 import analyst_categories
+import analyst_import
 
 PROFILE_VERSION = 1
 GROUP_SITE = "group"          # a site assignment: the group's central site
@@ -211,6 +212,9 @@ class Group:
     questions: list = field(default_factory=list)   # the confirm panel's rows
     checks: list = field(default_factory=list)      # the rep review list
     is_auto: bool = False
+    # Sold-vehicle figures (attach_analyst): None until an Analyst facts file
+    # or a built-in scan supplies them.
+    analyst: dict = None
 
     def campaign_for_rfpid(self, rfpid):
         """THE lookup by RFPID (campaigns, delivery, retargeting, and the
@@ -859,6 +863,88 @@ def _is_auto(site_pages):
 
 
 # ---------------------------------------------------------------------------
+# Sold-vehicle figures (the Auto-Sales Analyst's facts JSON, schema v2)
+# ---------------------------------------------------------------------------
+def _vehicle_figures(block):
+    return {"viewed": block.get("vehicles_shopped") or 0, "sold": block.get("vehicles_sold") or 0,
+            "new_pct": block.get("look_to_book_pct_new"),
+            "used_pct": block.get("look_to_book_pct_used")}
+
+
+def attach_analyst(group, analyst):
+    """Tie the Analyst's per-site blocks to the group's stores, by site.
+
+    `group.analyst` = {"totals", "by_store": {store_id: figures}, "group_site":
+    figures or None, "scanned", "store_sites", "coverage"}. A store whose
+    site was not scanned (blocked, or absent from the file) has NO entry: it
+    shows a dash, never zero, and is left out of Look-to-Book. Totals are
+    summed from the sites that were scanned, so they never claim a store
+    they do not cover. Inventory movement, never sales credited to the
+    campaign."""
+    if not analyst:
+        group.analyst = None
+        return group
+    sites = {s.get("site_id"): s for s in analyst.get("sites") or []}
+    blocks = analyst.get("by_site") or {}
+    by_domain = {}
+    for site_id, block in blocks.items():
+        site = sites.get(site_id) or {}
+        if analyst_import.store_has_vehicle_data(analyst, site_id, block):
+            by_domain[domain_of(site.get("domain") or site.get("url"))] = block
+    by_store = {}
+    for store in group.stores:
+        mine = [by_domain[d] for d in store.sites if d in by_domain]
+        if mine:
+            by_store[store.store_id] = _vehicle_figures(
+                max(mine, key=lambda b: b.get("vehicles_shopped") or 0))
+    group_block = next((by_domain[d] for d in group.group_sites if d in by_domain), None)
+    with_sites = [s for s in group.stores if s.sites]
+    covered = list(by_store.values()) + ([_vehicle_figures(group_block)] if group_block else [])
+    totals = analyst.get("totals") or {}
+    whole = len(by_store) == len(with_sites) and len(by_domain) == len(blocks)
+    group.analyst = {
+        "by_store": by_store,
+        "group_site": _vehicle_figures(group_block) if group_block else None,
+        "scanned": len(by_store), "store_sites": len(with_sites),
+        "totals": {"viewed": sum(f["viewed"] for f in covered),
+                   "sold": sum(f["sold"] for f in covered),
+                   # The file's own new/used rates stand only when the file and
+                   # the report cover the same sites.
+                   "new_pct": totals.get("look_to_book_pct_new") if whole else None,
+                   "used_pct": totals.get("look_to_book_pct_used") if whole else None},
+        "coverage": (f"based on {len(by_store)} of {len(with_sites)} store sites"
+                     + (" and the group site" if group_block else "")),
+    }
+    for store in with_sites:
+        if store.store_id not in by_store:
+            group.checks.append({
+                "kind": "not_scanned", "subject": store.name,
+                "text": (f"{store.name}: site not scanned for sold vehicles. The deck shows "
+                         f"\"{NO_VALUE}\" and leaves it out of Look-to-Book.")})
+    return group
+
+
+def look_to_book_text(figures):
+    """"44.6% new, 79.2% used", New first, or "" when neither is known."""
+    parts = [f"{figures[key]:.1f}% {word}" for key, word in (("new_pct", "new"), ("used_pct", "used"))
+             if figures.get(key) is not None]
+    return ", ".join(parts)
+
+
+def vehicles_line(group):
+    """The group summary's sold-vehicle line, or None. Viewed, never
+    "shopped"; influence, never credit; coverage always stated."""
+    a = group.analyst
+    if not a or not a["totals"]["viewed"]:
+        return None
+    t = a["totals"]
+    l2b = look_to_book_text(t)
+    return ("Viewed Vehicles Sold.",
+            f"Of the {_int(t['viewed'])} vehicles our audience viewed, {_int(t['sold'])} have "
+            f"since sold" + (f". Look-to-Book: {l2b}" if l2b else "") + f" ({a['coverage']}).")
+
+
+# ---------------------------------------------------------------------------
 # Pacing
 # ---------------------------------------------------------------------------
 def prorated_goal(campaign, as_of):
@@ -967,7 +1053,8 @@ def scoreboard_rows(group):
                      "impressions": c.impressions, "pacing": pacing(c, group.as_of),
                      "attributed": c.attributed if c.rate is not None else None,
                      "rate": c.rate,
-                     "retargeting_ctr": (c.retargeting or {}).get("ctr")})
+                     "retargeting_ctr": (c.retargeting or {}).get("ctr"),
+                     "vehicles": ((group.analyst or {}).get("by_store") or {}).get(c.store_id)})
     rows.sort(key=lambda r: (r["rate"] is None, -(r["rate"] or 0), r["store"]))
     return rows
 
@@ -1027,6 +1114,8 @@ def summary_lines(group):
                       f"Store sites received {_int(t['store_site_visits'])} attributed page visits "
                       f"and the group site {_int(t['group_site_visits'])}. A household that "
                       f"visited both is counted in each."))
+    if vehicles_line(group):
+        lines.insert(1, vehicles_line(group))
     if group.live_sports:
         lines.append(("Live sports.",
                       f"A further {_int(group.live_sports['impressions'])} impressions for the "
@@ -1040,6 +1129,13 @@ def highlights(group):
     conversions never lead."""
     t = group.totals
     out = []
+    a = group.analyst
+    if a and a["totals"]["new_pct"] is not None and a["totals"]["used_pct"] is not None:
+        # New vs Used Look-to-Book leads an auto group's highlights.
+        out.append(("New and used vehicles moved at different rates.",
+                    f"Look-to-Book was {a['totals']['new_pct']:.1f}% for new vehicles our "
+                    f"audience viewed and {a['totals']['used_pct']:.1f}% for used "
+                    f"({a['coverage']})."))
     rated = [r for r in scoreboard_rows(group) if r["rate"] is not None]
     if rated:
         top = rated[0]
@@ -1087,6 +1183,8 @@ def takeaways(group):
     out.append(("Streaming TV sent viewers to the stores' sites.",
                 f"{_int(t['attributed'])} ads were followed by a site visit, {_pct(t['rate'])} of "
                 f"impressions. {_int(t['visitors'])} households visited a site."))
+    if vehicles_line(group):
+        out.append(("Vehicles our audience viewed went on to sell.", vehicles_line(group)[1]))
     rated = [r for r in scoreboard_rows(group) if r["rate"] is not None]
     if len(rated) >= 3:
         out.append(("Response differed by store.",

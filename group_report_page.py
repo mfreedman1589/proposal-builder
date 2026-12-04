@@ -92,7 +92,7 @@ def _apply_edits(profile, edited, group_sites_text, group_name):
 
 
 def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mode_upload,
-           signature):
+           signature, analyst=None):
     """Render group mode. Returns True when the group report owns the rest
     of the page (the caller stops), False when the normal report carries on.
 
@@ -199,6 +199,18 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
     group.checks = [c for c in group.checks if not c["kind"].startswith("guess:")] + [
         {"kind": "guess:" + q["kind"], "subject": q.get("domain") or q.get("advertiser", ""),
          "text": "Assumed: " + q["text"]} for q in questions]
+
+    # Sold-vehicle figures: an uploaded Auto-Sales Analyst facts file, used
+    # only when its period overlaps the report's.
+    if analyst:
+        import analyst_import
+        if analyst_import.periods_overlap(analyst, *group.period):
+            gr.attach_analyst(group, analyst)
+        else:
+            group.checks.append({
+                "kind": "analyst_period", "subject": "",
+                "text": "The Auto-Sales Analyst file covers a different period than this "
+                        "report, so its sold-vehicle figures are left out."})
 
     st.markdown(app_shell.md_dollars(
         f"**{len(group.stores)} stores, {len(group.campaigns)} campaigns.** "
