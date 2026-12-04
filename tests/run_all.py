@@ -12,7 +12,18 @@ have caught before a commit, not after.
     python tests/run_all.py --include-live   # also runs Tier 2 -- see EXCLUDED below
     python tests/run_all.py --chunk 1/3      # one third of the files -- see CHUNKING below
     python tests/run_all.py --ci             # what GitHub Actions runs -- see LOCAL_ONLY
-    python tests/run_all.py --local-only     # the nightly merge's local half
+    python tests/run_all.py --local-only     # the local half -- see below
+
+**WHO RUNS THIS (2026-12-04).** Nobody runs the whole sweep by hand any more.
+GitHub Actions runs `--ci` on every push to dev and every pull request to
+main (.github/workflows/ci.yml; read it with `python ci_status.py`). The
+local half (`--local-only`, the LOCAL_ONLY files below) is started detached
+by `python local_checks.py start`, which picks the files from what changed
+and decides whether PowerPoint is needed; `python local_checks.py status`
+reads the result. The live tests (`*_live.py`) are their own weekly workflow
+(.github/workflows/tier2.yml). A substring or `--files` run is still the way
+to check one suite while working. The notes below on chunking are why the
+runs are shaped as they are.
 
 **CHUNKING, for an unattended run that has to actually finish.** The full
 sweep found real minutes-long outliers (Tier 1 alone: 4m27s) -- run to run,
@@ -230,8 +241,10 @@ LOCAL_ONLY = {
 }
 
 
-def discover(pattern=None, include_live=False, chunk=None, scope=None):
+def discover(pattern=None, include_live=False, chunk=None, scope=None, names=None):
     files = sorted(TESTS_DIR.glob("test_*.py"))
+    if names is not None:
+        files = [f for f in files if f.name in names]
     if not include_live:
         files = [f for f in files
                 if not is_live_by_name(f.name) and f.name not in EXCLUDED_BY_DEFAULT]
@@ -396,6 +409,8 @@ def run_chunked(args, chunks):
             cmd.append("--include-live")
         if args.scope:
             cmd.append("--ci" if args.scope == "ci" else "--local-only")
+        if args.files:
+            cmd += ["--files", args.files]
         proc = subprocess.run(cmd, cwd=str(REPO),
                               env={**os.environ, "RUN_ALL_DRIFT_CHECKED": "1"})
         worst = max(worst, proc.returncode)
@@ -439,9 +454,21 @@ def main():
                             "a SKIP counts as a failure.")
     scope.add_argument("--local-only", dest="scope", action="store_const", const="local",
                        help="Only the LOCAL_ONLY files -- the nightly merge's local half.")
+    parser.add_argument("--files", default=None,
+                        help="Comma-separated file names: run only these (what "
+                             "local_checks.py passes for a change that touched only tests).")
     args = parser.parse_args()
+    names = None
+    if args.files:
+        names = {n.strip() for n in args.files.split(",") if n.strip()}
+        missing = sorted(n for n in names if not (TESTS_DIR / n).exists())
+        if missing:
+            print(f"--files names files that don't exist: {', '.join(missing)}")
+            return 1
     if args.chunks is None:
         args.chunks = LOCAL_CHUNKS if args.scope == "local" else DEFAULT_CHUNKS
+    if names is not None and len(names) <= 12:
+        args.chunks = 1         # a short list: splitting only adds process startup
 
     stale = sorted(n for n in LOCAL_ONLY if not (TESTS_DIR / n).exists())
     if stale:
@@ -470,7 +497,7 @@ def main():
         return run_chunked(args, args.chunks)
 
     files = discover(args.pattern, include_live=args.include_live, chunk=args.chunk,
-                     scope=args.scope)
+                     scope=args.scope, names=names)
     if not files:
         print(f"No test_*.py files matched {args.pattern!r}.")
         return 1

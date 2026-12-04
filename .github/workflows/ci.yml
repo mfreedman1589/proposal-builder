@@ -1,6 +1,7 @@
-# The test sweep on every push to dev, minus tests/run_all.py's LOCAL_ONLY
-# files (real client fixtures, network, PowerPoint, the deck's fonts) -- those
-# run locally in the nightly merge's step 1. The master decks and Supabase data
+# The test sweep on every push to dev and every pull request to main, minus
+# tests/run_all.py's LOCAL_ONLY files (real client fixtures, network,
+# PowerPoint, the deck's fonts) -- those run on the developer machine
+# (local_checks.py). The master decks and Supabase data
 # are stand-ins built from the repo itself (tests/ci/deck_skeleton.py,
 # tests/ci/stand_ins.py).
 #
@@ -12,6 +13,8 @@ name: CI
 on:
   push:
     branches: [dev]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

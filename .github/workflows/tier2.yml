@@ -1,0 +1,70 @@
+# Tier 2: the live drafting test (tests/test_draft_live.py) against the real
+# model. Real API calls, a few cents a run. It asserts what the model does
+# with the prompt, so a red run means the model or the prompt moved -- it is
+# information, and it never gates a merge (ci.yml does that).
+#
+# Manual (Actions tab > Tier 2 > Run workflow) and weekly. GitHub runs a
+# scheduled or manual workflow only from the default branch, so this file has
+# to be on main before either works; the job then checks out and tests dev.
+#
+# The repo is public. The one secret, ANTHROPIC_API_KEY, is written to the
+# runner's own .streamlit/secrets.toml (where the app reads it), never to the
+# environment of the test and never printed. No pull request can start this
+# workflow, so no fork can reach the secret. The network stays blocked except
+# for the Anthropic API (tests/ci/sitecustomize.py), so nothing here can reach
+# Supabase. Only the notes fixtures committed to the repo are used; the two
+# other live tests need client files and stay local.
+name: Tier 2 (live model)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 11 * * 1"   # Mondays 11:00 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tier2
+  cancel-in-progress: false
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: dev
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Build the stand-in decks
+        run: python tests/ci/setup.py
+      - name: Put the key where the app reads it
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::The ANTHROPIC_API_KEY repository secret is not set."
+            exit 1
+          fi
+          mkdir -p .streamlit
+          printf 'ANTHROPIC_API_KEY = "%s"\n' "$ANTHROPIC_API_KEY" > .streamlit/secrets.toml
+      - name: Live drafting test
+        env:
+          PYTHONPATH: ${{ github.workspace }}/tests/ci
+          CI_ALLOW_HOSTS: api.anthropic.com
+          PROPOSAL_BUILDER_TODAY: "2026-08-01"
+        run: |
+          set +e
+          python tests/test_draft_live.py > tier2.log 2>&1
+          code=$?
+          # Checks and totals only: the job log is public.
+          grep -E "^\s*(PASS|FAIL|FAILED|SKIP)\b|passed, [0-9]+ failed|^Model:|^=== |Traceback|Error" tier2.log || true
+          exit $code
+      - name: Remove the key file
+        if: always()
+        run: rm -f .streamlit/secrets.toml

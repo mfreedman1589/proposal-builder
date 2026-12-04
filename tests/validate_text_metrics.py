@@ -102,11 +102,7 @@ def powerpoint_geometry(pptx_path):
             if presentation is not None:
                 presentation.Close()
         finally:
-            if powerpoint is not None and not borrowed:
-                try:
-                    powerpoint.Quit()
-                except Exception:                                # noqa: BLE001
-                    pass
+            deck_render.quit_if_ours(powerpoint, borrowed)
             pythoncom.CoUninitialize()
     return geometry
 

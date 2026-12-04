@@ -160,8 +160,7 @@ def drawn(path):
             if presentation is not None:
                 presentation.Close()
         finally:
-            if powerpoint is not None and not borrowed:
-                powerpoint.Quit()
+            deck_render.quit_if_ours(powerpoint, borrowed)
             pythoncom.CoUninitialize()
     return out
 

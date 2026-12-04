@@ -33,14 +33,70 @@ class RenderUnavailable(RuntimeError):
     """No renderer on this machine. Callers should skip, not fail."""
 
 
+# How an unattended run may use PowerPoint (local_checks.py sets it):
+#   unset  today's behaviour, for a run somebody is watching
+#   "off"  no PowerPoint at all: every render check skips
+#   "own"  only an instance this run starts. If PowerPoint is already open it
+#          is somebody's window, and a COM Dispatch would attach to it, so the
+#          render checks are deferred instead: every caller skips, and the
+#          file named by PROPOSAL_BUILDER_POWERPOINT_DEFERRED records it.
+POWERPOINT_ENV = "PROPOSAL_BUILDER_POWERPOINT"
+DEFERRED_ENV = "PROPOSAL_BUILDER_POWERPOINT_DEFERRED"
+_OWN_WAIT_SECONDS = 30      # an instance this run just quit takes a moment to exit
+
+
 def renderer_available():
     if sys.platform != "win32":
+        return False
+    policy = (os.environ.get(POWERPOINT_ENV) or "").strip().lower()
+    if policy == "off":
         return False
     try:
         import win32com.client  # noqa: F401
     except ImportError:
         return False
+    if policy == "own" and not _powerpoint_is_free():
+        return False
     return True
+
+
+def _powerpoint_is_free():
+    """No PowerPoint process is up, so one started now is this run's own.
+    Once a run finds one open it stays deferred, so its checks agree."""
+    marker = os.environ.get(DEFERRED_ENV)
+    if marker and os.path.exists(marker):
+        return False
+    deadline = time.time() + _OWN_WAIT_SECONDS
+    while powerpoint_is_running():
+        if time.time() >= deadline:
+            print("DEFERRED -- PowerPoint is open; render checks wait for a run when it isn't.")
+            if marker:
+                try:
+                    with open(marker, "a", encoding="utf-8") as handle:
+                        handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {sys.argv[0]}\n")
+                except OSError:
+                    pass
+            return False
+        time.sleep(2)
+    return True
+
+
+def quit_if_ours(powerpoint, borrowed):
+    """Quit PowerPoint only when this process started it and nothing else is
+    open in it. PowerPoint is one process per machine: a window somebody
+    opens while a hidden render is running lands in the same process, and
+    quitting then would close their work."""
+    if powerpoint is None or borrowed:
+        return
+    try:
+        if powerpoint.Presentations.Count or powerpoint.Windows.Count:
+            return
+    except Exception:                                            # noqa: BLE001
+        return
+    try:
+        powerpoint.Quit()
+    except Exception:                                            # noqa: BLE001
+        pass
 
 
 # Where rendered decks and images go. Deliberately NOT inside the repo: the
@@ -145,14 +201,10 @@ def render_deck(pptx_path, out_dir, width=1600):
             if presentation is not None:
                 presentation.Close()
         finally:
-            try:
-                # Only an instance we started. Leaving one we started running
-                # is an orphan holding file locks; closing one we didn't is
-                # shutting down an application somebody is using.
-                if powerpoint is not None and not borrowed:
-                    powerpoint.Quit()
-            except Exception:                                    # noqa: BLE001
-                pass
+            # Only an instance we started. Leaving one we started running
+            # is an orphan holding file locks; closing one we didn't is
+            # shutting down an application somebody is using.
+            quit_if_ours(powerpoint, borrowed)
             pythoncom.CoUninitialize()
 
     return sorted(target.glob("slide_*.png"))

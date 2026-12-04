@@ -1260,12 +1260,16 @@ def _drawn_titles(paths):
     assumption under test and agree with itself.
     """
     import win32com.client
+    import deck_render
 
     result = {}
+    # Dispatch attaches to a PowerPoint that is already open, and that one
+    # is somebody's: it is never quit from here (deck_render.quit_if_ours).
+    borrowed = deck_render.powerpoint_is_running()
     app = win32com.client.Dispatch("PowerPoint.Application")
     try:
         for name, path in paths.items():
-            pres = app.Presentations.Open(str(path), WithWindow=False)
+            pres = app.Presentations.Open(str(path), ReadOnly=True, WithWindow=False)
             try:
                 for slide in pres.Slides:
                     for index in range(1, slide.Shapes.Count + 1):
@@ -1282,7 +1286,7 @@ def _drawn_titles(paths):
             finally:
                 pres.Close()
     finally:
-        app.Quit()
+        deck_render.quit_if_ours(app, borrowed)
     return result
 
 
