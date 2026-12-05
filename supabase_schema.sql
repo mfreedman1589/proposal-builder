@@ -980,3 +980,66 @@ create table if not exists public.group_profiles (
 grant select, insert, update, delete on table public.group_profiles to service_role;
 
 alter table public.group_profiles enable row level security;
+
+
+-- ---------------------------------------------------------------------------
+-- Stage 26: the sold-vehicle scan.
+--   marketcheck_calls / marketcheck_inventory_cache are SHARED with the
+--   Auto-Sales Analyst app (auto_analyst_engine's store): one monthly call
+--   count and one inventory memory for both apps. A vehicle confirmed sold
+--   is kept with no expiry; one last seen active is trusted for 7 days.
+--   analyst_page_cache / analyst_scan_jobs are this app's: each page's last
+--   result, and the finished scan for an upload, so Generate never rescans.
+-- (analyst_scan.py, db.fetch_marketcheck_* / db.*_scan_*)
+-- ---------------------------------------------------------------------------
+create table if not exists public.marketcheck_calls (
+    id        uuid        primary key default gen_random_uuid(),
+    called_at timestamptz not null default now(),
+    app       text,
+    domain    text,
+    calls     integer     not null check (calls > 0),
+    job_id    text
+);
+create index if not exists marketcheck_calls_called_at_idx
+    on public.marketcheck_calls (called_at);
+-- Data API access: service_role only (see "Grants" at the top).
+grant select, insert, update, delete on table public.marketcheck_calls to service_role;
+
+alter table public.marketcheck_calls enable row level security;
+
+create table if not exists public.marketcheck_inventory_cache (
+    domain      text        primary key,
+    active      jsonb       not null default '{}'::jsonb,
+    sold        jsonb       not null default '{}'::jsonb,
+    complete_at timestamptz,
+    vins        jsonb       not null default '{}'::jsonb,
+    updated_at  timestamptz not null default now()
+);
+grant select, insert, update, delete on table public.marketcheck_inventory_cache to service_role;
+
+alter table public.marketcheck_inventory_cache enable row level security;
+
+create table if not exists public.analyst_page_cache (
+    url        text        primary key,
+    domain     text        not null,
+    status     text        not null,
+    vin        text,
+    checked_at timestamptz not null default now()
+);
+create index if not exists analyst_page_cache_domain_idx
+    on public.analyst_page_cache (domain);
+grant select, insert, update, delete on table public.analyst_page_cache to service_role;
+
+alter table public.analyst_page_cache enable row level security;
+
+create table if not exists public.analyst_scan_jobs (
+    scan_key   text        primary key,
+    status     text        not null,
+    progress   jsonb       not null default '{}'::jsonb,
+    result     jsonb       not null default '{}'::jsonb,
+    updated_at timestamptz not null default now(),
+    updated_by text
+);
+grant select, insert, update, delete on table public.analyst_scan_jobs to service_role;
+
+alter table public.analyst_scan_jobs enable row level security;

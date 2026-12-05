@@ -49,3 +49,11 @@ pywin32==312; sys_platform == "win32"
 # guide's screenshots (`playwright install chromium` also needed once, to
 # fetch the browser binary itself -- not a pip package).
 playwright==1.63.0
+
+# The built-in sold-vehicle scan (analyst_scan.py): the page fetches and the
+# HTML reading done by the Auto-Sales Analyst's engine. The engine itself
+# (auto_analyst_engine) is pinned here to a commit of the Analyst repo once
+# its shared-engine branch is pushed; until then the scan is simply not
+# offered where the engine isn't installed (analyst_scan.engine()).
+requests==2.34.2
+beautifulsoup4==4.15.0

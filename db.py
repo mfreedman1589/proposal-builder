@@ -568,6 +568,161 @@ def save_group_profile(profile, updated_by=None):
 
 
 # ---------------------------------------------------------------------------
+# Sold-vehicle scan (Stage 26): the MarketCheck call ledger and inventory
+# cache this app SHARES with the Auto-Sales Analyst app (same tables, same
+# record shape: auto_analyst_engine's store), plus this app's own page cache
+# and finished scans.
+# ---------------------------------------------------------------------------
+def fetch_marketcheck_calls_this_month():
+    """(calls, warning): MarketCheck calls recorded since 00:00 UTC on the 1st
+    by every app sharing the ledger. calls is None when the ledger can't be
+    read -- the caller must then spend nothing."""
+    client = get_client()
+    if client is None:
+        return None, "Supabase isn't configured"
+    start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    total, offset = 0, 0
+    try:
+        while True:
+            page = (client.table("marketcheck_calls").select("calls")
+                    .gte("called_at", start.isoformat()).order("called_at").order("id")
+                    .range(offset, offset + PAGE_SIZE - 1).execute().data or [])
+            total += sum(int(row.get("calls") or 0) for row in page)
+            if len(page) < PAGE_SIZE:
+                return total, None
+            offset += PAGE_SIZE
+    except Exception as exc:
+        return None, f"Couldn't read the MarketCheck call count ({describe_error(exc)})"
+
+
+def record_marketcheck_calls(calls, domain=None, app=None, job_id=None):
+    """Append one ledger row for calls just spent. Returns (ok, error)."""
+    calls = int(calls or 0)
+    if calls <= 0:
+        return True, None
+    client = get_client()
+    if client is None:
+        return False, "Supabase isn't configured"
+    try:
+        client.table("marketcheck_calls").insert(
+            {"app": app, "domain": domain, "calls": calls,
+             "job_id": str(job_id) if job_id is not None else None}).execute()
+        return True, None
+    except Exception as exc:
+        return False, describe_error(exc)
+
+
+def fetch_marketcheck_inventory(domain):
+    """(record, warning): one dealer domain's cached inventory record
+    ({"active", "sold", "complete_at", "vins"}), or (None, None) when there is
+    none, or (None, warning) when it can't be read."""
+    client = get_client()
+    if client is None:
+        return None, "Supabase isn't configured"
+    try:
+        rows = (client.table("marketcheck_inventory_cache")
+                .select("active,sold,complete_at,vins").eq("domain", domain).limit(1)
+                .execute().data or [])
+    except Exception as exc:
+        return None, f"Couldn't read the inventory cache ({describe_error(exc)})"
+    return (rows[0] if rows else None), None
+
+
+def save_marketcheck_inventory(domain, record):
+    """Replace one dealer domain's inventory record. Returns (ok, error)."""
+    client = get_client()
+    if client is None:
+        return False, "Supabase isn't configured"
+    record = record or {}
+    try:
+        client.table("marketcheck_inventory_cache").upsert(
+            {"domain": domain, "active": _json_safe(record.get("active") or {}),
+             "sold": _json_safe(record.get("sold") or {}),
+             "complete_at": record.get("complete_at") or None,
+             "vins": _json_safe(record.get("vins") or {}),
+             "updated_at": datetime.now(timezone.utc).isoformat()},
+            on_conflict="domain").execute()
+        return True, None
+    except Exception as exc:
+        return False, describe_error(exc)
+
+
+def fetch_scan_pages(domains):
+    """(pages, warning): every cached page result for these site domains,
+    {url: {"status", "checked_at", "vin"}}. ({}, warning) when it can't be read."""
+    client = get_client()
+    if client is None:
+        return {}, "Supabase isn't configured"
+    pages = {}
+    try:
+        for domain in sorted(set(domains or [])):
+            offset = 0
+            while True:
+                page = (client.table("analyst_page_cache").select("url,status,checked_at,vin")
+                        .eq("domain", domain).order("url")
+                        .range(offset, offset + PAGE_SIZE - 1).execute().data or [])
+                for row in page:
+                    pages[row["url"]] = {"status": row.get("status"),
+                                         "checked_at": row.get("checked_at"),
+                                         "vin": row.get("vin")}
+                if len(page) < PAGE_SIZE:
+                    break
+                offset += PAGE_SIZE
+    except Exception as exc:
+        return {}, f"Couldn't read the page cache ({describe_error(exc)})"
+    return pages, None
+
+
+def save_scan_pages(rows):
+    """Upsert page results: rows of {"url", "domain", "status", "checked_at", "vin"}.
+    Returns (ok, error)."""
+    rows = list(rows or [])
+    if not rows:
+        return True, None
+    client = get_client()
+    if client is None:
+        return False, "Supabase isn't configured"
+    try:
+        for start in range(0, len(rows), 500):
+            client.table("analyst_page_cache").upsert(
+                rows[start:start + 500], on_conflict="url").execute()
+        return True, None
+    except Exception as exc:
+        return False, describe_error(exc)
+
+
+def fetch_scan_job(scan_key):
+    """(job, warning): the stored scan for this input ({"scan_key", "status",
+    "progress", "result", "updated_at"}), or (None, None) when there is none."""
+    client = get_client()
+    if client is None:
+        return None, "Supabase isn't configured"
+    try:
+        rows = (client.table("analyst_scan_jobs")
+                .select("scan_key,status,progress,result,updated_at").eq("scan_key", scan_key)
+                .limit(1).execute().data or [])
+    except Exception as exc:
+        return None, f"Couldn't read the saved scan ({describe_error(exc)})"
+    return (rows[0] if rows else None), None
+
+
+def save_scan_job(scan_key, status, progress=None, result=None, updated_by=None):
+    """Insert or replace the scan stored for this input. Returns (ok, error)."""
+    client = get_client()
+    if client is None:
+        return False, "Supabase isn't configured"
+    try:
+        client.table("analyst_scan_jobs").upsert(
+            {"scan_key": scan_key, "status": status, "progress": _json_safe(progress or {}),
+             "result": _json_safe(result or {}), "updated_by": updated_by,
+             "updated_at": datetime.now(timezone.utc).isoformat()},
+            on_conflict="scan_key").execute()
+        return True, None
+    except Exception as exc:
+        return False, describe_error(exc)
+
+
+# ---------------------------------------------------------------------------
 # Audience catalog (Stage 3)
 # ---------------------------------------------------------------------------
 # The catalog is ~370 rows today but PostgREST caps a select at 1000 by

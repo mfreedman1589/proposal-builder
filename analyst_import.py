@@ -338,9 +338,15 @@ def store_has_vehicle_data(analyst, site_id, block):
     footnote, never shown as zeros; an older export without data_status
     goes by whether any vehicles were viewed, as before."""
     site = next((s for s in analyst.get("sites") or [] if s.get("site_id") == site_id), {})
-    if site.get("data_status") not in (None, "ok"):
+    block = block or {}
+    if site.get("data_status") not in (None, "ok") or block.get("data_status") not in (None, "ok"):
         return False
-    return bool((block or {}).get("vehicles_shopped"))
+    # A site the scan could not read: vehicles were viewed, but none was
+    # checked (every one "unverified"). Its sold count is unknown, not zero.
+    status = block.get("shopped_vehicle_status") or {}
+    if status.get("unverified") and not status.get("available") and not status.get("sold"):
+        return False
+    return bool(block.get("vehicles_shopped"))
 
 
 def store_label(site):

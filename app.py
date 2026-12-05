@@ -67,6 +67,7 @@ from audience_catalog import (CATEGORY_DESCRIPTIONS, all_categories, catalog_war
                               category_matches, clear_catalog_cache, load_audience_catalog,
                               tag_list, validate_segments, visible_catalog)
 import draft_followups  # noqa: E402
+import analyst_scan_page  # noqa: E402 -- the built-in sold-vehicle scan, same flag
 import group_report_page  # noqa: E402 -- group reports, behind the GROUP_REPORTS flag
 import sports_lineup  # noqa: E402 -- the sports packages, rates, seasons and rules
 import segment_recommend  # noqa: E402 -- structured draft follow-up items
@@ -22189,6 +22190,20 @@ def _render_attribution_report_builder():
     # this period, so it's set aside (said out loud) rather than half-used.
     analyst_for_report = None
     analyst_dict = st.session_state.get("attr_parsed_analyst")
+    # No uploaded file: the built-in sold-vehicle scan, when one has finished
+    # for this export (behind the group-reports flag; never run by Generate).
+    analyst_from_scan = False
+    if not analyst_dict and _attr_main_path():
+        try:
+            _scan_end = date.fromisoformat(str(attribution_dict.get("flight_end"))[:10])
+        except ValueError:
+            _scan_end = None
+        analyst_dict = analyst_scan_page.render(
+            getattr(_cached_parse_attribution(_attr_main_path()), "by_url", None), _scan_end,
+            report_id=str(attribution_dict.get("client") or "Report"))
+        analyst_from_scan = bool(analyst_dict)
+    if analyst_dict and analyst_from_scan and analyst_import.unusable_reason(analyst_dict):
+        analyst_dict = None      # every site blocked the scan; the panel says so
     if analyst_dict:
         report_start = attribution_dict.get("flight_start")
         report_end = attribution_dict.get("flight_end")

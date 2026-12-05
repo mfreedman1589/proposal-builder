@@ -16,6 +16,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+import analyst_scan_page
 import app_shell
 import db
 import group_report as gr
@@ -200,8 +201,12 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
         {"kind": "guess:" + q["kind"], "subject": q.get("domain") or q.get("advertiser", ""),
          "text": "Assumed: " + q["text"]} for q in questions]
 
-    # Sold-vehicle figures: an uploaded Auto-Sales Analyst facts file, used
-    # only when its period overlaps the report's.
+    # Sold-vehicle figures: an uploaded Auto-Sales Analyst facts file, else the
+    # built-in scan's; used only when the period overlaps the report's.
+    scanned = analyst_scan_page.render(
+        getattr(attribution, "by_url", None), group.period[1] or attribution.flight_end,
+        uploaded=analyst, report_id=group.name or "Group report")
+    analyst = analyst or scanned
     if analyst:
         import analyst_import
         if analyst_import.periods_overlap(analyst, *group.period):

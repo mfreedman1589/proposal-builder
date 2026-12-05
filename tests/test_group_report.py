@@ -438,6 +438,34 @@ def check_sold_vehicles():
           a["totals"])
     check("the file's Look-to-Book is not claimed for sites it does not cover",
           a["totals"]["new_pct"] is None and a["totals"]["used_pct"] is None)
+    # A site the scan could not read is IN the file, with every vehicle
+    # unverified: it must read as not scanned, never as zero sold.
+    blocked = analyst_facts(skip=())
+    volvo = "qatestmotorsharborvolvo"
+    blocked["by_site"][volvo] = {"vehicles_shopped": 60, "vehicles_sold": None,
+                                 "shopped_vehicle_status": {"available": None, "sold": None,
+                                                            "unverified": 60}}
+    buick = "qatestmotorssummitbuick"
+    blocked["by_site"][buick]["data_status"] = "not_scanned"
+    scanned = [s["domain"] for s in blocked["sites"] if s["site_id"] not in (volvo, buick)]
+    blocked["totals"]["scanned_sites"] = {"domains": scanned, "vehicles_shopped": 1150,
+                                          "vehicles_sold": 450, "look_to_book_pct_new": 31.0,
+                                          "look_to_book_pct_used": 53.0}
+    part = gr.build_group(ATTRIBUTION, DELIVERY, OTT)
+    gr.attach_analyst(part, blocked)
+    check("a site whose vehicles all went unchecked is not scanned, not zero sold",
+          store_named(part, "Harbor Volvo").store_id not in part.analyst["by_store"]
+          and store_named(part, "Summit Buick").store_id not in part.analyst["by_store"]
+          and part.analyst["coverage"] == "based on 11 of 13 store sites and the group site",
+          part.analyst["coverage"])
+    check("a scan's New and Used Look-to-Book over the sites it scanned stand",
+          (part.analyst["totals"]["new_pct"], part.analyst["totals"]["used_pct"]) == (31.0, 53.0),
+          part.analyst["totals"])
+    blocked["totals"]["scanned_sites"]["domains"] = scanned[:-1]
+    other = gr.build_group(ATTRIBUTION, DELIVERY, OTT)
+    gr.attach_analyst(other, blocked)
+    check("... but not when they cover different sites than the report shows",
+          other.analyst["totals"]["new_pct"] is None)
     full = gr.build_group(ATTRIBUTION, DELIVERY, OTT)
     gr.attach_analyst(full, analyst_facts(skip=()))
     check("with every site scanned the file's New and Used Look-to-Book stand",
@@ -519,8 +547,12 @@ def check_page():
     box = next(c for c in on.checkbox if c.label == "Build this as a group report")
     box.uncheck().run()
     check("unticked: no exception", not on.exception, on.exception)
+    # With the flag on and the scan engine installed, a report with vehicle
+    # pages also offers the optional sold-vehicle scan ("Sold vehicles"); it
+    # does nothing until the rep starts it. Everything else is the usual page.
+    usual = [h for h in subheaders(on) if h != "Sold vehicles"]
     check("unticked: the usual report carries on, unchanged",
-          "Group report" not in subheaders(on) and subheaders(on) == subheaders(off),
+          "Group report" not in usual and usual == subheaders(off),
           (subheaders(on), subheaders(off)))
     os.environ.pop("GROUP_REPORTS", None)
 

@@ -902,6 +902,11 @@ def attach_analyst(group, analyst):
     covered = list(by_store.values()) + ([_vehicle_figures(group_block)] if group_block else [])
     totals = analyst.get("totals") or {}
     whole = len(by_store) == len(with_sites) and len(by_domain) == len(blocks)
+    # A built-in scan states the same rates over just the sites it scanned;
+    # they stand when those are exactly the sites this report shows.
+    part = totals.get("scanned_sites") or {}
+    rates = totals if whole else (
+        part if part and set(part.get("domains") or []) == set(by_domain) else {})
     group.analyst = {
         "by_store": by_store,
         "group_site": _vehicle_figures(group_block) if group_block else None,
@@ -910,8 +915,8 @@ def attach_analyst(group, analyst):
                    "sold": sum(f["sold"] for f in covered),
                    # The file's own new/used rates stand only when the file and
                    # the report cover the same sites.
-                   "new_pct": totals.get("look_to_book_pct_new") if whole else None,
-                   "used_pct": totals.get("look_to_book_pct_used") if whole else None},
+                   "new_pct": rates.get("look_to_book_pct_new"),
+                   "used_pct": rates.get("look_to_book_pct_used")},
         "coverage": (f"based on {len(by_store)} of {len(with_sites)} store sites"
                      + (" and the group site" if group_block else "")),
     }

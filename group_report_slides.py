@@ -279,7 +279,7 @@ def _fill_store(slide, group, store):
         vehicles = (f" · Viewed Vehicles Sold: {_fmt_sold(figures)}"
                     + (f" · Look-to-Book: {gr.look_to_book_text(figures)}"
                        if figures and gr.look_to_book_text(figures) else "")
-                    if figures else f" · Viewed Vehicles Sold: {gr.NO_VALUE} (site not scanned)")
+                    if figures else " · Viewed Vehicles Sold: site not scanned")
     rws._set_text(parts["subtitle"], f"Store detail{market}{vehicles}")
     rws._set_text(parts["left_header"], "CAMPAIGN RESULTS")
     rws._geom(parts["left_header"], 0.5, 2.1, 12.33)

@@ -52,7 +52,13 @@ def adv(name):
     return f"{G} {name}"
 
 
-def write_attribution(path, rows=ROWS, central=CENTRAL):
+def vehicle_urls(site, index, count):
+    """`count` more vehicle pages for a site, each with its own made-up VIN."""
+    return [[f"https://www.{site}/{'new' if i % 2 else 'used'}/2025/make/model/"
+             f"1HGTESTVH{index:02d}{i:06d}", 4 + i % 5] for i in range(count)]
+
+
+def write_attribution(path, rows=ROWS, central=CENTRAL, extra_vehicles=0):
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
 
@@ -82,6 +88,7 @@ def write_attribution(path, rows=ROWS, central=CENTRAL):
                  [f"https://www.{site}/new/2026/make/model/1HGCM82633A004352", 30],
                  [f"https://www.{site}/used/2022/make/model/2HGFC2F59NH512345", 35],
                  [f"https://www.{site}/service/schedule.htm", 6]]
+        urls += vehicle_urls(site, len(seen), extra_vehicles)
     urls += [[f"https://www.{GROUP_SITE}/", 50],
              [f"https://www.{GROUP_SITE}/used/2021/make/model/3FA6P0H75HR123456", 120],
              [f"https://www.{STRAY_SITE}/", 2]]

@@ -186,7 +186,9 @@ DATA = "live Supabase data"
 NET = "network"
 COM = "PowerPoint"
 FONTS = "installed fonts"
+ENGINE = "the scan engine (auto_analyst_engine, not yet pinned in requirements.txt)"
 LOCAL_ONLY = {
+    "test_analyst_scan.py": (ENGINE,),
     "test_analyst_import.py": (CLIENT,),
     "test_attribution_import.py": (CLIENT,),
     "test_attribution_report_rules.py": (CLIENT, DECK),
