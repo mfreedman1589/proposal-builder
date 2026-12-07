@@ -2323,6 +2323,24 @@ def _drop_surplus_paragraphs(cell):
         body.remove(para)
 
 
+# What PowerPoint draws a paragraph at when nothing says otherwise.
+POWERPOINT_DEFAULT_PT = 18.0
+
+
+def blank_paragraph_pt(para):
+    """The size PowerPoint draws a paragraph with no text at, or None when
+    the paragraph has text. A blank line is sized by its end mark; an empty
+    run's own size is ignored, and with no sized end mark the line is drawn
+    at the default -- which is what holds a row open (see
+    _tighten_cell_paragraphs)."""
+    if "".join(run.text for run in para.runs):
+        return None
+    end = para._p.find(qn("a:endParaRPr"))
+    if end is not None and end.get("sz"):
+        return int(end.get("sz")) / 100.0
+    return POWERPOINT_DEFAULT_PT
+
+
 def _tighten_cell_paragraphs(cell, font_pt=None, force=False):
     """Remove the vertical padding a table cell's paragraphs carry.
 
@@ -2348,6 +2366,23 @@ def _tighten_cell_paragraphs(cell, font_pt=None, force=False):
         # drew a taller line than anything visible in it justified, which is
         # a row growing past its reserved height for text that isn't there.
         end = para._p.find(qn("a:endParaRPr"))
+        # A paragraph that draws no text is sized by its end mark alone:
+        # PowerPoint ignores an empty run's size, and with no end mark it
+        # draws the line at its 18pt default. A blank cell (a week with no
+        # spots) then holds its row at 21.6pt however small the table's
+        # type is -- measured as one 6pt line, drawn as one 18pt line. So a
+        # blank paragraph always gets an end mark carrying the row's size.
+        if end is None and font_pt is not None \
+                and not "".join(run.text for run in para.runs):
+            first = para._p.find(qn("a:r"))
+            source = first.find(qn("a:rPr")) if first is not None else None
+            if source is not None:
+                end = copy.deepcopy(source)
+                end.tag = qn("a:endParaRPr")
+            else:
+                end = para._p.makeelement(qn("a:endParaRPr"), {})
+            para._p.append(end)
+            end.set("sz", str(int(font_pt * 100)))
         if end is not None and font_pt is not None:
             size = end.get("sz")
             if force or size is None or int(size) > int(font_pt * 100):

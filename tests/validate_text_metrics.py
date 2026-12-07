@@ -143,6 +143,21 @@ def row_font(table, row_index):
     return max(sizes) if sizes else None
 
 
+def blank_cells_over(table, row_index, font_pt):
+    """[(column, pt)] for the row's blank cells that PowerPoint draws larger
+    than the row's own type. A blank paragraph is sized by its end mark, and
+    without one it is drawn at the 18pt default, which holds the row open
+    however small its text is."""
+    over = []
+    for column, cell in enumerate(table.rows[row_index].cells):
+        sizes = [assembly.blank_paragraph_pt(para)
+                 for para in cell.text_frame.paragraphs]
+        sizes = [pt for pt in sizes if pt is not None and pt > (font_pt or 0)]
+        if sizes:
+            over.append((column, max(sizes)))
+    return over
+
+
 def predicted_lines(table, row_index, font_pt):
     """Lines the measurer predicts for the tallest cell in this row."""
     most = 1
@@ -206,6 +221,17 @@ def check_deck(name, pptx_path, declared_by_deck=None):
                     f"declared {declared:.1f}pt, PowerPoint grew it to {drawn:.1f}pt\n"
                     f"        predicted {predicted} line(s), content needed "
                     f"~{needed:.1f}\n        {text}")
+                # Growth with nothing to wrap: a blank cell drawn larger than
+                # the row's type. Named, because "predicted 1 line, needed 2"
+                # sends the reader to the text measurement, and the text was
+                # measured correctly.
+                blank = blank_cells_over(table, row_index, font_pt)
+                if blank:
+                    reports.append(
+                        f"        {len(blank)} blank cell(s) drawn at "
+                        f"{max(pt for _, pt in blank):g}pt, not the row's "
+                        f"{font_pt:g}pt (no sized end mark): columns "
+                        f"{', '.join(str(c) for c, _ in blank[:8])}")
 
             # Growth is only a problem where it costs clearance, so say what
             # it cost: the bottom the slide ends up with against the floor
