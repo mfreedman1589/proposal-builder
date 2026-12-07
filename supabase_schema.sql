@@ -976,6 +976,19 @@ create table if not exists public.group_profiles (
     updated_at   timestamptz not null default now(),
     updated_by   text
 );
+-- A table created from an earlier draft of this stage named its key
+-- group_key. Same column, renamed; does nothing where group_id exists.
+do $$
+begin
+    if exists (select 1 from information_schema.columns
+               where table_schema = 'public' and table_name = 'group_profiles'
+                 and column_name = 'group_key')
+       and not exists (select 1 from information_schema.columns
+               where table_schema = 'public' and table_name = 'group_profiles'
+                 and column_name = 'group_id') then
+        alter table public.group_profiles rename column group_key to group_id;
+    end if;
+end $$;
 -- Data API access: service_role only (see "Grants" at the top).
 grant select, insert, update, delete on table public.group_profiles to service_role;
 
