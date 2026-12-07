@@ -1,12 +1,20 @@
-"""The local half of the test gate, run detached and read back later.
+"""The local half of the test gate: one full run a day, detached, read back later.
 
 GitHub Actions runs everything a public runner can (ci.yml). What it can't --
 tests needing real client files, the master deck, live Supabase data, the
 network, the deck's fonts or PowerPoint (tests/run_all.py LOCAL_ONLY) -- runs
-on this machine, started by whoever made the commit, never by hand as a gate.
+on this machine.
 
-    python local_checks.py plan            what would run for dev's HEAD, and why
-    python local_checks.py start           start it detached; returns at once
+WHEN (Matt, 2026-12-07). Not after every commit: a commit gets the suites it
+affects (python tests/run_all.py <pattern> --chunks 1) and CI on push. The
+full run here is started once a day, right before the nightly merge, with
+PowerPoint closed. The one exception is a change to MIDDAY_PATHS (deck
+assembly, text measurement, the master deck): `plan` says so, and a full run
+is started mid-day as well.
+
+    python local_checks.py plan            what a run would cover, and whether
+                                           a mid-day full run applies
+    python local_checks.py start           start the full run detached; returns at once
     python local_checks.py status          the result for HEAD (exit 0 = passed)
     python local_checks.py status --wait 9 poll up to 9 minutes for it to finish
 
@@ -17,18 +25,16 @@ to a log file; `status` reads the record and the log.
 WHAT RUNS is decided from the files changed since the last local pass (or
 since origin/main when there is none):
 
-    code or data changed       every LOCAL_ONLY file
-    only tests changed         the changed test files that are LOCAL_ONLY
-    only docs changed          nothing
-    a DECK_PATHS file changed  the above WITH PowerPoint, then
+    code or data changed       every LOCAL_ONLY file, WITH PowerPoint, then
                                tests/render_scenarios.py and
                                tests/validate_text_metrics.py
+    only tests changed         the changed test files that are LOCAL_ONLY
+    only docs changed          nothing
 
-POWERPOINT. Render checks run only for a DECK_PATHS change, and only in a
-PowerPoint this run starts itself. If PowerPoint is already open it is
-somebody's window: the render checks are deferred (never attached to it,
-never closed), the deferral is recorded, and the next `start` -- the nightly
-merge runs one -- retries them. `status` says so when they are still deferred
+POWERPOINT. Render checks run only in a PowerPoint this run starts itself.
+If PowerPoint is already open it is somebody's window: the render checks are
+deferred (never attached to it, never closed), the deferral is recorded, and
+the next `start` retries them. `status` says so when they are still deferred
 after that retry. A deferral does not fail the run.
 
 State lives outside the repo (it names commits and holds test output):
@@ -49,19 +55,12 @@ REPO = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO / "tests"))
 import run_all  # noqa: E402 -- LOCAL_ONLY and its tags are the one list
 
-# A change to any of these can move what a slide looks like, so it gets the
-# PowerPoint checks: deck builders, templates and slide-assembly code.
-DECK_PATHS = (
+# A change to any of these does not wait for the daily run: proposal deck
+# assembly, text measurement and the master deck. A mistake here reaches every
+# deck, and only the full run with PowerPoint shows it.
+MIDDAY_PATHS = (
     "assembly.py", "slide_map.py", "slide_inheritance.py", "text_metrics.py",
-    "targeting_map.py", "avails_grid.py", "deck_render.py", "optimize_deck.py",
-    "package_check.py", "report_assembly.py", "report_charts.py",
-    "report_wrapup.py", "report_wrapup_slides.py",
-    "group_report_slides.py",
-    "build_master_*.py", "build_gdw_slides.py", "build_targeting_map_slide.py",
-    "build_v0_*.py", "build_report_master*.js", "migrate_report_master_*.py",
-    "render_case_study_images.py", "render_slide_vault_images.py",
-    "assets/*", "tests/ci/decks/*", "tests/render_scenarios.py",
-    "tests/validate_text_metrics.py",
+    "build_master_*.py", "tests/ci/decks/master*",
 )
 # Test files that draw through PowerPoint when it is there.
 RENDER_TESTS = tuple(sorted(
@@ -119,11 +118,13 @@ def base_commit():
 
 def decide(changed, render_pending=False, renders_only=False):
     """{"files": None (every LOCAL_ONLY file) | [names], "powerpoint": bool,
-    "scripts": [...], "why": [...]} for a list of changed paths. Pure."""
+    "scripts": [...], "why": [...], "midday": [paths]} for a list of changed
+    paths. Pure. `midday` names the changed MIDDAY_PATHS files: non-empty
+    means this change gets a full run now rather than at the end of the day."""
     tests = [Path(p).name for p in changed
              if p.startswith("tests/") and Path(p).name.startswith("test_") and p.endswith(".py")]
     docs = [p for p in changed if _matches(p, DOC_PATHS)]
-    deck = [p for p in changed if _matches(p, DECK_PATHS)]
+    midday = [p for p in changed if _matches(p, MIDDAY_PATHS)]
     code = [p for p in changed
             if p not in docs and not (p.startswith("tests/") and Path(p).name in tests)]
     why = []
@@ -133,7 +134,7 @@ def decide(changed, render_pending=False, renders_only=False):
     elif code:
         files = None
         why.append(f"code or data changed ({len(code)} file(s), e.g. {code[0]}): "
-                   f"every local-only file")
+                   f"every local-only file and the PowerPoint render checks")
     else:
         files = sorted(t for t in set(tests) if t in run_all.LOCAL_ONLY)
         if files:
@@ -141,16 +142,18 @@ def decide(changed, render_pending=False, renders_only=False):
         else:
             why.append("nothing that needs this machine changed")
     touches_render_test = bool(files) and any(t in RENDER_TESTS for t in files)
-    powerpoint = bool(deck) or renders_only or (touches_render_test and not code)
-    if deck:
-        why.append(f"deck or slide code changed ({', '.join(deck[:4])}"
-                   f"{', ...' if len(deck) > 4 else ''}): PowerPoint render checks")
+    powerpoint = bool(code) or renders_only or touches_render_test
+    if midday:
+        why.append(f"deck assembly, text measurement or the master deck changed "
+                   f"({', '.join(midday[:4])}{', ...' if len(midday) > 4 else ''}): "
+                   f"a full run now, not only before the nightly merge")
     if render_pending and not powerpoint:
         powerpoint = True
         files = sorted(set(files) | set(RENDER_TESTS)) if files is not None else None
         why.append("render checks deferred by an earlier run: retried now")
-    scripts = list(RENDER_SCRIPTS) if (deck or renders_only or render_pending) else []
-    return {"files": files, "powerpoint": powerpoint, "scripts": scripts, "why": why}
+    scripts = list(RENDER_SCRIPTS) if (code or renders_only or render_pending) else []
+    return {"files": files, "powerpoint": powerpoint, "scripts": scripts, "why": why,
+            "midday": midday}
 
 
 def current_plan(renders_only=False):
@@ -360,7 +363,11 @@ def status_once():
         if note:
             print(note)
         return 0
-    print(f"local checks: no run for {head[:7]} yet. python local_checks.py start")
+    print(f"local checks: no full run for {head[:7]} yet (one runs before the nightly "
+          f"merge). python local_checks.py start")
+    if plan.get("midday"):
+        print(f"  Due now, not tonight: {', '.join(plan['midday'])} changed "
+              f"(deck assembly, text measurement or the master deck).")
     return 3
 
 

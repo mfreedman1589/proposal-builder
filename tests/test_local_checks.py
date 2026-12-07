@@ -1,5 +1,6 @@
-"""local_checks.decide: which local-only tests a change needs, and whether it
-needs PowerPoint. Pure -- no git, no processes, nothing started.
+"""local_checks.decide: what the daily full run covers, which changes get a
+full run mid-day, and that CI and the local run share no test file. No
+processes started (one read-only `git ls-files`).
 
 Also the two PowerPoint promises an unattended run makes (deck_render): with
 the policy "off" nothing renders, and with "own" a PowerPoint that is already
@@ -27,32 +28,25 @@ def check(label, ok, detail=None):
 
 
 def check_decide():
-    print("\nWhat runs for a change")
+    print("\nWhat a run covers")
     d = local_checks.decide
 
     plan = d(["CLAUDE.md", "qa/QA_RULES.md", ".github/workflows/ci.yml"])
     check("docs only: nothing runs", plan["files"] == [] and not plan["scripts"]
           and not plan["powerpoint"], plan)
 
-    plan = d(["app.py", "tests/test_wrapup_report.py"])
-    check("app code: every local-only file", plan["files"] is None, plan)
-    check("...without PowerPoint, and no render scripts",
-          not plan["powerpoint"] and not plan["scripts"], plan)
-
-    plan = d(["assembly.py"])
-    check("slide-assembly code: every local-only file, with PowerPoint",
-          plan["files"] is None and plan["powerpoint"], plan)
-    check("...and the render scripts", plan["scripts"] == list(local_checks.RENDER_SCRIPTS), plan)
-
-    for path in ("report_wrapup_slides.py", "build_master_cover_v2.py", "assets/gdw/a.png",
-                 "tests/ci/decks/master.json", "text_metrics.py", "targeting_map.py"):
-        check(f"a deck path gets PowerPoint: {path}", d([path])["powerpoint"])
-    for path in ("db.py", "sports_lineup.py", "audience_catalog.py", "page_stages.py"):
-        check(f"not a deck path: {path}", not d([path])["powerpoint"])
+    # The full run is the daily one, so it always carries the render checks.
+    for path in ("app.py", "db.py", "sports_lineup.py", "report_assembly.py", "assembly.py"):
+        plan = d([path, "tests/test_wrapup_report.py"])
+        check(f"code changed ({path}): every local-only file, with PowerPoint and the "
+              f"render scripts",
+              plan["files"] is None and plan["powerpoint"]
+              and plan["scripts"] == list(local_checks.RENDER_SCRIPTS), plan)
 
     plan = d(["tests/test_wideorbit.py", "tests/test_dev_mode.py"])
     check("only tests changed: just the changed local-only one (CI has the other)",
-          plan["files"] == ["test_wideorbit.py"] and not plan["powerpoint"], plan)
+          plan["files"] == ["test_wideorbit.py"] and not plan["powerpoint"]
+          and not plan["scripts"], plan)
 
     plan = d(["tests/test_dev_mode.py"])
     check("only a CI test changed: nothing runs here", plan["files"] == [] and not plan["scripts"])
@@ -69,10 +63,6 @@ def check_decide():
           plan["powerpoint"] and set(plan["files"]) == set(local_checks.RENDER_TESTS)
           and plan["scripts"], plan)
 
-    plan = d(["db.py"], render_pending=True)
-    check("...and rides along with a code change",
-          plan["files"] is None and plan["powerpoint"] and plan["scripts"], plan)
-
     plan = d([], renders_only=True)
     check("--renders: the render tests and scripts, with PowerPoint",
           plan["files"] == list(local_checks.RENDER_TESTS) and plan["powerpoint"]
@@ -81,9 +71,50 @@ def check_decide():
     check("every render test is a local-only file",
           all(t in run_all.LOCAL_ONLY for t in local_checks.RENDER_TESTS),
           local_checks.RENDER_TESTS)
-    listed = [p for p in local_checks.DECK_PATHS if "*" not in p]
-    check("every named deck path exists", all((REPO / p).exists() for p in listed),
+
+
+def check_midday():
+    """Which changes get a full run now instead of waiting for the daily one
+    (Matt, 2026-12-07): deck assembly, text measurement, the master deck."""
+    print("\nWhen a full run is due mid-day")
+    d = local_checks.decide
+    for path in ("assembly.py", "slide_map.py", "slide_inheritance.py", "text_metrics.py",
+                 "build_master_cover_v2.py", "tests/ci/decks/master.json.gz"):
+        check(f"due mid-day: {path}", d([path, "app.py"])["midday"] == [path], d([path])["midday"])
+    for path in ("app.py", "db.py", "report_assembly.py", "group_report_slides.py",
+                 "analyst_scan.py", "tests/test_wideorbit.py", "CLAUDE.md",
+                 "tests/ci/decks/report.json.gz", "requirements.txt"):
+        check(f"waits for the daily run: {path}", d([path])["midday"] == [], d([path])["midday"])
+    plan = d(["text_metrics.py"])
+    check("the plan says why", any("a full run now" in w for w in plan["why"]), plan["why"])
+    listed = [p for p in local_checks.MIDDAY_PATHS if "*" not in p]
+    check("every named mid-day path exists", all((REPO / p).exists() for p in listed),
           [p for p in listed if not (REPO / p).exists()])
+    import fnmatch
+    import subprocess
+    tracked = subprocess.run(["git", "ls-files"], cwd=str(REPO), capture_output=True,
+                             text=True).stdout.split()
+    for pattern in (p for p in local_checks.MIDDAY_PATHS if "*" in p):
+        check(f"the pattern matches a tracked file: {pattern}",
+              any(fnmatch.fnmatch(t, pattern) for t in tracked))
+
+
+def check_lists():
+    """CI and the local run split the test files between them: no file in
+    both, none in neither except the live-model tests."""
+    print("\nThe CI and local lists")
+    every = {p.name for p in (REPO / "tests").glob("test_*.py")}
+    ci = {f.name for f in run_all.discover(scope="ci")}
+    local = {f.name for f in run_all.discover(scope="local")}
+    check("no file is in both", not (ci & local), sorted(ci & local))
+    check("every local-only entry is a real file", not (set(run_all.LOCAL_ONLY) - every),
+          sorted(set(run_all.LOCAL_ONLY) - every))
+    neither = every - ci - local
+    live = {n for n in every if run_all.is_live_by_name(n) or n in run_all.EXCLUDED_BY_DEFAULT}
+    check("the only files in neither are the live-model tests", neither == live,
+          sorted(neither ^ live))
+    check("the local list is exactly LOCAL_ONLY", local == set(run_all.LOCAL_ONLY) - live,
+          sorted(local ^ set(run_all.LOCAL_ONLY)))
 
 
 def check_powerpoint_policy():
@@ -143,6 +174,8 @@ def check_powerpoint_policy():
 
 def main():
     check_decide()
+    check_midday()
+    check_lists()
     check_powerpoint_policy()
     print(f"\n{'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")
     return 1 if failures else 0
