@@ -37,6 +37,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+import wideorbit_fixture  # noqa: E402 -- the synthetic QA-TEST schedule workbook
 os.chdir(REPO)
 
 # Before importing app: the schedule fixture is injected through the same
@@ -301,9 +302,8 @@ def check_navigation():
     # it's already sitting in a rendered widget, or set in-script by
     # apply_draft_to_form followed immediately by its OWN st.rerun(), both
     # of which persist correctly regardless of ordering.
-    schedule_fixture = FIXTURES / "wideorbit" / "ravens_campaign_schedule.xlsx"
-    if schedule_fixture.exists():
-        at.session_state["wo_upload_path"] = str(schedule_fixture.resolve())
+    # The synthetic QA-TEST schedule (tests/wideorbit_fixture.py).
+    at.session_state["wo_upload_path"] = str(wideorbit_fixture.schedule_path().resolve())
     at.run()
 
     check("the drafted form renders without error", not at.exception,
@@ -321,10 +321,7 @@ def check_navigation():
     at.run()
 
     schedule_in = at.session_state["broadcast_schedule"] if "broadcast_schedule" in at.session_state else None
-    if schedule_fixture.exists():
-        check("a Wide Orbit schedule was imported", schedule_in is not None)
-    else:
-        skip("a Wide Orbit schedule was imported", "fixture not present (gitignored)")
+    check("a Wide Orbit schedule was imported", schedule_in is not None)
 
     filled = snapshot(at, WATCHED)
     plan_before = plan_shape(at)

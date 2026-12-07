@@ -168,37 +168,37 @@ def main():
 
     print("\nbroadcast row Geo stays station-derived throughout -- re-asserted, the invariant "
           "most likely to regress from a Section-A ordering mistake")
-    fixture = ROOT / "tests" / "fixtures" / "wideorbit" / "regency_planner.xls"
-    if not fixture.exists():
-        print(f"  SKIP  {fixture} not present (real client schedules are gitignored).")
-    else:
-        import wideorbit
-        from streamlit.testing.v1 import AppTest
-        schedule = wideorbit.parse_schedule(str(fixture), fixture.name)
-        at6 = AppTest.from_file(str(ROOT / "app.py"), default_timeout=300)
-        at6.session_state["authed"] = True
-        at6.session_state["current_user"] = "T"
-        at6.session_state["total_tv"] = True
-        at6.session_state["market_choice"] = "DC"
-        at6.session_state["flight_start"] = date(2026, 9, 1)
-        at6.session_state["flight_end"] = date(2026, 11, 30)
-        at6.session_state["broadcast_schedule"] = schedule
-        at6.session_state["include_avails_template"] = True
-        at6.session_state["avails_seed_rows"] = [{"Audience": "Homeowners", "Geo": "Somerset NJ", COL: 100000}]
-        at6.run()
-        check("no exception", not at6.exception, at6.exception[0].message[:300] if at6.exception else "")
-        gid6 = real_group_id(at6)
-        set_mode(at6, gid6, "Counties")
-        [w for w in at6.text_area if str(w.key) == f"geo_counties_{gid6}"][0].set_value("Somerset NJ")
-        at6.run()
-        resolve(at6, gid6)
-        check("no exception after resolving alongside a broadcast import",
-              not at6.exception, at6.exception[0].message[:300] if at6.exception else "")
-        rows = at6.session_state["plan_options"][0]["rows"]
-        broadcast = [r for r in rows if app.is_broadcast_row(r)]
-        check("exactly one broadcast line", len(broadcast) == 1, len(broadcast))
-        check("broadcast Geo is still station-derived, untouched by any group resolution",
-              broadcast[0]["Geo"] == "Washington DC DMA", broadcast[0]["Geo"])
+    # The synthetic QA-TEST schedule (tests/wideorbit_fixture.py): any WUSA
+    # schedule will do here, and the real ones are gitignored.
+    import wideorbit_fixture
+    fixture = wideorbit_fixture.schedule_path()
+    import wideorbit
+    from streamlit.testing.v1 import AppTest
+    schedule = wideorbit.parse_schedule(str(fixture), fixture.name)
+    at6 = AppTest.from_file(str(ROOT / "app.py"), default_timeout=300)
+    at6.session_state["authed"] = True
+    at6.session_state["current_user"] = "T"
+    at6.session_state["total_tv"] = True
+    at6.session_state["market_choice"] = "DC"
+    at6.session_state["flight_start"] = date(2026, 9, 1)
+    at6.session_state["flight_end"] = date(2026, 11, 30)
+    at6.session_state["broadcast_schedule"] = schedule
+    at6.session_state["include_avails_template"] = True
+    at6.session_state["avails_seed_rows"] = [{"Audience": "Homeowners", "Geo": "Somerset NJ", COL: 100000}]
+    at6.run()
+    check("no exception", not at6.exception, at6.exception[0].message[:300] if at6.exception else "")
+    gid6 = real_group_id(at6)
+    set_mode(at6, gid6, "Counties")
+    [w for w in at6.text_area if str(w.key) == f"geo_counties_{gid6}"][0].set_value("Somerset NJ")
+    at6.run()
+    resolve(at6, gid6)
+    check("no exception after resolving alongside a broadcast import",
+          not at6.exception, at6.exception[0].message[:300] if at6.exception else "")
+    rows = at6.session_state["plan_options"][0]["rows"]
+    broadcast = [r for r in rows if app.is_broadcast_row(r)]
+    check("exactly one broadcast line", len(broadcast) == 1, len(broadcast))
+    check("broadcast Geo is still station-derived, untouched by any group resolution",
+          broadcast[0]["Geo"] == "Washington DC DMA", broadcast[0]["Geo"])
 
     print("\ninstall_market_lookup surfaces WHY it failed, not just that market "
           "auto-resolution is silently dead")

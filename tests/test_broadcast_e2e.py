@@ -1,5 +1,11 @@
-"""End to end: a real Wide Orbit file through the real form to a real deck,
-asserting the media plan and the schedule slides agree on the numbers."""
+"""End to end: a Wide Orbit schedule through the real form to a real deck,
+asserting the media plan and the schedule slides agree on the numbers.
+
+The schedule is the synthetic QA-TEST Campaign Schedule Report
+(tests/wideorbit_fixture.py), parsed by the real parser, so this runs in CI.
+Its totals are stated by hand in that module; the first checks hold the
+parse to them. Wide Orbit's own export formats are read from the real files
+in tests/test_wideorbit.py (local)."""
 import os
 import sys
 from datetime import date
@@ -11,11 +17,12 @@ os.chdir(REPO)
 from streamlit.testing.v1 import AppTest       # noqa: E402
 import app, assembly, db, slide_map, wideorbit  # noqa: E402
 
-FIXTURE = os.path.join("tests", "fixtures", "wideorbit", "regency_planner.xls")
-if not os.path.exists(FIXTURE):
-    print(f"SKIP -- {FIXTURE} not present (real client schedules are gitignored).")
-    sys.exit(0)
-schedule = wideorbit.parse_schedule(FIXTURE, "regency_planner.xls")
+sys.path.insert(0, os.path.join(REPO, "tests"))
+import wideorbit_fixture                       # noqa: E402
+
+schedule = wideorbit.parse_schedule(str(wideorbit_fixture.schedule_path()),
+                                    wideorbit_fixture.FILENAME)
+EXPECTED = wideorbit_fixture.EXPECTED
 
 captured = {}
 real_personalize, real_log = assembly.personalize, db.log_proposal
@@ -40,6 +47,19 @@ def check(label, ok, detail=""):
 
 
 try:
+    print("--- the synthetic schedule parses to its stated totals ---")
+    for field in ("total_spots", "gross_cost", "impressions", "reach", "frequency",
+                  "demo_label", "station", "flight_start", "flight_end"):
+        got = getattr(schedule.summary, field)
+        check(f"{field} == {EXPECTED[field]!r}", got == EXPECTED[field], got)
+    check("CPM is the stated one", abs(schedule.summary.cpm - EXPECTED["cpm"]) < 0.01,
+          schedule.summary.cpm)
+    check("every program was read, and nothing after the totals row",
+          len(schedule.rows) == EXPECTED["programs"], [r.program for r in schedule.rows])
+    check("the schedule runs in three calendar months",
+          schedule.active_month_count() == EXPECTED["active_months"],
+          schedule.active_month_count())
+
     at = AppTest.from_file("app.py", default_timeout=600)
     for key, value in {
         "authed": True, "current_user": "Matt", "total_tv": True, "market_choice": "DC",

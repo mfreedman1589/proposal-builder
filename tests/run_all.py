@@ -200,7 +200,6 @@ LOCAL_ONLY = {
     "test_avails_pdf_wiring.py": (CLIENT,),
     "test_avails_plan_basis.py": (CLIENT,),
     "test_avails_reach.py": (CLIENT, DATA),
-    "test_broadcast_e2e.py": (CLIENT,),
     "test_college_report_real.py": (CLIENT, DECK),
     "test_case_study_import.py": (CLIENT,),
     "test_draft_group_ownership.py": (CLIENT,),
@@ -208,15 +207,12 @@ LOCAL_ONLY = {
     "test_draft_review_notes.py": (CLIENT,),
     "test_entity_inference.py": (CLIENT,),
     "test_entity_label.py": (CLIENT,),
-    "test_form_state.py": (CLIENT, DECK),
     "test_geo_resolver.py": (NET,),
     "test_group_backward_compat.py": (CLIENT,),
-    "test_group_geo_autofill.py": (CLIENT,),          # a Wide Orbit schedule
     "test_group_plan_order_invariance.py": (CLIENT,),
     "test_group_report_real.py": (CLIENT, DECK),      # a real group's exports and roster
     "test_group_plan_selection.py": (CLIENT,),
     "test_group_scenarios.py": (CLIENT, NET),
-    "test_intake_area.py": (CLIENT,),
     "test_live_sports_real.py": (CLIENT,),
     "test_multi_audience_real.py": (CLIENT,),
     "test_wrapup_real.py": (CLIENT, DECK),
@@ -276,18 +272,14 @@ LOCAL_SECONDS = {
     "test_attribution_reports_page.py": 350,
     "test_attribution_reports_page_2.py": 300,
     "test_draft_regression.py": 210,
-    "test_form_state.py": 180,
-    "test_group_geo_autofill.py": 150,
     "test_group_plan_selection.py": 140,
     "test_avails_pdf_wiring.py": 110,
     "test_avails_multi_file.py": 90,
     "test_entity_label.py": 90,
-    "test_broadcast_e2e.py": 80,
     "test_avails_import_proration.py": 70,
     "test_group_backward_compat.py": 60,
     "test_case_study_import.py": 50,
     "test_group_scenarios.py": 50,
-    "test_intake_area.py": 50,
 }
 LOCAL_CHUNKS = 6
 

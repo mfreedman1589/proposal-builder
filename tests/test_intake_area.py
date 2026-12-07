@@ -8,8 +8,8 @@ test_mode_upload injection, the same technique test_avails_pdf_wiring.py and
 test_wideorbit.py use for a file_uploader, which AppTest can't drive
 directly.
 
-Wide Orbit's own real fixture lives at tests/fixtures/wideorbit/ (gitignored,
-same as test_wideorbit.py's); SKIPs cleanly without it rather than failing.
+The Wide Orbit upload uses the synthetic QA-TEST schedule workbook
+(tests/wideorbit_fixture.py), so this runs in CI.
 
     python tests/test_intake_area.py
 """
@@ -28,7 +28,8 @@ db.fetch_audiences = lambda: (None, "stubbed for test isolation")
 
 import app  # noqa: E402
 
-WO_FIXTURE = REPO / "tests" / "fixtures" / "wideorbit" / "ravens_campaign_schedule.xlsx"
+import wideorbit_fixture  # noqa: E402 -- the synthetic QA-TEST schedule workbook
+WO_FIXTURE = wideorbit_fixture.schedule_path()
 
 failures = []
 
@@ -118,46 +119,43 @@ def main():
     # the upload works once Total TV is on, and that a rep who checks Total
     # TV with nothing uploaded yet gets pointed at the band, not an empty
     # metrics panel.
-    if not WO_FIXTURE.exists():
-        print(f"  SKIP -- no fixture at {WO_FIXTURE.relative_to(REPO)}")
-    else:
-        print("without any upload, Total TV points back at the setup band instead of an "
-              "empty metrics panel")
-        at3 = new_app()
-        at3.session_state["total_tv"] = True
-        at3.run()
-        check("no exception", not at3.exception, at3.exception[0].message[:400] if at3.exception else "")
-        check("the pointer-back caption is shown, naming the Setup band",
-              "No Wide Orbit schedule uploaded yet" in all_text(at3.caption)
-              and "Setup" in all_text(at3.caption), all_text(at3.caption))
-        check("no metrics panel -- nothing to show yet",
-              not any(getattr(m, "label", None) == "Spots" for m in at3.metric), None)
+    print("without any upload, Total TV points back at the setup band instead of an "
+          "empty metrics panel")
+    at3 = new_app()
+    at3.session_state["total_tv"] = True
+    at3.run()
+    check("no exception", not at3.exception, at3.exception[0].message[:400] if at3.exception else "")
+    check("the pointer-back caption is shown, naming the Setup band",
+          "No Wide Orbit schedule uploaded yet" in all_text(at3.caption)
+          and "Setup" in all_text(at3.caption), all_text(at3.caption))
+    check("no metrics panel -- nothing to show yet",
+          not any(getattr(m, "label", None) == "Spots" for m in at3.metric), None)
 
-        print("\nuploading through the band's own inline uploader (Total TV already on) "
-              "parses immediately")
-        at3.session_state["wo_upload_path"] = str(WO_FIXTURE)
-        at3.run()
-        check("no exception", not at3.exception, at3.exception[0].message[:400] if at3.exception else "")
-        check("the schedule parsed and landed in session_state",
-              ss(at3, "broadcast_schedule") is not None, ss(at3, "wo_error"))
-        check("the band's own uploader confirms it loaded",
-              "Loaded" in all_text(at3.caption), None)
+    print("\nuploading through the band's own inline uploader (Total TV already on) "
+          "parses immediately")
+    at3.session_state["wo_upload_path"] = str(WO_FIXTURE)
+    at3.run()
+    check("no exception", not at3.exception, at3.exception[0].message[:400] if at3.exception else "")
+    check("the schedule parsed and landed in session_state",
+          ss(at3, "broadcast_schedule") is not None, ss(at3, "wo_error"))
+    check("the band's own uploader confirms it loaded",
+          "Loaded" in all_text(at3.caption), None)
 
-        print("\na later rerun shows the ALREADY-parsed summary under Total TV, not an "
-              "empty panel or a re-upload prompt")
-        at3.run()
-        check("no exception", not at3.exception, at3.exception[0].message[:400] if at3.exception else "")
-        check("the metrics panel rendered (Spots is one of the st.metric labels)",
-              any(getattr(m, "label", None) == "Spots" for m in at3.metric), None)
-        check("no \"nothing uploaded yet\" pointer shown -- it's already there",
-              "No Wide Orbit schedule uploaded yet" not in all_text(at3.caption), None)
+    print("\na later rerun shows the ALREADY-parsed summary under Total TV, not an "
+          "empty panel or a re-upload prompt")
+    at3.run()
+    check("no exception", not at3.exception, at3.exception[0].message[:400] if at3.exception else "")
+    check("the metrics panel rendered (Spots is one of the st.metric labels)",
+          any(getattr(m, "label", None) == "Spots" for m in at3.metric), None)
+    check("no \"nothing uploaded yet\" pointer shown -- it's already there",
+          "No Wide Orbit schedule uploaded yet" not in all_text(at3.caption), None)
 
-        print("\nturning Total TV back OFF hides the band's uploader, but the already-"
-              "parsed schedule is untouched (Total TV owns visibility, not the data)")
-        at3.session_state["total_tv"] = False
-        at3.run()
-        check("no exception", not at3.exception, at3.exception[0].message[:400] if at3.exception else "")
-        check("the schedule is still there", ss(at3, "broadcast_schedule") is not None, None)
+    print("\nturning Total TV back OFF hides the band's uploader, but the already-"
+          "parsed schedule is untouched (Total TV owns visibility, not the data)")
+    at3.session_state["total_tv"] = False
+    at3.run()
+    check("no exception", not at3.exception, at3.exception[0].message[:400] if at3.exception else "")
+    check("the schedule is still there", ss(at3, "broadcast_schedule") is not None, None)
 
     print("\n" + "=" * 78)
     print("SCENARIO  client logo, uploaded from its new intake-area location")
