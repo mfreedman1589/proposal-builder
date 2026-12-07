@@ -15,8 +15,8 @@ directions:
     didn't fit and PowerPoint grew the row to make it. That growth is exactly
     what pushes a table over the block beneath it, so it's the failure.
 
-So the check is: no sized row may grow, and the table as a whole must still
-clear its floor once PowerPoint has had its say. Rows that did grow are
+So the check is: no sized row may grow, and the table PowerPoint drew must
+not run into the shape below it (bottom_finding). Rows that did grow are
 reported with what the measurer predicted, since those are the cells where
 the prediction can be compared against a real content height.
 
@@ -143,6 +143,48 @@ def row_font(table, row_index):
     return max(sizes) if sizes else None
 
 
+def shape_below(slide, table_shape):
+    """The first shape under the table on the finished slide: the one whose
+    top assembly._content_floor reports. None when nothing is below."""
+    floor = assembly._content_floor(slide, table_shape)
+    if floor is None:
+        return None
+    for shape in assembly.slide_map.iter_all_shapes(slide.shapes):
+        if shape._element is not table_shape._element and shape.top == floor:
+            return shape
+    return None
+
+
+def bottom_finding(bottom_pt, below_top_pt, below_name):
+    """(kind, line) for a table PowerPoint drew ending at `bottom_pt` above a
+    shape starting at `below_top_pt`. Pure.
+
+    "overlap": the table is drawn INTO the shape below it -- what a client
+    would see, and a failure. "close": it clears the shape by less than the
+    sizer's own clearance; reported, never a failure. None: clear.
+
+    The sizer keeps _TABLE_CLEARANCE above the floor it sized against, and
+    this check used to demand the same of whatever is below the table on the
+    FINISHED slide. Those are different shapes: a caption or footnote the
+    builder places just under the table after sizing it (the avails caption
+    at 0.04in, a report slide's footnote) is anchored to the table, not
+    something the table has to stay a quarter inch above. Held to the
+    sizer's clearance, ten such slides read OVERLAP on every run with
+    nothing wrong on any of them (2026-12-07), and a line that is always
+    there stops being read. A caption anchored to the DECLARED bottom is
+    still caught here when a row grows: the drawn bottom passes its top.
+    """
+    gap = below_top_pt - bottom_pt
+    name = below_name or "the shape below"
+    if gap < -GROWTH_TOLERANCE_PT:
+        return "overlap", (f"table bottom {bottom_pt / 72:.2f}in is {-gap / 72:.2f}in "
+                           f"into '{name}' (top {below_top_pt / 72:.2f}in) -- OVERLAP")
+    if gap < assembly._TABLE_CLEARANCE / EMU_PER_POINT - GROWTH_TOLERANCE_PT:
+        return "close", (f"table bottom {bottom_pt / 72:.2f}in sits {max(gap, 0) / 72:.2f}in "
+                         f"above '{name}' (no overlap)")
+    return None, None
+
+
 def blank_cells_over(table, row_index, font_pt):
     """[(column, pt)] for the row's blank cells that PowerPoint draws larger
     than the row's own type. A blank paragraph is sized by its end mark, and
@@ -184,7 +226,7 @@ def check_deck(name, pptx_path, declared_by_deck=None):
     assembly._THEME_CACHE.clear()
     laid_out = powerpoint_geometry(pptx_path)
 
-    rows_checked = grown = 0
+    rows_checked = grown = overlaps = 0
     reports = []
     for slide_index, slide in enumerate(prs.slides, start=1):
         for shape in assembly.slide_map.iter_all_shapes(slide.shapes):
@@ -233,26 +275,26 @@ def check_deck(name, pptx_path, declared_by_deck=None):
                         f"{font_pt:g}pt (no sized end mark): columns "
                         f"{', '.join(str(c) for c, _ in blank[:8])}")
 
-            # Growth is only a problem where it costs clearance, so say what
-            # it cost: the bottom the slide ends up with against the floor
-            # the sizer was working to.
+            # Where the table PowerPoint drew ends, against the first thing
+            # below it on the finished slide.
             bottom = actual["top"] + sum(actual["rows"])
-            floor_emu = assembly._content_floor(slide, shape)
-            if floor_emu is None:
+            below = shape_below(slide, shape)
+            if below is None:
                 continue
-            floor = (floor_emu - assembly._TABLE_CLEARANCE) / EMU_PER_POINT
-            if bottom > floor + GROWTH_TOLERANCE_PT:
-                reports.append(
-                    f"    slide {slide_index}: table bottom {bottom / 72:.2f}in "
-                    f"is past its floor of {floor / 72:.2f}in -- OVERLAP")
+            kind, line = bottom_finding(bottom, below.top / EMU_PER_POINT, below.name)
+            if kind == "overlap":
+                overlaps += 1
+            if line:
+                reports.append(f"    slide {slide_index}: {line}")
 
     print(f"\n=== {name} ===")
-    print(f"  {rows_checked} sized rows; {grown} grew past their declared height")
+    print(f"  {rows_checked} sized rows; {grown} grew past their declared height; "
+          f"{overlaps} table(s) drawn into the shape below")
     for report in reports[:10]:
         print(report)
     if len(reports) > 10:
         print(f"    ... and {len(reports) - 10} more")
-    return rows_checked, grown
+    return rows_checked, grown, overlaps
 
 
 def main():
@@ -263,15 +305,15 @@ def main():
     if not decks:
         print("No rendered decks. Run tests/render_scenarios.py first.")
         return 2
-    checked = grown = 0
+    checked = grown = overlaps = 0
     declared_by_deck = {}
     for deck in decks:
         try:
-            a, b = check_deck(deck.parent.name, deck, declared_by_deck)
+            a, b, c = check_deck(deck.parent.name, deck, declared_by_deck)
         except Exception as exc:                                 # noqa: BLE001
             print(f"\n=== {deck.parent.name} ===\n  FAILED: {type(exc).__name__}: {exc}")
             return 1
-        checked, grown = checked + a, grown + b
+        checked, grown, overlaps = checked + a, grown + b, overlaps + c
     # What the numbers above were measured IN. A row that didn't grow proves
     # nothing if the measurement used a font the deck never draws -- that is
     # exactly how the Calibri substitution survived so long, reported as a
@@ -301,11 +343,12 @@ def main():
 
     print("\n" + "=" * 70)
     print(f"{checked} sized rows across {len(decks)} decks: "
-          f"{grown} grew past the height reserved for them.")
+          f"{grown} grew past the height reserved for them; "
+          f"{overlaps} table(s) drawn into the shape below.")
     print("A row that grows is a row whose text was under-measured, and that "
           "growth is what\npushes a table over the block beneath it.")
     print("=" * 70)
-    return 1 if grown else 0
+    return 1 if grown or overlaps else 0
 
 
 if __name__ == "__main__":
