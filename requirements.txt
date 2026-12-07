@@ -50,10 +50,13 @@ pywin32==312; sys_platform == "win32"
 # fetch the browser binary itself -- not a pip package).
 playwright==1.63.0
 
-# The built-in sold-vehicle scan (analyst_scan.py): the page fetches and the
-# HTML reading done by the Auto-Sales Analyst's engine. The engine itself
-# (auto_analyst_engine) is pinned here to a commit of the Analyst repo once
-# its shared-engine branch is pushed; until then the scan is simply not
-# offered where the engine isn't installed (analyst_scan.engine()).
+# The built-in sold-vehicle scan (analyst_scan.py). The engine is the
+# Auto-Sales Analyst's own (auto_analyst_engine), installed from one commit of
+# the Analyst repo's shared-engine branch, so both apps read pages and count
+# MarketCheck calls the same way. To move it, change the commit here.
+# requests, beautifulsoup4 and pytz are the engine's own dependencies, pinned
+# because it does not pin them itself.
+auto-analyst-engine @ git+https://github.com/mfreedman1589/auto-analyst.git@8b90b980518e1e803bac9f448eebaca3d1a782e1
 requests==2.34.2
 beautifulsoup4==4.15.0
+pytz==2026.6
