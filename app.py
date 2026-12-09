@@ -3143,6 +3143,7 @@ Sell from THIS LIST, not from a new plan you invent -- these rows are the real, 
   Precedence when the notes could support more than one reading for the same entity: a STATED DOLLAR FIGURE always wins over an inferred avails percentage -- the dollar figure is what the client actually agreed to.
   The avails figures on this table are the MAXIMUM inventory available, not a plan: the plan comes from the budget, rate and flight the notes give. Use {{"percent_of_avails": 100}} only when the notes ask to buy everything available ("max out the avails", "all available impressions", "buy the full avail"); otherwise price from the budget.
 - "group_allocations" (per option, optional) gives specific rows their OWN allocation ahead of "group_allocation", which then covers the rest: [{{"match": ["Washington"], "allocation": {{"impressions": 500000, "period": "month"}}}}]. Use it when the notes anchor one market or row ("keep DC at 500K, then the other markets proportionate to their avails"): the anchor goes here, and "group_allocation" says how the remaining rows share what's left of the budget.
+- "merged_lines" (per option, optional) is how ONE plan line that combines several rows of this table is written: a store's consumer line reaching any of three audiences, or one commercial line covering two audiences across every store. [{{"label": "Commercial", "ids": ["<row id>", "<row id>"], "geo_label": "All five showroom areas", "allocation": {{"impressions": 90000, "period": "month"}}}}]. Each entry becomes exactly one line on the plan: "ids" are the table's own ids for every row the line combines (rows from different stores or documents combine the same way), the app joins their audiences with OR and adds up their avails, and "allocation" -- any of the shapes above -- is the figure for the WHOLE line, written once: a count or dollar amount the notes state for the merged line goes here as stated. "label" is the notes' name for the line ("Consumer", "Commercial"); "geo_label" is the notes' own words for where it runs, or null and the app lists the rows' geographies. A row sits in one merged line per option. Whenever the notes describe a single line built from several rows ("merge", "combine", "one line for", "roll up", "across all five stores", "A or B or C as one audience"), write it here; the rows it names are on the plan by being listed, so "group_selection" then names only the rows sold as lines of their own, and is {{"mode": "none"}} when every Streaming TV line is a merged line. "group_allocations" stays for a row that is its own line with its own figure.
 - "group_cpm" is the rate, in dollars, for EVERY selected row -- set it whenever the notes state a rate for this streaming buy ("$29 CPM", "they're getting the streaming at 30"), the same rule as a media plan line's own "cpm" below. Omit it and the rate card default applies. This is the ONLY way a negotiated rate reaches a group-selection sale -- a "cpm" on a "premion_streaming_tv" media_plan_lines entry is ignored here, since that product is not written as its own line once groups own the plan (see below).
 - "group_selection_reason" is one plain sentence a salesperson reads: which rows you put on the plan and what in the notes told you that.
 - "media_plan_lines" then covers only the products that are NOT part of that streaming selection -- retargeting, Audience Marketplace, sports packages, one-time fees. The Premion Streaming TV line for each selected row comes from "group_allocation"/"group_cpm" instead, so do not also write a "premion_streaming_tv" entry in "media_plan_lines" for it.
@@ -3152,7 +3153,7 @@ Sell from THIS LIST, not from a new plan you invent -- these rows are the real, 
 - **Naming ONE row that is already its own, correctly separate thing** -- just as real a use of this field, and easy to miss: several avails rows sharing one audience but differing only by geography (LiveWell Animal Hospital: seven locations, all "LIFESTYLE Pets", one per address) are NOT the same entity and must not be merged -- but each one still deserves its own real name when the notes give it one, e.g. {{"label": "Alexandria", "match": ["277 S Washington"]}} for the Alexandria row alone. Without this, a client reads the exact same "LIFESTYLE Pets" Targeting text on every row and has no way to tell which line is which location. Use the notes' own name for the place ("our Alexandria location", "the Falls Church store") -- match it to the row by whatever the avails table's own audience/geo text shares with it (a street name, a city, a landmark). **If the notes don't give you a name for a specific row -- including when several rows would extract the exact same name from the avails table alone (e.g. three different DC-area radii all just called "Washington DC") -- leave that row out of "group_entities" entirely.** A blank label invites a rep to type the real name in; a wrong or arbitrarily-disambiguated one (making up "DC-North"/"DC-South" to tell two identical-looking rows apart) gets sent to a client as if it were real.
 Leaving a row out of every "group_entities" entry is always safe and is the default -- for both jobs above.
 
-Each entry in "options" carries its own "group_selection"/"group_allocation"/"group_cpm"/"group_selection_reason" too, the same way it carries its own "total_budget"."""
+Each entry in "options" carries its own "group_selection"/"group_allocation"/"group_cpm"/"group_selection_reason"/"merged_lines" too, the same way it carries its own "total_budget"."""
 
     # FLOW_REWORK_PLAN.md Phase 5: the setup band is filled in BEFORE
     # drafting runs now, not inferred from the notes afterward -- state its
@@ -3175,7 +3176,7 @@ This proposal's frame is already set and is not yours to fill in: originating ma
 Schema:
 {DRAFT_JSON_SCHEMA_EXAMPLE}
 
-"media_plan_lines" is the full media plan, expressed one entry per intended row -- not one entry per product. If the notes call for the same product run as separate lines (e.g. two different audience tracks, or a commercial vs. retail split), give each its own entry with its own "label" and "audience_track"; each becomes its own media plan row, with "label" appended to the product's own tactic name (e.g. "Premion Streaming TV — Commercial") and "audience_track" as that row's Targeting. A line with no "label" just uses the product's own name as-is.{group_section}
+"media_plan_lines" is the full media plan, expressed one entry per intended row -- not one entry per product. If the notes call for the same product run as separate lines (e.g. two different audience tracks, or a commercial vs. retail split), give each its own entry with its own "label" and "audience_track"; each becomes its own media plan row, with "label" appended to the product's own tactic name (e.g. "Premion Streaming TV — Commercial") and "audience_track" as that row's Targeting. A line with no "label" just uses the product's own name as-is. "geo_label" (optional, any line) is the notes' own name for where that line runs when they give one -- "All five showroom areas", "Both markets" -- and fills the line's Geo cell; "label" stays for what kind of line it is.{group_section}
 
 **One line per audience the budget is split between -- but one line for one audience, however many attributes describe it.** These read almost the same in notes and are completely different plans:
 - **Separate audiences sharing the budget get separate lines**, each with its own allocation and its own "label" (e.g. "Premion Streaming TV — Commercial" and "Premion Streaming TV — Retail"). The signals are an explicit split ("60/40 between small business and consumer", "split evenly across all four audiences") or tracks the client names and talks about as distinct things.
@@ -8763,7 +8764,8 @@ def apply_draft_to_form(draft, skip_sections=None, notes=None):
         for line, alloc in ([(line, line.get("allocation")) for line in opt_in["lines"]
                              if not _is_one_time_line(line)]
                             + [(None, opt_in.get("group_allocation"))]
-                            + [(None, e.get("allocation")) for e in opt_in.get("group_allocations") or []]):
+                            + [(None, e.get("allocation")) for e in opt_in.get("group_allocations") or []]
+                            + [(None, e.get("allocation")) for e in opt_in.get("merged_lines") or []]):
             if (isinstance(alloc, dict) and ({"flat_amount", "impressions"} & set(alloc))
                     and alloc.get("period") not in FLAT_PERIODS):
                 alloc["period"] = unstated_period
@@ -8803,6 +8805,7 @@ def apply_draft_to_form(draft, skip_sections=None, notes=None):
         priced_by_counts = (
             all(_counted(line.get("allocation")) or "match_impressions" in (line.get("allocation") or {})
                 for line in opt_in["lines"])
+            and all(_counted(e.get("allocation")) for e in opt_in.get("merged_lines") or [])
             and (not opt_in.get("group_selection") or _counted(opt_in.get("group_allocation"))
                  or (opt_in.get("group_allocations") and not opt_in.get("group_allocation"))))
         if opt_in.get("scale_from"):
@@ -8818,8 +8821,8 @@ def apply_draft_to_form(draft, skip_sections=None, notes=None):
             else:
                 dropped_options.append(opt_in["name"])
             continue
-        if ((opt_in["lines"] or opt_in.get("group_selection")) and opt_in["total_budget"] <= 0
-                and not priced_by_counts):
+        if ((opt_in["lines"] or opt_in.get("group_selection") or opt_in.get("merged_lines"))
+                and opt_in["total_budget"] <= 0 and not priced_by_counts):
             fixed_only = [line for line in opt_in["lines"]
                           if "flat_amount" in (line.get("allocation") or {})]
             if fixed_only:
@@ -8901,14 +8904,29 @@ def apply_draft_to_form(draft, skip_sections=None, notes=None):
             # shouldn't, but nothing stops it) is rejected rather than
             # synthesizing rows into an option with no way to price them
             # -- same outcome, same note, either way.
+            # Rows the notes asked to combine into one line ("merged_lines").
+            # They are on the plan by being named there; "group_selection"
+            # covers only rows sold as lines of their own.
+            opt_missing = []
+            merges = resolve_merged_lines(
+                real_groups, opt_in.get("merged_lines"),
+                skip_ids=uncounted_duplicate_ids(real_groups), missing=opt_missing, notes=internal)
+            merged_row_ids = [gid for m in merges for gid in m["ids"]]
             has_streaming_tv_product = (bool(premion_extra) or group_allocation is not None
                                         or group_cpm is not None
-                                        or bool(opt_in.get("group_allocations")))
+                                        or bool(opt_in.get("group_allocations")) or bool(merges))
             if has_streaming_tv_product:
-                opt_missing = []
-                matched_ids, sel_unmatched, sel_mode = match_groups_to_selection(
-                    real_groups, opt_in.get("group_selection") or {}, selling=True, notes=internal,
-                    missing=opt_missing)
+                own_selection = opt_in.get("group_selection") or {}
+                if merges and not own_selection:
+                    matched_ids, sel_unmatched, sel_mode = [], [], "named"
+                else:
+                    matched_ids, sel_unmatched, sel_mode = match_groups_to_selection(
+                        real_groups, own_selection, selling=True, notes=internal,
+                        missing=opt_missing)
+                if merges:
+                    matched_ids = merged_row_ids + [g for g in matched_ids
+                                                    if g not in merged_row_ids]
+                    sel_mode = "named"
                 for entry in opt_missing:
                     entry = {"option": opt_in["name"], **entry}
                     if entry not in missing_picks:
@@ -9005,7 +9023,8 @@ def apply_draft_to_form(draft, skip_sections=None, notes=None):
             if group_allocation is None and overrides and all(gid in overrides for gid in matched_ids):
                 group_allocation = next(iter(overrides.values()))
             group_lines, avails_by_group_id = _synthesize_group_lines(
-                matched_ids, group_allocation, group_cpm, groups_by_id, overrides=overrides)
+                matched_ids, group_allocation, group_cpm, groups_by_id, overrides=overrides,
+                merges=merges)
             # Media lines first, primary market first; retargeting and fees
             # after them (MidPoint, 2026-11).
             lines_for_waterfall = group_lines + non_premion
@@ -9028,6 +9047,7 @@ def apply_draft_to_form(draft, skip_sections=None, notes=None):
                 "group_allocation": group_allocation or {"proportional_to_avails": True},
                 "group_cpm": group_cpm, "other_lines": non_premion,
                 "group_allocations": list(opt_in.get("group_allocations") or []),
+                "merged_lines": copy.deepcopy(merges),
                 "selection": {**stored_selection,
                              "reason": opt_in.get("group_selection_reason") or "",
                              "matched_ids": matched_ids, "unmatched": sel_unmatched},
@@ -9750,6 +9770,17 @@ def avails_lookup(seed_rows):
 
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
+
+
+_PLACE_PHRASE = re.compile(
+    r"^(?:all|both|every|each|across)\b.*\b(?:areas?|markets?|stores?|showrooms?|locations?|"
+    r"dmas?|regions?|zips?|counties|radius|radii)$", re.I)
+
+
+def is_place_phrase(label):
+    """True for a line label that only says where the line runs -- "All five
+    showroom areas", "Both markets", "Every store location"."""
+    return bool(_PLACE_PHRASE.match(" ".join(str(label or "").split())))
 
 
 def _match_line_market(label, market_labels):
@@ -11932,6 +11963,13 @@ def resolve_drafted_lines(lines_in, total_budget, flight_label, geo_or_market, d
         if product == COMMITTED_LINE_PRODUCT:
             continue   # its money is already held back; the row stays as it is
         label = line.get("label", "") or ""
+        # Where the line runs, in the notes' own words ("All five showroom
+        # areas"). It belongs in the Geo cell; a label that is only such a
+        # phrase is moved there too, so it never reads as part of the tactic.
+        line_geo_label = " ".join(str(line.get("geo_label") or "").split())
+        if product != CUSTOM_FEE_PRODUCT and is_place_phrase(label):
+            line_geo_label = line_geo_label or " ".join(label.split())
+            label = ""
         audience_track = line.get("audience_track", "") or ""
         amount = resolved_amounts[i]
         # At most two ANDed segments per line (a custom segment counts as
@@ -12041,7 +12079,8 @@ def resolve_drafted_lines(lines_in, total_budget, flight_label, geo_or_market, d
         # `geo_or_market` (every target market) when the label doesn't name
         # exactly one of them. See that function's own docstring for the
         # 2026-09-08 WAEPA finding this fixes.
-        row_geo = line.get("_geo") or _match_line_market(label, market_labels) or geo_or_market
+        row_geo = (line_geo_label or line.get("_geo")
+                   or _match_line_market(label, market_labels) or geo_or_market)
         row = {
             "Tactic": tactic, "Flight": flight_label, "Geo": row_geo,
             # Fall back to the same per-tactic default the form itself uses
@@ -12062,7 +12101,8 @@ def resolve_drafted_lines(lines_in, total_budget, flight_label, geo_or_market, d
             unresolved.append(ReviewNote(segment_trim, "internal",
                                          item=segment_pick_item(segment_trim, tactic, line_segments)))
         if line.get("_group_id"):
-            row["_group_ids"] = [line["_group_id"]]
+            # A merged line (merged_lines) is backed by every row it combines.
+            row["_group_ids"] = list(line.get("_group_ids") or [line["_group_id"]])
             if i not in reach_impressions:
                 group_impressions_raw[len(rows)] = (float(amount) / cpm * 1000) if _num(cpm) else 0.0
         if i in stated_impressions:
@@ -12264,6 +12304,9 @@ def _drafted_option_extras(opt, draft):
                                           else draft.get("group_allocations")) or []
                               if isinstance(e, dict)],
         "strategy_summary": " ".join(str(opt.get("strategy_summary") or "").split()),
+        "merged_lines": [e for e in (opt.get("merged_lines") if "merged_lines" in opt
+                                     else draft.get("merged_lines")) or []
+                         if isinstance(e, dict)],
     }
 
 
@@ -16507,7 +16550,92 @@ def resolve_group_allocation_overrides(groups, entries):
     return out, unmatched
 
 
-def _synthesize_group_lines(ids, allocation, cpm, groups_by_id, overrides=None):
+def merged_audience_text(groups, name_of=None):
+    """The audience of a line that combines several avails rows: each
+    distinct audience once (avails_grid.audience_identity), joined with OR.
+    `name_of` turns a catalog audience into what the client reads."""
+    seen, out = set(), []
+    for group in groups or []:
+        ident = avails_grid.audience_identity(group)
+        raw = tg.audience_label(group).strip()
+        if not raw or ident in seen:
+            continue
+        seen.add(ident)
+        out.append(name_of(raw) if name_of else raw)
+    return " OR ".join(out)
+
+
+def merged_geo_text(groups):
+    """The rows' geographies, each once, in order."""
+    return ", ".join(dict.fromkeys(
+        label for label in (tg.geo_label(g, label_for=_market_display_name).strip()
+                            for g in groups or []) if label))
+
+
+def combined_avails_monthly(groups):
+    """Monthly avails behind a set of rows: rows of one entity overlap (the
+    largest counts), different entities add up -- the same rule
+    matched_avails_for_row applies to a plan line."""
+    return sum(tg.entity_avails_monthly(bucket) for bucket in tg.entities_of(groups).values())
+
+
+def resolve_merged_lines(real_groups, entries, skip_ids=(), missing=None, notes=None):
+    """A draft's "merged_lines" against the real avails rows: [{"ids",
+    "label", "geo_label", "allocation", "cpm"}], each a set of rows that is
+    ONE plan line. Rows are named the way "group_selection" names them (the
+    table's ids, "picks" or "match"). A row belongs to one merged line (the
+    first to name it); an entry that finds no row is reported and dropped."""
+    out, taken = [], set(skip_ids or ())
+    notes = notes if notes is not None else []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        selector = {"mode": "named"}
+        for key in ("ids", "picks", "match"):
+            if entry.get(key):
+                selector[key] = entry[key]
+        label = " ".join(str(entry.get("label") or "").split())
+        if len(selector) == 1:
+            continue
+        ids, unmatched, _mode = match_groups_to_selection(
+            real_groups, selector, selling=True, notes=notes, missing=missing)
+        order = {g["id"]: i for i, g in enumerate(real_groups)}
+        named = [str(i) for i in entry.get("ids") or []]
+        ids = sorted(ids, key=lambda gid: (named.index(gid) if gid in named else len(named),
+                                           order.get(gid, 0)))
+        ids = [gid for gid in ids if gid not in taken]
+        if not ids:
+            notes.append(ReviewNote(
+                f'The merged line "{label or "(unnamed)"}" names no row on the avails table'
+                f'{" (" + ", ".join(unmatched) + ")" if unmatched else ""} -- nothing added '
+                f"for it. Tick Plan on its rows and merge them by hand.", change=True))
+            continue
+        taken.update(ids)
+        merged = {"ids": ids, "label": label,
+                  "geo_label": " ".join(str(entry.get("geo_label") or "").split())}
+        if isinstance(entry.get("allocation"), dict) and entry["allocation"]:
+            merged["allocation"] = dict(entry["allocation"])
+        if entry.get("cpm") not in (None, ""):
+            merged["cpm"] = entry["cpm"]
+        out.append(merged)
+    return out
+
+
+def _merged_alloc_line(merge, members, allocation, cpm):
+    """The one waterfall line for a merged line's rows (see
+    _group_alloc_line): the first row stands for the line, every row's id
+    rides on it, the audience is the rows' audiences joined with OR."""
+    line = _group_alloc_line(members[0], merge.get("allocation") or allocation,
+                             merge.get("cpm") if merge.get("cpm") not in (None, "") else cpm)
+    line["_group_ids"] = [g["id"] for g in members]
+    line["audience_track"] = merged_audience_text(members)
+    line["_geo"] = merge.get("geo_label") or merged_geo_text(members)
+    if merge.get("label"):
+        line["label"] = merge["label"]
+    return line
+
+
+def _synthesize_group_lines(ids, allocation, cpm, groups_by_id, overrides=None, merges=None):
     """One waterfall line per ENTITY among the given ids (FLOW_REWORK_PLAN.md
     Phase 3), not one per id -- so a stated split ("split evenly across the
     four stores") divides by how many real-world things are selected, never
@@ -16521,24 +16649,54 @@ def _synthesize_group_lines(ids, allocation, cpm, groups_by_id, overrides=None):
     are actually IN `ids` (the caller's own selected/matched set) are ever
     considered, exactly `tg.entities_of`'s own scoping rule.
 
+    `merges` (resolve_merged_lines) are rows the notes asked to combine:
+    each is ONE line, whatever entities its rows belong to, priced by its
+    own allocation (else the shared one) against the rows' combined avails,
+    and placed where its first row falls in `ids`. Its rows take no part in
+    the entity lines.
+
     Returns `(lines, avails_by_group_id)` -- the second keys ONLY each
-    entity's representative id, to `tg.entity_avails_monthly` over that
+    line's representative id, to `tg.entity_avails_monthly` over that
     entity's members among the GIVEN ids only (max, not sum, and never
-    reaching outside what was actually selected)."""
-    ordered_groups = [groups_by_id[gid] for gid in ids if gid in groups_by_id]
+    reaching outside what was actually selected), or a merged line's
+    combined avails."""
+    in_ids = set(ids)
+    merge_members, merge_of = [], {}
+    for merge in merges or []:
+        members = [groups_by_id[gid] for gid in merge.get("ids") or []
+                   if gid in in_ids and gid in groups_by_id and gid not in merge_of]
+        if not members:
+            continue
+        for g in members:
+            merge_of[g["id"]] = len(merge_members)
+        merge_members.append((merge, members))
+    ordered_groups = [groups_by_id[gid] for gid in ids
+                      if gid in groups_by_id and gid not in merge_of]
     buckets = tg.entities_of(ordered_groups)
-    reps = []
+    reps, units, merges_placed = [], [], set()
     for gid in ids:
         group = groups_by_id.get(gid)
         if group is None:
+            continue
+        if gid in merge_of:
+            if merge_of[gid] not in merges_placed:
+                merges_placed.add(merge_of[gid])
+                units.append(("merge", merge_of[gid]))
             continue
         members = buckets.get(tg.entity_id_of(group))
         if members is None or members[0]["id"] != gid:
             continue   # not this entity's representative (first-seen) member
         reps.append((group, members))
+        units.append(("entity", len(reps) - 1))
     per_group = _by_audience_allocations(reps, allocation)
     lines, avails_by_group_id = [], {}
-    for group, members in reps:
+    for kind, index in units:
+        if kind == "merge":
+            merge, members = merge_members[index]
+            lines.append(_merged_alloc_line(merge, members, allocation, cpm))
+            avails_by_group_id[members[0]["id"]] = combined_avails_monthly(members)
+            continue
+        group, members = reps[index]
         # An anchor on any of this entity's selected rows prices the entity.
         anchor = next(((overrides or {}).get(m["id"]) for m in members
                        if (overrides or {}).get(m["id"])), None)
@@ -16597,10 +16755,11 @@ def _expand_entity_group_rows(rows, drivers, matched_ids, groups_by_id,
     """
     if not matched_ids:
         return rows, drivers
+    merged_ids = {gid for row in rows if len(group_ids_of(row)) > 1 for gid in group_ids_of(row)}
     siblings_by_entity = {}
     for gid in matched_ids:
         group = groups_by_id.get(gid)
-        if group is not None:
+        if group is not None and gid not in merged_ids:
             siblings_by_entity.setdefault(tg.entity_id_of(group), []).append(gid)
 
     out_rows, out_drivers = [], []
@@ -16667,13 +16826,26 @@ def _allocate_group_rows(option, opt_intent, groups_by_id, flight_label,
         alloc = line.get("allocation") or {}
         if line.get("_solve_with_groups") or {"match_impressions", "impressions"} & set(alloc):
             solved_lines[_line_tactic(line)] = line
-    committed_rows, clean_gids, solved_rows = [], [], {}
+    # A drafted merged line (one row, several avails rows) is re-priced as
+    # the one line it is; any other several-row line was merged by hand and
+    # is held at its cost.
+    stored_merges = {tuple(m.get("ids") or []): m for m in opt_intent.get("merged_lines") or []}
+    committed_rows, clean_gids, solved_rows, merges = [], [], {}, []
     for row, dirty in zip(option["rows"], option["dirty"]):
         if is_group_line(row):
-            gid = group_ids_of(row)[0]
+            row_ids = group_ids_of(row)
+            gid = row_ids[0]
             group = groups_by_id.get(gid)
             if dirty or group is None:
                 committed_rows.append(row)
+                continue
+            if len(row_ids) > 1:
+                merge = stored_merges.get(tuple(row_ids))
+                if merge is None:
+                    committed_rows.append(row)
+                    continue
+                merges.append(merge)
+                clean_gids.extend(i for i in row_ids if i in groups_by_id)
                 continue
             clean_gids.append(gid)
         elif (row.get("Tactic") in solved_lines and row.get("Tactic") not in solved_rows
@@ -16714,7 +16886,7 @@ def _allocate_group_rows(option, opt_intent, groups_by_id, flight_label,
         list(groups_by_id.values()), opt_intent.get("group_allocations"))
     lines, avails_by_group_id = _synthesize_group_lines(
         clean_gids, opt_intent.get("group_allocation"), opt_intent.get("group_cpm"), groups_by_id,
-        overrides=overrides)
+        overrides=overrides, merges=merges)
     for row in committed_rows:
         lines.append({"product": COMMITTED_LINE_PRODUCT,
                       "allocation": {"flat_amount": _full_flight_cost(row), "period": "campaign"}})
@@ -17681,6 +17853,9 @@ def notes_ask_for_reach(notes):
 
 SANITY_BUDGET_FACTOR = 1.5
 SANITY_AVAILS_SHARE = 0.5
+# How far a plan's total may sit from the budget the notes state for it
+# before Generate is held: rounding to whole impressions, not a different plan.
+SANITY_TOTAL_TOLERANCE = 0.02
 # A line whose impressions the notes stated outright was asked for, so it
 # never holds Generate; it gets a soft note only from this share up
 # (Burch Oil, 2026-11-16).
@@ -17765,6 +17940,75 @@ def missing_pick_findings(checks, groups):
     return findings
 
 
+def zero_cost_lines(plan_options):
+    """[(option name, row)] for every $0 line on a priced plan: an option
+    with at least one line that costs something and at least one that
+    costs nothing. An Added Value line is the one line meant to cost
+    nothing (its Cost is the value given). An option with no priced line at
+    all is a plan nobody has priced yet, and is left to the rep as before."""
+    out = []
+    for option in plan_options or []:
+        rows = [r for r in option.get("rows") or [] if not is_added_value_row(r)]
+        if not any(_num(r.get("Cost")) > 0 for r in rows):
+            continue
+        out.extend((str(option.get("name") or ""), r) for r in rows if _num(r.get("Cost")) <= 0)
+    return out
+
+
+def _line_name(row):
+    """A plan line as a rep would point at it: its tactic and where it runs."""
+    tactic = str(row.get("Tactic") or row.get("tactic") or "").strip() or "A line"
+    geo = str(row.get("Geo") or row.get("geo") or "").strip()
+    return f"{tactic} ({geo})" if geo else tactic
+
+
+def stated_total_findings(plan_options, notes):
+    """One finding per drafted option whose plan no longer adds up to the
+    budget the notes state for it (a stated impression count prices a line
+    whatever the budget says, so the two can part ways). Judged on the
+    figure the notes wrote -- per month or for the campaign, net or grossed
+    -- and only when that figure is really in the notes. Broadcast and Added
+    Value lines sit outside a drafted budget."""
+    figures = stated_budget_figures(notes)
+    many = len(plan_options or []) > 1
+    findings = []
+    for option in plan_options or []:
+        source = option.get("_draft") or {}
+        months = max(1, int((source.get("context") or {}).get("n_months") or 1))
+        monthly_stated = _num(source.get("monthly_budget"))
+        budget = monthly_stated or _num(source.get("total_budget"))
+        if budget <= 0:
+            continue
+        per_month_rows = option.get("breakout") == BREAKOUT_MONTHLY
+        plan = 0.0
+        for row in option.get("rows") or []:
+            if is_added_value_row(row) or is_broadcast_row(row):
+                continue
+            cost = _num(row.get("Cost"))
+            one_time = is_flat_fee_row(row) and not (is_gdw_row(row) and is_gdw_monthly(row))
+            if monthly_stated:
+                plan += cost / months if one_time or not per_month_rows else cost
+            else:
+                plan += cost if one_time or not per_month_rows else cost * months
+        # The notes may have written the figure net or grossed.
+        written = next((f for f in figures
+                        for factor in (1.0, AGENCY_MARKUP)
+                        if abs(f - budget * factor) <= 0.005 * f), None)
+        if written is None:
+            continue
+        factor = written / budget
+        plan_as_written = plan * factor
+        if abs(plan_as_written - written) <= max(1.0, SANITY_TOTAL_TOLERANCE * written):
+            continue
+        per = " a month" if monthly_stated else ""
+        who = f'"{option.get("name")}" totals' if many else "The plan totals"
+        findings.append({
+            "key": f"stated_total:{option.get('name')}:{round(plan_as_written)}:{round(written)}",
+            "text": f"{who} ${plan_as_written:,.0f}{per}; the notes give ${written:,.0f}{per}. "
+                    f"Check the lines' impressions and cost."})
+    return findings
+
+
 def plan_sanity_findings(plan_options, option_results, checks, notes, flight_start,
                          groups_by_id=None, as_of=None):
     """Pre-Generate checks against things the plan can't move -- the notes'
@@ -17782,8 +18026,18 @@ def plan_sanity_findings(plan_options, option_results, checks, notes, flight_sta
 
     # Budgets and totals only: a CPM is no figure a month's cost can be held
     # to, and with no budget stated there is nothing to check against.
+    zero = zero_cost_lines(plan_options)
+    if zero:
+        listed = "; ".join((f'"{name}" ' if many else "") + _line_name(row) for name, row in zero)
+        findings.append({
+            "key": "zero_cost:" + hashlib.sha1(listed.encode()).hexdigest()[:10], "block": True,
+            "text": f"{len(zero)} plan line{'s' if len(zero) != 1 else ''} cost{'' if len(zero) != 1 else 's'} "
+                    f"$0 and can't go on the plan slide: {listed}. Give "
+                    f"{'each' if len(zero) != 1 else 'it'} impressions or a cost, or delete the row."})
+    findings.extend(stated_total_findings(plan_options, notes))
     largest = max(stated_budget_figures(notes), default=0)
     stated_counts = stated_impression_figures(notes)
+    over_avails, stated_avails = [], []
     for option, totals in zip(plan_options or [], option_results or []):
         monthly = _num(totals.get("monthly_cost"))
         if largest and monthly > SANITY_BUDGET_FACTOR * largest:
@@ -17802,17 +18056,38 @@ def plan_sanity_findings(plan_options, option_results, checks, notes, flight_sta
             if _is_stated_count(r, stated_counts):
                 # The notes sized this line themselves: it was asked for.
                 if share >= SANITY_STATED_AVAILS_SHARE * 100:
-                    findings.append({
+                    stated_avails.append({
                         "key": f"avails_stated:{option.get('name')}:{r.get('geo')}:{round(share)}",
                         "soft": True,
                         "text": f"{label(option.get('name'))}buys {share:.0f}% of the avails in "
                                 f"{where} {figures}, the count the notes ask for -- little "
-                                f"room to scale there."})
+                                f"room to scale there.",
+                        "line": f"{label(option.get('name')) if many else ''}{_line_name(r)}: "
+                                f"{share:.0f}% {figures}"})
             elif share >= SANITY_AVAILS_SHARE * 100:
-                findings.append({
+                over_avails.append({
                     "key": f"avails:{option.get('name')}:{r.get('geo')}:{round(share)}",
                     "text": f"{label(option.get('name'))}buys {share:.0f}% of the avails in "
-                            f"{where} {figures}, and the notes didn't ask for that much."})
+                            f"{where} {figures}, and the notes didn't ask for that much.",
+                    "line": f"{label(option.get('name')) if many else ''}{_line_name(r)}: "
+                            f"{share:.0f}% {figures}"})
+    # One finding, one tick, however many lines: a plan with twenty lines
+    # over half their avails is one question for the rep, not twenty.
+    for entries, kind, lead in (
+            (over_avails, "avails",
+             "plan lines buy half or more of their avails, and the notes didn't ask for that much:"),
+            (stated_avails, "avails_stated",
+             "plan lines buy most of their avails at the counts the notes ask for -- little "
+             "room to scale there:")):
+        if len(entries) == 1:
+            findings.append({k: v for k, v in entries[0].items() if k != "line"})
+        elif entries:
+            findings.append({
+                "key": f"{kind}:" + hashlib.sha1(
+                    "|".join(f["key"] for f in entries).encode()).hexdigest()[:12],
+                **({"soft": True} if entries[0].get("soft") else {}),
+                "text": f"{len(entries)} {lead}\n"
+                        + "\n".join(f"- {f['line']}" for f in entries)})
     requested = checks.get("options_requested")
     if requested and requested != len(names):
         findings.append({
@@ -17873,7 +18148,7 @@ def render_sanity_checks(findings):
             # A note, not a hold: nothing to tick.
             st.info(md_dollars(finding["text"]))
             continue
-        if finding.get("hard"):
+        if finding.get("hard") or finding.get("block"):
             # Settled only by changing the plan, never by a tick.
             st.error("⛔ " + md_dollars(finding["text"]))
             blocked = True
@@ -18255,6 +18530,22 @@ def client_targeting(row, groups_by_id, audience_names=None):
     ids = group_ids_of(row)
     group = (groups_by_id or {}).get(ids[0]) if ids else None
     if group is None:
+        return targeting
+    if len(ids) > 1:
+        # A drafted merged line: each audience by its slide name, joined OR.
+        members = [groups_by_id[gid] for gid in ids if gid in groups_by_id]
+        if targeting.strip() == merged_audience_text(members):
+            names_for = {}
+            for member in members:
+                raw_name = tg.audience_label(member).strip()
+                ident = avails_grid.audience_identity(member)
+                if ident not in names_for or str((audience_names or {}).get(raw_name) or "").strip():
+                    names_for[ident] = raw_name
+            by_raw = {tg.audience_label(m).strip(): names_for[avails_grid.audience_identity(m)]
+                      for m in members}
+            return merged_audience_text(
+                members, lambda raw_name: avails_grid.slide_audience_name(
+                    by_raw.get(raw_name, raw_name), audience_names))
         return targeting
     raw = tg.audience_label(group)
     if raw and targeting.strip() == raw.strip():

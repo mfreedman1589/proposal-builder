@@ -146,6 +146,23 @@ def _plain_demo(text):
 
 
 # ---------------------------------------------------------------------------
+# Audience identity
+# ---------------------------------------------------------------------------
+def audience_identity(group):
+    """A stable string naming the audience a group buys: its segments, not
+    how one document happened to write them. Two avails files can list one
+    audience with its segments in a different order or case ("(A) AND (B)" /
+    "(B) AND (A)"); those are one row on the slide, never two. A one-segment
+    audience has no AND/OR to tell apart."""
+    terms = sorted(" ".join(re.sub(r"[^a-z0-9+]+", " ", str(t).lower()).split())
+                   for t in group.get("terms") or [] if str(t).strip())
+    if not terms:
+        return "label:" + " ".join(tg.audience_label(group).lower().split())
+    op = (group.get("op") or "AND") if len(terms) > 1 else ""
+    return f"{op}:" + "|".join(terms)
+
+
+# ---------------------------------------------------------------------------
 # Geography identity
 # ---------------------------------------------------------------------------
 def _digest(values):
@@ -265,7 +282,7 @@ def active_groups(groups, include_duplicates=False):
 def needs_grid(groups):
     """True when the slide should show audience x geography: 2+ audiences
     or 2+ geographies."""
-    audiences = {tg.audience_label(g) for g in groups if tg.audience_label(g).strip()}
+    audiences = {audience_identity(g) for g in groups if tg.audience_label(g).strip()}
     geos = {geo_identity(g) for g in groups if tg.audience_label(g).strip()}
     return len(audiences) >= 2 or len(geos) >= 2
 
@@ -273,17 +290,23 @@ def needs_grid(groups):
 def build_grid(groups, value_of, label_for=None):
     """{"audiences": [...], "geos": [(identity, label), ...],
     "cells": {(audience, identity): int}, "row_totals": {...},
-    "col_totals": {...}, "total": int}. Order is first appearance. Two
-    lines landing in one cell (a duplicate the rep chose to keep) sum."""
+    "col_totals": {...}, "total": int, "aliases": {audience: [labels]}}.
+    Order is first appearance. One row per audience (`audience_identity`),
+    under the first spelling seen; every spelling is kept in "aliases" so a
+    plain name set against any of them still names the row. Two lines
+    landing in one cell (a duplicate the rep chose to keep) sum."""
     labels = canonical_geo_labels(groups, label_for)
-    audiences, geo_order, cells = [], [], {}
+    audiences, geo_order, cells, by_identity, aliases = [], [], {}, {}, {}
     for group in groups:
-        audience = tg.audience_label(group).strip()
-        if not audience:
+        spelled = tg.audience_label(group).strip()
+        if not spelled:
             continue
+        audience = by_identity.setdefault(audience_identity(group), spelled)
         ident = geo_identity(group)
         if audience not in audiences:
             audiences.append(audience)
+        if spelled not in aliases.setdefault(audience, []):
+            aliases[audience].append(spelled)
         if ident not in geo_order:
             geo_order.append(ident)
         cells[(audience, ident)] = cells.get((audience, ident), 0) + int(value_of(group) or 0)
@@ -293,7 +316,7 @@ def build_grid(groups, value_of, label_for=None):
         "audiences": audiences,
         "geos": [(i, labels.get(i) or i.split(":", 1)[1]) for i in geo_order],
         "cells": cells, "row_totals": row_totals, "col_totals": col_totals,
-        "total": sum(row_totals.values()),
+        "total": sum(row_totals.values()), "aliases": aliases,
     }
 
 
@@ -311,6 +334,14 @@ def grid_payload(grid, fmt=lambda v: f"{v:,}", chip_colors=None, names=None):
     "total"}. "—" where an audience doesn't run in a geography. "key" is
     the catalog name; "audience" is what the client reads
     (slide_audience_name)."""
+    def spellings(audience):
+        return (grid.get("aliases") or {}).get(audience) or [audience]
+
+    def named(audience):
+        # The spelling the rep (or the draft) gave a plain name to, if any.
+        return next((a for a in spellings(audience)
+                     if str((names or {}).get(a) or "").strip()), audience)
+
     rows = []
     for audience in grid["audiences"]:
         cells = []
@@ -319,8 +350,9 @@ def grid_payload(grid, fmt=lambda v: f"{v:,}", chip_colors=None, names=None):
             cells.append(DASH if value is None else fmt(value))
         rows.append({
             "key": audience,
-            "audience": slide_audience_name(audience, names),
-            "chip": (chip_colors or {}).get(audience),
+            "audience": slide_audience_name(named(audience), names),
+            "chip": next(((chip_colors or {})[a] for a in spellings(audience)
+                          if a in (chip_colors or {})), None),
             "cells": cells,
             "total": fmt(grid["row_totals"][audience]),
         })
