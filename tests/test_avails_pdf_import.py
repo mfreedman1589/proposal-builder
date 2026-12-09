@@ -82,6 +82,13 @@ LIVEWELL = REPO / "Premion Media Plan_RFPID-266894_Direct - No Agency_Livewell A
 # onto a second physical line, the exact problem `_table_field` already
 # solved for Advertiser -- now used for Agency too.
 PEARSON = REPO / "Premion Media Plan_RFPID-268846_TBC, Inc - Trahan, Burden & Charles_Pearson Higher Education_9-23-2026--ver0.pdf"
+# Same independent gating. Found by its RFPID, in the repo root or
+# tests/fixtures/. Real find, 2026-12-08: one audience name is long enough to
+# wrap the Product Details row on page 5, and that table came back inside the
+# page's outer table -- "Couldn't find a Product Details table on page 5".
+# The same layout, synthetic, runs in CI: tests/test_avails_pdf_wrapped.py.
+WRAPPED = next(iter(sorted(REPO.glob("Premion Media Plan_RFPID-273144_*.pdf"))
+                    + sorted((REPO / "tests" / "fixtures").glob("*RFPID-273144*.pdf"))), None)
 
 failures = []
 skipped = False
@@ -440,6 +447,39 @@ def main():
           collision_labels[:2] == [None, None], collision_labels)
     check("the third, non-colliding row still gets its real label",
           collision_labels[2] == "Reston", collision_labels)
+
+    if WRAPPED is not None:
+        print("\nRFPID-273144 -- a long audience name wraps the Product Details row on page 5")
+        doc = api.parse_avails_pdf(str(WRAPPED))
+        check("header total is the external ground truth", doc.total_impressions == 1485801,
+              doc.total_impressions)
+        check("every group's impressions sum to the header total",
+              sum(g.impressions for g in doc.groups) == 1485801,
+              [g.impressions for g in doc.groups])
+        check("5 groups, one per page 2-6", len(doc.groups) == 5, len(doc.groups))
+        check("RFPI ids in document order, the wrapped one rejoined",
+              [g.rfpi for g in doc.groups] == [
+                  "RFPI-4982698", "RFPI-4982699", "RFPI-4982700", "RFPI-4982701", "RFPI-4982702"],
+              [g.rfpi for g in doc.groups])
+        if len(doc.groups) == 5:
+            g = doc.groups[3]
+            check("page 5 audience, on one line",
+                  g.audience_text == "(LIFESTAGE New Mover or Homeowner) AND (HH Income 150K Plus)",
+                  repr(g.audience_text))
+            check("page 5 impressions", g.impressions == 254391, g.impressions)
+            check("page 5 is one row, one period, the document's flight",
+                  g.row_count == 1 and len(g.periods) == 1
+                  and (g.periods[0].start, g.periods[0].end) == (date(2027, 1, 1), date(2027, 1, 31)),
+                  (g.row_count, g.periods))
+            check("page 5 geography reads the same as the other pages' (radius, same name)",
+                  g.geo_kind == api.GEO_KIND_RADIUS
+                  and len({(x.geo_kind, x.geo_name, x.radius_miles) for x in doc.groups}) == 1,
+                  [(x.geo_kind, x.geo_name) for x in doc.groups])
+            check("page 5 ZIP list is the other pages' list (38 ZIPs)",
+                  len(g.zips) == 38 and all(x.zips == g.zips for x in doc.groups),
+                  [len(x.zips) for x in doc.groups])
+    else:
+        print("\nRFPID-273144 (wrapped Product Details row) not present -- its checks did not run")
 
     print()
     if failures:

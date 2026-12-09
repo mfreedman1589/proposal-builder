@@ -299,22 +299,49 @@ def classify_geography(geo_included):
     return GEO_KIND_DMA, text, None, ""
 
 
+_PRODUCT_DETAILS_COLUMNS = ("Geography Included", "Audience Target", "Impressions")
+
+
+def _cell_text(cell):
+    """One table cell as one line of text. A cell whose content wraps comes
+    back with a line break at each wrap ("Geography" / "Excluded", "RFPI" /
+    "-4982701", an audience ending "150K" / "Plus)"), and the wrap carries
+    no meaning."""
+    return re.sub(r"\s+", " ", str(cell or "")).strip()
+
+
 def _find_product_details_table(tables):
-    """The one table (of however many `extract_tables()` returned for a
-    page) whose header row names Geography Included, Audience Target and
-    Impressions -- column COUNT and exact header wording vary between real
-    samples (one carries a "Package" column the others don't, and the
-    header's own first cell -- nominally "RFPI" -- comes back None on at
-    least one real sample's table-line detection), so this locates columns
-    by NAME, never by position, and never requires the RFPI header cell
-    specifically to be present."""
+    """(header, rows) for the Product Details table: the row that names
+    Geography Included, Audience Target and Impressions, and the data rows
+    under it. Columns are located by NAME, never by position -- column
+    count and wording vary between real samples (one carries a "Package"
+    column the others don't, and the first header cell, nominally "RFPI",
+    comes back None on at least one).
+
+    The header is looked for on EVERY row of every table, not only the
+    first. When a long audience name wraps the data row (RFPID-273144,
+    page 5), pdfplumber no longer returns Product Details as a table of
+    its own: it comes back inside the page's outer table, under the
+    "Product Summary" and "Product Details" title rows, padded with empty
+    columns, and followed by the Zip Codes section's rows. So the data rows
+    end at the first row with none of the three named cells filled. Every
+    cell is returned as one line of text (`_cell_text`)."""
     for table in tables:
-        if not table or not table[0]:
-            continue
-        header = [str(c or "").strip() for c in table[0]]
-        if ("Geography Included" in header and "Audience Target" in header
-                and "Impressions" in header):
-            return header, table[1:]
+        for row_i, row in enumerate(table or []):
+            if not row:
+                continue
+            header = [_cell_text(c) for c in row]
+            if not all(name in header for name in _PRODUCT_DETAILS_COLUMNS):
+                continue
+            named = [header.index(name) for name in _PRODUCT_DETAILS_COLUMNS]
+            rows = []
+            for data in table[row_i + 1:]:
+                cells = [_cell_text(c) for c in (data or [])]
+                cells += [""] * (len(header) - len(cells))
+                if not any(cells[i] for i in named):
+                    break
+                rows.append(cells)
+            return header, rows
     return None, None
 
 
@@ -542,7 +569,11 @@ def _parse_block(pdf, page_indexes):
 
     # The line's own id ("RFPI -4943549" as printed), so a duplicate line
     # can be named the way the seller's own system names it.
-    rfpi_m = _RFPI_ID_RE.search(pdf.pages[page_indexes[0]].extract_text() or "")
+    # Read from the table's own rows first: a wrapped row prints the id as
+    # "RFPI" over "-4982701", which the page's flat text puts on two
+    # different lines with other columns' words between them.
+    rfpi_m = (_RFPI_ID_RE.search(" ".join(" ".join(r) for r in rows))
+              or _RFPI_ID_RE.search(pdf.pages[page_indexes[0]].extract_text() or ""))
     group = AvailsGroup(
         audience_text=audience_text, geo_kind=kind, geo_raw=geo_raw, geo_name=name,
         radius_miles=miles, radius_origin=origin,
