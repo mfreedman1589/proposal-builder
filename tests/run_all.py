@@ -222,6 +222,7 @@ LOCAL_ONLY = {
     "test_redraft_keeps_avail_group.py": (CLIENT,),
     "test_report_assembly.py": (CLIENT, DECK, DATA),
     "test_report_summary_case_study.py": (CLIENT, DECK),
+    "test_showrooms_real.py": (CLIENT,),             # five real avails PDFs and the notes
     "test_segment_catalog.py": (CLIENT,),
     "test_slide_vault.py": (CLIENT,),                # a real case study deck
     "test_sports_deck.py": (DECK,),                    # the newest local master

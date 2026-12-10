@@ -475,6 +475,161 @@ def check_no_merges_unchanged():
           [r["Cost"] for r in rows])
 
 
+def import_later(state, new_groups):
+    """What importing another avails file does to a drafted proposal: the
+    app's own import hook, then the one re-price main() runs after it."""
+    real, stub = app.st, _StubSt()
+    stub.session_state = state
+    app.st = stub
+    try:
+        added = app.apply_draft_plan_intent_to_new_groups(copy.deepcopy(new_groups))
+    finally:
+        app.st = real
+    state["targeting_groups"] = list(state["targeting_groups"]) + added
+    app.reconcile_group_plan_lines(
+        state["plan_options"], state["targeting_groups"],
+        seed_group_row=lambda group, breakout: {"Tactic": "Premion Streaming TV", "Cost": 0.0,
+                                                "Impressions": 0.0, "CPM": CTV_CPM,
+                                                "_group_ids": [group["id"]]},
+        intent=state.get("draft_plan_intent"), realloc=True, flight_label="",
+        default_targeting="", n_months=MONTHS)
+    return added
+
+
+def check_import_after_draft():
+    print("\nAvails imported after the draft join the lines the draft wrote")
+    everything = groups()
+    first = [g for g in everything if int(g["id"][1]) < 3]        # three showrooms
+    later = [g for g in everything if int(g["id"][1]) >= 3]       # two more
+    stranger = {**copy.deepcopy(later[0]), "id": "gX", "terms": ["LIFESTYLE Pet Owners"],
+                "avails_rfpi": "90099"}
+    state = apply(DRAFT, group_rows=first)
+    good = opt(state, "Good")
+    check("drafted with three showrooms: three consumer lines and the commercial line",
+          sorted(len(r["_group_ids"]) for r in streaming(good)) == [3, 3, 3, 6],
+          [r.get("_group_ids") for r in streaming(good)])
+
+    added = import_later(state, later + [stranger])
+    for name, consumer, commercial, total in (("Good", 42_000, 90_000, GOOD_TOTAL),
+                                              ("Better", 70_000, 150_000, BETTER_TOTAL)):
+        o = opt(state, name)
+        lines = streaming(o)
+        check(f"{name}: still one consumer line per showroom (five) and one commercial line",
+              sorted(len(r["_group_ids"]) for r in lines) == [3, 3, 3, 3, 3, 10],
+              [(r["Tactic"], r["Geo"], r.get("_group_ids")) for r in lines])
+        new_lines = [r for r in lines if len(r["_group_ids"]) == 3
+                     and int(r["_group_ids"][0][1]) >= 3]
+        check(f"{name}: the two new showrooms' lines carry their own three rows",
+              sorted(tuple(r["_group_ids"]) for r in new_lines)
+              == sorted(tuple(gid(s, r) for r in range(3)) for s in (3, 4)),
+              [r["_group_ids"] for r in new_lines])
+        check(f"{name}: ...in their own Geo, priced like the others ({consumer:,} a month)",
+              sorted(r["Geo"] for r in new_lines) == ["Midvale 10-mi radius", "Westbrook 10-mi radius"]
+              and all(r["Impressions"] == float(consumer) for r in new_lines),
+              [(r["Geo"], r["Impressions"]) for r in new_lines])
+        commercial_line = next(r for r in lines if len(r["_group_ids"]) == 10)
+        check(f"{name}: the commercial line still plans {commercial:,}, once, in \"{AREA}\"",
+              commercial_line["Impressions"] == float(commercial) and commercial_line["Geo"] == AREA,
+              (commercial_line["Impressions"], commercial_line["Geo"]))
+        check(f"{name}: no line costs $0", all(r["Cost"] > 0 for r in o["rows"]),
+              [(r["Tactic"], r["Cost"]) for r in o["rows"]])
+        check(f"{name}: the month is the notes' ${total:,}, the same plan as importing first",
+              abs(sum(r["Cost"] for r in o["rows"]) - total) < 0.5, sum(r["Cost"] for r in o["rows"]))
+    by_id = {g["id"]: g for g in added}
+    check("the ten matched rows are ticked onto the plan",
+          all(by_id[g["id"]].get("include_in_plan") for g in later), 
+          [g["id"] for g in later if not by_id[g["id"]].get("include_in_plan")])
+    check("the row that fits no line is left off the plan", not by_id["gX"].get("include_in_plan"))
+    found, _results = findings_for(state)
+    unmerged = [f for f in found if f["key"].startswith("unmerged")]
+    check("...and raises one finding with a tick", len(unmerged) == 1
+          and not unmerged[0].get("block") and not unmerged[0].get("hard")
+          and "Pet Owners" in unmerged[0]["text"], [f["text"] for f in found])
+    check("...and nothing else", [f for f in found if not f["key"].startswith("unmerged")] == [],
+          [f["text"] for f in found])
+    by_id["gX"]["include_in_plan"] = True
+    state["targeting_groups"] = [g if g["id"] != "gX" else by_id["gX"] for g in state["targeting_groups"]]
+    found, _results = findings_for(state)
+    check("ticking Plan on that row settles it",
+          not any(f["key"].startswith("unmerged") for f in found), [f["text"] for f in found])
+
+
+HOMEOWNER_SEGMENTS = ["LIFESTAGE New Mover or Homeowner", "HH Income 150K Plus"]   # in the catalog
+NO_AVAILS_DRAFT = {
+    **{k: v for k, v in DRAFT.items() if k != "options"},
+    "options_requested": 1, "total_budget": 0, "total_budget_period": "month",
+    "media_plan_lines": [
+        {"product": "premion_streaming_tv", "label": "Homeowners", "geo_label": AREA,
+         "audience_track": "Homeowners and new movers, $150K+ household income",
+         "segments": HOMEOWNER_SEGMENTS, "allocation": {"impressions": 210_000, "period": "month"}},
+        {"product": "premion_streaming_tv", "label": "Contractors", "geo_label": AREA,
+         "audience_track": "Contractors and architects", "segments": [],
+         "allocation": {"impressions": 90_000, "period": "month"}},
+        {"product": "streaming_retargeting_display", "geo_label": AREA,
+         "allocation": {"impressions": 200_000, "period": "month"}},
+    ],
+}
+
+
+def check_import_after_a_draft_with_no_avails():
+    print("\nThe draft ran before any avails: imported rows join the lines it wrote")
+    real, stub = app.st, _StubSt()
+    stub.session_state.update({
+        "targeting_groups": [], "market_choice": "DC",
+        "flight_start": date(2027, 1, 1), "flight_end": date(2027, 3, 31),
+        "avails_basis": app.AVAILS_BASIS_MONTHLY, "draft_source_notes": NOTES,
+        "client_name": CLIENT})
+    app.st = stub
+    try:
+        app.apply_draft_to_form(copy.deepcopy(NO_AVAILS_DRAFT), notes=NOTES)
+        state = stub.session_state
+        state.setdefault("draft_last_json", copy.deepcopy(NO_AVAILS_DRAFT))
+        before = copy.deepcopy(state["plan_options"][0]["rows"])
+        stranger = {**copy.deepcopy(groups()[0]), "id": "gX", "terms": ["LIFESTYLE Pet Owners"]}
+        added = app.apply_draft_plan_intent_to_new_groups(groups() + [stranger])
+    finally:
+        app.st = real
+    state["targeting_groups"] = added
+    rows = state["plan_options"][0]["rows"]
+    check("still three lines", len(rows) == 3 and len(before) == 3,
+          [(r["Tactic"], r.get("_group_ids")) for r in rows])
+    homeowners = next(r for r in rows if "Homeowners" in r["Tactic"])
+    contractors = next(r for r in rows if "Contractors" in r["Tactic"])
+    check("the homeowner line gains the 15 consumer rows (the segment it buys is on each)",
+          set(homeowners.get("_group_ids") or []) == {gid(s, r) for s in range(5) for r in range(3)},
+          homeowners.get("_group_ids"))
+    check("the contractor line gains the 10 contractor and architect rows (named in its wording)",
+          set(contractors.get("_group_ids") or []) == {gid(s, r) for s in range(5) for r in (3, 4)},
+          contractors.get("_group_ids"))
+    check("the lines keep their drafted figures, wording and Geo",
+          [(r["Tactic"], r["Geo"], r["Targeting"], r["Impressions"], r["Cost"]) for r in rows]
+          == [(r["Tactic"], r["Geo"], r["Targeting"], r["Impressions"], r["Cost"]) for r in before],
+          [(r["Tactic"], r["Geo"]) for r in rows])
+    check(f'...Geo "{AREA}" on all three', all(r["Geo"] == AREA for r in rows), [r["Geo"] for r in rows])
+    by_id = {g["id"]: g for g in added}
+    check("the 25 matched rows are ticked onto the plan, the stranger is not",
+          sum(1 for g in added if g.get("include_in_plan")) == 25
+          and not by_id["gX"].get("include_in_plan"),
+          sum(1 for g in added if g.get("include_in_plan")))
+    check("the homeowner line is now judged against 5 x (300,000 + 250,000 + 260,000) avails",
+          app.matched_avails_for_row(homeowners, by_id) == 5 * (AVAILS[0] + AVAILS[1] + AVAILS[2]),
+          app.matched_avails_for_row(homeowners, by_id))
+    found, _results = findings_for(state)
+    unmerged = [f for f in found if f["key"].startswith("unmerged")]
+    check("the row that fits no line raises one finding with a tick",
+          len(unmerged) == 1 and "Pet Owners" in unmerged[0]["text"], [f["text"] for f in found])
+    app.reconcile_group_plan_lines(
+        state["plan_options"], state["targeting_groups"],
+        seed_group_row=lambda group, breakout: {"Tactic": "Premion Streaming TV", "Cost": 0.0,
+                                                "_group_ids": [group["id"]]},
+        intent=state.get("draft_plan_intent"), realloc=True, flight_label="",
+        default_targeting="", n_months=MONTHS)
+    check("the next rerun adds no line and removes none",
+          [(r["Tactic"], r["Cost"]) for r in state["plan_options"][0]["rows"]]
+          == [(r["Tactic"], r["Cost"]) for r in before],
+          [(r["Tactic"], r["Cost"]) for r in state["plan_options"][0]["rows"]])
+
+
 def main():
     state = check_merged_plan()
     check_geo_label(state)
@@ -484,6 +639,8 @@ def main():
     check_avails_slide(state)
     check_prompt()
     check_no_merges_unchanged()
+    check_import_after_draft()
+    check_import_after_a_draft_with_no_avails()
     print()
     if failures:
         print(f"{len(failures)} FAILED: {failures}")

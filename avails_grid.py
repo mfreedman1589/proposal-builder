@@ -148,14 +148,18 @@ def _plain_demo(text):
 # ---------------------------------------------------------------------------
 # Audience identity
 # ---------------------------------------------------------------------------
+def term_identity(term):
+    """One segment name, compared without case, spacing or punctuation."""
+    return " ".join(re.sub(r"[^a-z0-9+]+", " ", str(term).lower()).split())
+
+
 def audience_identity(group):
     """A stable string naming the audience a group buys: its segments, not
     how one document happened to write them. Two avails files can list one
     audience with its segments in a different order or case ("(A) AND (B)" /
     "(B) AND (A)"); those are one row on the slide, never two. A one-segment
     audience has no AND/OR to tell apart."""
-    terms = sorted(" ".join(re.sub(r"[^a-z0-9+]+", " ", str(t).lower()).split())
-                   for t in group.get("terms") or [] if str(t).strip())
+    terms = sorted(term_identity(t) for t in group.get("terms") or [] if str(t).strip())
     if not terms:
         return "label:" + " ".join(tg.audience_label(group).lower().split())
     op = (group.get("op") or "AND") if len(terms) > 1 else ""

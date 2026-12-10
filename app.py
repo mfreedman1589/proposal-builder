@@ -9038,7 +9038,8 @@ def apply_draft_to_form(draft, skip_sections=None, notes=None):
             # named. `matched_ids`/`unmatched` ride along too, purely as a
             # record of what THIS draft resolved -- never read back by the
             # matcher.
-            stored_selection = dict(opt_in.get("group_selection") or {}) or {"mode": "all"}
+            stored_selection = (dict(opt_in.get("group_selection") or {})
+                                or {"mode": "none" if merges else "all"})
             stored_selection.setdefault("mode", sel_mode)
             intent_options.append({
                 "name": opt_in["name"], "total_budget": opt_in["total_budget"],
@@ -13522,6 +13523,205 @@ def apply_draft_group_entities(groups, group_entities):
     return unresolved, internal
 
 
+def _common_tactic(tactics):
+    """What several lines' tactics share: "Premion Streaming TV — Consumer"
+    from "... — Consumer, Northfield" and "... — Consumer, Easton"."""
+    tactics = [str(t or "") for t in tactics if t]
+    if not tactics:
+        return ""
+    prefix = os.path.commonprefix(tactics)
+    if len(set(tactics)) > 1:
+        prefix = prefix.rstrip(" ,-–—:(/")
+    return prefix or tactics[0]
+
+
+def _attach_to_merged_lines(option, opt_intent, new_rows, groups_by_id):
+    """Avails rows imported after a draft that wrote merged lines, for one
+    option. A row joins the merged line that already buys its audience: the
+    only such line, else the one already in its store. When the option
+    runs one such line per store (same audiences, one store each), a new
+    store gets a line of its own, priced like the others. Returns
+    (ids attached, ids that matched no line or more than one)."""
+    merges = opt_intent.get("merged_lines") or []
+
+    def members(merge):
+        return [groups_by_id[gid] for gid in merge.get("ids") or [] if gid in groups_by_id]
+
+    def row_for(merge):
+        ids = list(merge.get("ids") or [])
+        return next(((i, r) for i, r in enumerate(option.get("rows") or [])
+                     if group_ids_of(r) == ids), (None, None))
+
+    attached, unmatched = set(), set()
+    for group in new_rows:
+        audience, geo = avails_grid.audience_identity(group), avails_grid.geo_identity(group)
+        # A line added below for a new store buys the audiences its pattern
+        # buys, even before every one of that store's rows has arrived.
+        shapes = [({avails_grid.audience_identity(m) for m in members(merge)}
+                   | set(merge.get("audiences") or []),
+                   {avails_grid.geo_identity(m) for m in members(merge)}) for merge in merges]
+        candidates = [i for i, (audiences, _geos) in enumerate(shapes)
+                      if audience in audiences and row_for(merges[i])[1] is not None]
+        same_store = [i for i in candidates if geo in shapes[i][1]]
+        per_store = (len(candidates) >= 2
+                     and all(len(shapes[i][1]) == 1 for i in candidates)
+                     and len({tuple(sorted(shapes[i][1])) for i in candidates}) == len(candidates)
+                     and len({tuple(sorted(shapes[i][0])) for i in candidates}) == 1)
+        if len(candidates) == 1 or len(same_store) == 1:
+            merge = merges[candidates[0] if len(candidates) == 1 else same_store[0]]
+            _index, row = row_for(merge)
+            before = members(merge)
+            merge["ids"] = list(merge["ids"]) + [group["id"]]
+            after = before + [group]
+            if str(row.get("Targeting") or "") == merged_audience_text(before):
+                row["Targeting"] = merged_audience_text(after)
+            if not merge.get("geo_label") and str(row.get("Geo") or "") == merged_geo_text(before):
+                row["Geo"] = merged_geo_text(after)
+            row["_group_ids"] = list(merge["ids"])
+            attached.add(group["id"])
+        elif per_store:
+            patterns = [merges[i] for i in candidates]
+            index, pattern_row = row_for(patterns[-1])
+            labels = {m.get("label") or "" for m in patterns}
+            merge = {"ids": [group["id"]], "geo_label": "",
+                     "label": labels.pop() if len(labels) == 1 else "",
+                     "audiences": sorted(shapes[candidates[0]][0])}
+            if patterns[0].get("allocation"):
+                merge["allocation"] = copy.deepcopy(patterns[0]["allocation"])
+            if patterns[0].get("cpm") not in (None, ""):
+                merge["cpm"] = patterns[0]["cpm"]
+            merges.append(merge)
+            row = dict(pattern_row)
+            row.update({"_group_ids": [group["id"]],
+                        "Tactic": _common_tactic(row_for(m)[1].get("Tactic") for m in patterns),
+                        "Geo": merged_geo_text([group]),
+                        "Targeting": merged_audience_text([group])})
+            option["rows"].insert(index + 1, row)
+            option["dirty"].insert(index + 1, False)
+            option["driver"].insert(index + 1, option["driver"][index])
+            attached.add(group["id"])
+        else:
+            unmatched.add(group["id"])
+    opt_intent["merged_lines"] = merges
+    if attached:
+        matched = (opt_intent.setdefault("selection", {}).setdefault("matched_ids", []))
+        matched.extend(gid for gid in attached if gid not in matched)
+        option["version"] = option.get("version", 0) + 1
+    return attached, unmatched
+
+
+def _attach_to_drafted_lines(option, new_rows, known_groups):
+    """Avails rows imported after a draft that ran with no avails at all,
+    for one option: the draft wrote its own Premion Streaming TV lines from
+    the notes. A row joins the one line that buys a segment it carries --
+    or, when no line does, the one line whose wording names one of its
+    segments ("Contractors" for DEMO Career Contractor) -- in that line's
+    store, when the line names one. The line keeps its drafted figures and
+    wording; it gains the rows behind it."""
+    premion_label, _cpm = line_product_spec(GROUP_LINE_PRODUCT_KEY)
+    lines = [r for r in option.get("rows") or []
+             if row_belongs_to_tactic(r.get("Tactic"), premion_label)]
+
+    def names_a_segment(row, group):
+        text = f"{row.get('Tactic') or ''} {row.get('Targeting') or ''}".lower()
+        for term in group.get("terms") or []:
+            words = [w for w in re.findall(r"[a-z0-9]+", avails_grid.audience_short_name(term).lower())
+                     if len(w) > 3]
+            if words and all(re.search(r"\b" + re.escape(w.rstrip("s")), text) for w in words):
+                return True
+        return False
+    attached, unmatched = set(), set()
+    if not lines:
+        return attached, {g["id"] for g in new_rows}
+    stores = {}
+    for g in known_groups:
+        stores.setdefault(avails_grid.geo_identity(g), g)
+
+    def stores_named(row):
+        text = f"{row.get('Tactic') or ''} {row.get('Geo') or ''}"
+        return {ident for ident, g in stores.items()
+                if geo_text_mentions(tg.geo_label(g, label_for=_market_display_name), text)
+                and re.search(r"[a-z]", tg.geo_label(g, label_for=_market_display_name).lower())}
+
+    for group in new_rows:
+        terms = {avails_grid.term_identity(t) for t in group.get("terms") or []}
+        geo = avails_grid.geo_identity(group)
+        in_store = [row for row in lines
+                    if not stores_named(row) or geo in stores_named(row)]
+        candidates = [row for row in in_store
+                      if terms & {avails_grid.term_identity(s) for s in row.get("_segments") or []}]
+        if not candidates:
+            candidates = [row for row in in_store if names_a_segment(row, group)]
+        if len(candidates) != 1:
+            unmatched.add(group["id"])
+            continue
+        candidates[0]["_group_ids"] = group_ids_of(candidates[0]) + [group["id"]]
+        attached.add(group["id"])
+    if attached:
+        option["version"] = option.get("version", 0) + 1
+    return attached, unmatched
+
+
+def attach_imported_rows(new_groups, state):
+    """Avails imported AFTER a draft: each new row joins the plan line it
+    belongs to, in every option, matched on its audience's segments and its
+    store (`_attach_to_merged_lines` when the draft wrote merged lines,
+    `_attach_to_drafted_lines` when it ran before any avails existed). A
+    row that fits no line, or more than one, is left off the plan and
+    recorded in draft_plan_checks["unmerged_rows"] -- one pre-Generate
+    finding, never a hand merge. Returns the ids now on a plan line."""
+    new_rows = [g for g in new_groups or [] if g.get("id") and g.get("terms")]
+    plan_options = state.get("plan_options") or []
+    intent = state.get("draft_plan_intent")
+    if not new_rows or not plan_options:
+        return set()
+    known = [g for g in (state.get("targeting_groups") or []) if g.get("id")] + new_rows
+    groups_by_id = {g["id"]: g for g in known}
+    attached, seen_unmatched, in_play = set(), set(), False
+    for option in plan_options:
+        opt_intent = _intent_for_option(intent, option) if intent else None
+        if opt_intent is not None and opt_intent.get("merged_lines"):
+            got, missed = _attach_to_merged_lines(option, opt_intent, new_rows, groups_by_id)
+        elif intent is None and state.get("draft_last_json") and option.get("_draft"):
+            got, missed = _attach_to_drafted_lines(option, new_rows, known)
+        else:
+            continue
+        in_play = True
+        attached |= got
+        seen_unmatched |= missed
+    if not in_play:
+        return set()
+    left = [g for g in new_rows if g["id"] in seen_unmatched - attached]
+    if left:
+        checks = dict(state.get("draft_plan_checks") or {})
+        checks["unmerged_rows"] = list(checks.get("unmerged_rows") or []) + [
+            {"id": g["id"], "audience": tg.audience_label(g),
+             "geo": tg.geo_label(g, label_for=_market_display_name)} for g in left]
+        state["draft_plan_checks"] = checks
+    return attached
+
+
+def unmerged_row_findings(checks, plan_options, groups_by_id):
+    """One finding, one tick, for avails rows imported after the draft that
+    matched no plan line (attach_imported_rows) and are still off the plan."""
+    on_plan = {gid for o in plan_options or [] for r in o.get("rows") or []
+               for gid in group_ids_of(r)}
+    left = [e for e in (checks or {}).get("unmerged_rows") or []
+            if e.get("id") in (groups_by_id or {}) and e.get("id") not in on_plan
+            and not (groups_by_id[e["id"]].get("include_in_plan"))]
+    if not left:
+        return []
+    listed = "; ".join(f"{e.get('audience')} ({e.get('geo')})" if e.get("geo") else str(e.get("audience"))
+                       for e in left)
+    one = len(left) == 1
+    return [{"key": "unmerged:" + hashlib.sha1(
+                 "|".join(sorted(e["id"] for e in left)).encode()).hexdigest()[:12],
+             "text": f"{len(left)} avails row{'' if one else 's'} imported after the draft "
+                     f"match{'es' if one else ''} no line on the plan and {'is' if one else 'are'} "
+                     f"not on it: {listed}. Tick Plan on a row in the avails table to sell it as "
+                     f"its own line, or go ahead without {'it' if one else 'them'}."}]
+
+
 def apply_draft_plan_intent_to_new_groups(new_groups):
     """The draft-then-import order: if a draft already contributed a
     selection/allocation intent for this proposal before these groups
@@ -13548,7 +13748,14 @@ def apply_draft_plan_intent_to_new_groups(new_groups):
     # first, the draft or the import (apply_draft_geo_names).
     apply_draft_geo_names(new_groups, st.session_state.get("draft_geo_names"))
     intent = st.session_state.get("draft_plan_intent")
+    # Rows imported after the draft join the plan lines they belong to.
+    attached_ids = attach_imported_rows(new_groups, st.session_state)
+    if attached_ids:
+        new_groups = [dict(g, include_in_plan=True) if g.get("id") in attached_ids else g
+                      for g in new_groups]
     if not intent:
+        if attached_ids:
+            return new_groups
         if new_groups and st.session_state.get("draft_last_json"):
             internal = list(st.session_state.get("draft_unresolved_internal") or [])
             internal.append(
@@ -13569,6 +13776,8 @@ def apply_draft_plan_intent_to_new_groups(new_groups):
         (st.session_state.get("targeting_groups") or []) + list(new_groups))
 
     result = [dict(g, include_in_plan=True) if g["id"] in matched_ids else g for g in new_groups]
+    if attached_ids:
+        st.session_state["_pending_group_realloc"] = True
 
     # FLOW_REWORK_PLAN.md Phase 3: the same re-application this function
     # already does for group_selection, for group_entities -- raw
@@ -18035,6 +18244,7 @@ def plan_sanity_findings(plan_options, option_results, checks, notes, flight_sta
                     f"$0 and can't go on the plan slide: {listed}. Give "
                     f"{'each' if len(zero) != 1 else 'it'} impressions or a cost, or delete the row."})
     findings.extend(stated_total_findings(plan_options, notes))
+    findings.extend(unmerged_row_findings(checks, plan_options, groups_by_id))
     largest = max(stated_budget_figures(notes), default=0)
     stated_counts = stated_impression_figures(notes)
     over_avails, stated_avails = [], []

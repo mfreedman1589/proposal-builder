@@ -129,6 +129,11 @@ debug_bundle*.json
 # recorded live draft (2026-11-17). Local only; CI uses tests/test_burch_oil_fixes.py.
 tests/fixtures/burch/
 
+# Five-showroom draft-from-notes fixtures: a real client's notes, five avails
+# PDFs and a recorded live draft (2026-12). Local only; CI uses
+# tests/test_merged_lines.py.
+tests/fixtures/showrooms/
+
 # Community college report fixtures: a real client's targeted attribution,
 # live sports attribution and delivery exports, plus the generated and the
 # hand-revised decks (2026-11-23). Local only; CI uses
