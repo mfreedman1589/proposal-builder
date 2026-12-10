@@ -214,6 +214,9 @@ def run_checks(app, state, notes, flight):
         name = option["name"]
         rows = option["rows"]
         ctx_months = ((option.get("_draft") or {}).get("context") or {}).get("n_months") or months
+        for r in rows:
+            print(f"    {r['Tactic']} | {r.get('Geo')} | {float(r.get('Impressions') or 0):,.0f} imps"
+                  f" | ${float(r['Cost']):,.0f} | {str(r.get('Targeting'))[:110]}")
         check(f"{name}: three lines", len(rows) == 3,
               [(r["Tactic"], r["Geo"], len(r.get("_group_ids") or [])) for r in rows])
         check(f'{name}: Geo is "{AREA}" on every line',

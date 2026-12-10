@@ -88,7 +88,9 @@ PEARSON = REPO / "Premion Media Plan_RFPID-268846_TBC, Inc - Trahan, Burden & Ch
 # page's outer table -- "Couldn't find a Product Details table on page 5".
 # The same layout, synthetic, runs in CI: tests/test_avails_pdf_wrapped.py.
 WRAPPED = next(iter(sorted(REPO.glob("Premion Media Plan_RFPID-273144_*.pdf"))
-                    + sorted((REPO / "tests" / "fixtures").glob("*RFPID-273144*.pdf"))), None)
+                    + sorted((REPO / "tests" / "fixtures").glob("*RFPID-273144*.pdf"))
+                    + sorted((REPO / "tests" / "fixtures" / "showrooms").glob("*RFPID-273144*.pdf"))),
+               None)
 
 failures = []
 skipped = False

@@ -409,6 +409,38 @@ def check_reprice(state):
     del gbi
 
 
+def check_shares_beside_a_count():
+    """What the live model wrote for the real notes (2026-12-10): the two
+    merged lines as 70% / 30% of the total, beside a retargeting line sized
+    by its impressions. By hand, a month: retargeting 100,000 x $5.50 = $550;
+    the shares divide the other $9,450 -> $6,615 and $2,835; total $10,000,
+    the budget the notes state."""
+    print("\nShares that add up to the whole budget, beside a line sized by its count")
+    draft = copy.deepcopy(DRAFT)
+    one = option("Good", 10_000, 0, 0, 100_000)
+    one["merged_lines"] = [
+        {"label": "Homeowners", "geo_label": AREA, "allocation": {"percent_of_total": 70},
+         "ids": [gid(s, r) for s in range(5) for r in range(3)]},
+        {"label": "Trade", "geo_label": AREA, "allocation": {"percent_of_total": 30},
+         "ids": [gid(s, r) for s in range(5) for r in (3, 4)]}]
+    draft["options"], draft["options_requested"] = [one], 1
+    notes = "Budget is $10,000 a month. Split 70% homeowners / 30% trade. Retargeting 100K a month."
+    state = apply(draft, notes=notes)
+    good = opt(state, "Good")
+    costs = sorted(round(float(r["Cost"])) for r in good["rows"])
+    check("three lines: $550, $2,835 and $6,615 a month", costs == [550, 2835, 6615], costs)
+    check("the plan totals the $10,000 the notes state", sum(costs) == 10_000, sum(costs))
+    found, _ = findings_for(state, notes)
+    check("no budget finding", not any(f["key"].startswith("stated_total") for f in found),
+          [f["key"] for f in found])
+    app.reconcile_group_plan_lines(
+        state["plan_options"], state["targeting_groups"],
+        seed_group_row=lambda group, breakout: {}, intent=state.get("draft_plan_intent"),
+        realloc=True, flight_label="", default_targeting="", n_months=MONTHS)
+    again = sorted(round(float(r["Cost"])) for r in opt(state, "Good")["rows"])
+    check("a re-price lands on the same three figures", again == costs, again)
+
+
 def check_avails_slide(state):
     print("\n7. The avails slide: one row per audience, one column per showroom")
     on_plan = app.groups_on_plan(state["targeting_groups"], state["plan_options"])
@@ -636,6 +668,7 @@ def main():
     check_combined_avails(state)
     check_guards()
     check_reprice(state)
+    check_shares_beside_a_count()
     check_avails_slide(state)
     check_prompt()
     check_no_merges_unchanged()

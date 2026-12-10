@@ -11836,11 +11836,26 @@ def resolve_drafted_lines(lines_in, total_budget, flight_label, geo_or_market, d
             amt = float(alloc["flat_amount"] or 0)
             if _flat_amount_period(line, alloc, amt, budget_period, unresolved) == "month":
                 amt *= months
-        elif "percent_of_total" in alloc:
-            amt = (float(alloc["percent_of_total"] or 0) / 100.0) * total_budget
         else:
             continue
         resolved_amounts[i] = round(amt)
+
+    # Shares of the total that add up to all of it, beside lines whose cost
+    # is already fixed (a stated count, a flat amount), can only be shares of
+    # what those lines leave: "70% homeowners / 30% trade" next to a
+    # retargeting line sized by its impressions. Priced off the whole budget
+    # they put the plan over it by exactly the fixed lines' cost.
+    pct_total = {i: float((line.get("allocation") or {}).get("percent_of_total") or 0)
+                 for i, line in enumerate(lines_valid)
+                 if "percent_of_total" in (line.get("allocation") or {})}
+    committed = sum(resolved_amounts.values())
+    if pct_total and committed > 0 and abs(sum(pct_total.values()) - 100.0) <= 0.5:
+        base = max(0, total_budget - committed)
+        resolved_amounts.update(_round_dollar_group(
+            {i: pct / 100.0 * base for i, pct in pct_total.items()}))
+    else:
+        for i, pct in pct_total.items():
+            resolved_amounts[i] = round(pct / 100.0 * total_budget)
 
     remainder = max(0, total_budget - sum(resolved_amounts.values()))
 
