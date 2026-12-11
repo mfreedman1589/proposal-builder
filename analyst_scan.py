@@ -488,6 +488,40 @@ def stored(key, fetch_job=None):
             "error": None, "live": False}
 
 
+def store_rows(result):
+    """One row per site for the panel's table, from a finished scan's stored
+    result: {"store", "site", "viewed", "sold", "unchecked", "note"}.
+
+    `viewed` and `sold` are vehicles, the site's own block of the facts, so
+    the rows add up to the group line. `unchecked` is vehicle PAGES the scan
+    could not read (the scan's own count; a vehicle can have more than one
+    page). A site that blocked the scan has no `sold`; a site with no vehicle
+    pages in the export has neither figure. Never a zero for either."""
+    facts = result.get("facts") or {}
+    coverage = result.get("coverage") or {}
+    blocks = facts.get("by_site") or {}
+    rows = []
+    for site in facts.get("sites") or []:
+        domain = _domain(site.get("domain") or site.get("url"))
+        block = blocks.get(site.get("site_id")) or {}
+        status = site.get("data_status") or block.get("data_status") or "ok"
+        row = {"store": site.get("dealer_name") or domain, "site": domain,
+               "viewed": block.get("vehicles_shopped"), "sold": block.get("vehicles_sold"),
+               "unchecked": (coverage.get(domain) or {}).get("unchecked", 0), "note": ""}
+        if status == NOT_SCANNED:
+            row["sold"] = None
+            row["viewed"] = row["viewed"] or (coverage.get(domain) or {}).get("vehicles")
+            row["note"] = "Blocked the scan"
+        elif status != "ok" or row["viewed"] is None:
+            row["viewed"] = row["sold"] = None
+            row["note"] = "No vehicle pages in the export"
+        elif row["unchecked"]:
+            row["note"] = "Some pages could not be read"
+        rows.append(row)
+    rows.sort(key=lambda r: (r["viewed"] is None, -(r["viewed"] or 0), r["store"]))
+    return rows
+
+
 def facts_bytes(result):
     """The scan's facts as the bytes analyst_import.parse_analyst_facts reads."""
     return json.dumps((result or {}).get("facts") or {}).encode("utf-8")

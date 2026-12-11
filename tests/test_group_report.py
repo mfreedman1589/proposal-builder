@@ -300,6 +300,139 @@ def check_roster():
     check("a file that will not open is a sentence, not an error", rows3 == [] and bool(note3))
 
 
+def check_renamed_advertiser():
+    """An advertiser renamed after its first campaign was booked (found on a
+    real group, 2026-12-11). The attribution export now lists both campaigns
+    under the new name, so its rows are two RFPID rows added up; the older
+    campaign's delivery and retargeting lines still carry the old name. The
+    roster lists both RFPIDs on the store's row. Figures by hand:
+    RFPID-900101 200,000 delivered / 3,000 attributed (1.50%),
+    RFPID-900102 100,000 / 9,000 (9.00%); the advertiser's rows 300,000 and
+    12,000 (8,000 store site + 4,000 group site)."""
+    print("\n== An advertiser renamed since: the roster's RFPIDs decide ==")
+    central, own = "QA-TEST Motors - Direct Pixels", "QA-TEST Harbor Ford Pixels"
+    attribution = SimpleNamespace(
+        by_advertiser=[
+            {"client": "QA-TEST Harbor Ford", "pixel": central, "delivered": 4000,
+             "attributed": 4000, "visitors": 400},
+            {"client": "QA-TEST Harbor Ford", "pixel": own, "delivered": 8000,
+             "attributed": 8000, "visitors": 600},
+            {"client": "QA-TEST Harbor Ford", "pixel": "", "delivered": 288000,
+             "attributed": 0, "visitors": 0},
+            {"client": "QA-TEST Ridge Kia", "pixel": central, "delivered": 1000,
+             "attributed": 1000, "visitors": 90},
+            {"client": "QA-TEST Ridge Kia", "pixel": "QA-TEST Ridge Kia Pixels", "delivered": 2000,
+             "attributed": 2000, "visitors": 150},
+            {"client": "QA-TEST Ridge Kia", "pixel": "", "delivered": 147000,
+             "attributed": 0, "visitors": 0},
+        ],
+        rfpid_breakdown=[
+            {"rfpid": "RFPID-900101", "delivered_impressions": 200000, "attributed_impressions": 3000},
+            {"rfpid": "RFPID-900102", "delivered_impressions": 100000, "attributed_impressions": 9000},
+            {"rfpid": "RFPID-900103", "delivered_impressions": 150000, "attributed_impressions": 3000},
+        ],
+        by_url={"https://www.qatestharborford.com/": 700, "https://www.qatestridgekia.com/": 200,
+                "https://www.qatestmotors.com/": 500},
+        delivered_impressions=450000, attributed_impressions=15000)
+    delivery = SimpleNamespace(booked_lines=[
+        {"campaign": "QA - QA-TEST Ford of Harbor - AUTO Intenders - PREM OTT/CTV - RFPID - 900101",
+         "start": date(2026, 11, 1), "end": date(2026, 11, 30), "booked": 200000, "delivered": 200000},
+        {"campaign": "QA - QA-TEST Harbor Ford - PREM OTT/CTV - RFPID - 900102",
+         "start": date(2026, 11, 1), "end": date(2026, 11, 30), "booked": 100000, "delivered": 100000},
+        {"campaign": "QA - QA-TEST Ridge Kia - PREM OTT/CTV - RFPID - 900103",
+         "start": date(2026, 11, 1), "end": date(2026, 11, 30), "booked": 150000, "delivered": 150000},
+    ])
+    ott = SimpleNamespace(by_creative=[], campaign_lines=[
+        {"name": "PR1_QA_QA-TEST Ford of Harbor_OTT_Retargeting_RFPID-900101", "impressions": 30000,
+         "clicks": 150}])
+    roster = [
+        {"store": "QA-TEST Harbor Ford", "rfpid": "RFPID-900101", "campaign_type": "Group",
+         "homepage": "https://www.qatestharborford.com/", "market": "", "active": True},
+        {"store": "QA-TEST Harbor Ford", "rfpid": "RFPID-900102", "campaign_type": "Conquest",
+         "homepage": "https://www.qatestharborford.com/", "market": "", "active": True},
+        {"store": "QA-TEST Ridge Kia", "rfpid": "RFPID-900103", "campaign_type": "Group",
+         "homepage": "https://www.qatestridgekia.com/", "market": "", "active": True},
+    ]
+
+    def judge(g, how):
+        harbor = [c for c in g.campaigns if c.rfpid in ("RFPID-900101", "RFPID-900102")]
+        check(f"{how}: three campaigns, two stores", (len(g.campaigns), len(g.stores)) == (3, 2),
+              (len(g.campaigns), len(g.stores)))
+        check(f"{how}: both of the renamed advertiser's campaigns are on one store",
+              len(harbor) == 2 and len({c.store_id for c in harbor}) == 1 and harbor[0].store_id,
+              [(c.rfpid, c.store_id) for c in g.campaigns])
+        check(f"{how}: no line is left without a store",
+              not any(c["kind"] == "no_store" for c in g.checks),
+              [c["text"] for c in g.checks if c["kind"] == "no_store"])
+        by = {c.rfpid: c for c in harbor}
+        old, new_ = by.get("RFPID-900101"), by.get("RFPID-900102")
+        if old is None or new_ is None:
+            return
+        check(f"{how}: each campaign's rate is its own RFPID row's (1.50% and 9.00%)",
+              (old.delivered, old.attributed, new_.delivered, new_.attributed)
+              == (200000, 3000, 100000, 9000) and abs(old.rate - 0.015) < 1e-9
+              and abs(new_.rate - 0.09) < 1e-9,
+              (old.delivered, old.attributed, new_.delivered, new_.attributed))
+        check(f"{how}: the old name's delivery and retargeting lines landed on its RFPID",
+              old.delivery_delivered == 200000 and old.booked == 200000
+              and (old.retargeting or {}).get("impressions") == 30000
+              and new_.delivery_delivered == 100000 and new_.retargeting is None,
+              (old.delivery_delivered, old.retargeting, new_.delivery_delivered))
+        check(f"{how}: store-site and group-site figures still add up to the advertiser's rows",
+              (old.attributed_own + new_.attributed_own, old.attributed_central
+               + new_.attributed_central, old.visitors_own + new_.visitors_own,
+               old.visitors_central + new_.visitors_central) == (8000, 4000, 600, 400),
+              (old.attributed_own, new_.attributed_own, old.attributed_central,
+               new_.attributed_central))
+        check(f"{how}: the group's totals are the export's",
+              g.totals["attributed_own"] + g.totals["attributed_central"] == 15000
+              and sum(c.delivered for c in g.campaigns) == 450000)
+        check(f"{how}: one review line says the two share an advertiser name",
+              [c["kind"] for c in g.checks].count("shared_advertiser") == 1,
+              [c["kind"] for c in g.checks])
+
+    g = gr.build_group(attribution, delivery, ott, roster=roster)
+    judge(g, "with the roster")
+    store = next(s for s in g.stores if "Harbor" in s.name)
+    check("the roster's campaign types label the two rows",
+          sorted(c.label for c in store.campaigns) == ["Conquest campaign", "Group campaign"],
+          [c.label for c in store.campaigns])
+    judge(gr.build_group(attribution, delivery, ott), "from the exports alone")
+
+    # Last month's profile knew the store by its old name and old RFPID only.
+    profile = gr.new_profile("QA-TEST Motors")
+    profile["stores"] = [{"id": "s1", "name": "QA-TEST Ford of Harbor", "rfpids": ["RFPID-900101"],
+                          "advertisers": ["QA-TEST Ford of Harbor"],
+                          "sites": ["qatestharborford.com"], "market": "", "active": True,
+                          "confirmed": True, "campaign_labels": {}}]
+    profile["sites"] = {"qatestharborford.com": "s1"}
+    g3 = gr.build_group(attribution, delivery, ott, profile=profile)
+    judge(g3, "with last month's profile")
+    check("the store's old name is kept as one of its names, beside the new one",
+          {"QA-TEST Ford of Harbor", "QA-TEST Harbor Ford"}
+          <= set(next(s for s in g3.profile["stores"] if s["id"] == "s1")["advertisers"]),
+          g3.profile["stores"])
+
+    # An old-name line whose RFPID was cut off still finds the store.
+    cut = SimpleNamespace(booked_lines=[dict(delivery.booked_lines[0],
+                                             campaign="QA - QA-TEST Ford of Harbor - AUTO Inten")]
+                          + delivery.booked_lines[2:])
+    solo = SimpleNamespace(
+        by_advertiser=[r for r in attribution.by_advertiser if "Ridge" in r["client"]] + [
+            {"client": "QA-TEST Harbor Ford", "pixel": own, "delivered": 3000, "attributed": 3000,
+             "visitors": 300},
+            {"client": "QA-TEST Harbor Ford", "pixel": "", "delivered": 197000, "attributed": 0,
+             "visitors": 0}],
+        rfpid_breakdown=[attribution.rfpid_breakdown[0], attribution.rfpid_breakdown[2]],
+        by_url=attribution.by_url, delivered_impressions=350000, attributed_impressions=6000)
+    g4 = gr.build_group(solo, cut, SimpleNamespace(by_creative=[], campaign_lines=[]),
+                        profile=profile)
+    check("a line under the store's old name, its RFPID cut off, still finds the store",
+          not any(c["kind"] == "no_store" for c in g4.checks)
+          and g4.campaign_for_rfpid("RFPID-900101").delivery_delivered == 200000,
+          [c["text"] for c in g4.checks if c["kind"] == "no_store"])
+
+
 def check_profile_matching(g):
     print("\n== A saved profile is found by overlap ==")
     saved = gr.confirm_profile(g.profile)
@@ -565,6 +698,7 @@ def main():
     check_scoreboard(g)
     check_text(g)
     check_roster()
+    check_renamed_advertiser()
     check_profile_matching(g)
     check_deck(g)
     check_sold_vehicles()

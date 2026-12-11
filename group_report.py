@@ -27,6 +27,7 @@ Two units that are never presented as the same thing: attributed impressions
 count ADS, unique visitors count HOUSEHOLDS. Store-level visitors do not sum
 to the group's (a household that visits two stores is in both).
 """
+import itertools
 import re
 import statistics
 import uuid
@@ -163,6 +164,8 @@ class Campaign:
     label: str = ""                    # "Spanish-language", "Group campaign": set when a
                                        # store carries more than one campaign
     market: str = ""
+    shares_advertiser: tuple = ()      # the RFPIDs listed with this one under one advertiser
+                                       # name in the attribution export (split_shared_advertisers)
 
     @property
     def attributed(self):
@@ -315,25 +318,149 @@ def _tie_rfpids(campaigns, attribution, delivery, ott):
             taken.update(found)
 
 
-def _campaign_for_line(campaigns, name):
+def store_hints(roster=None, profile=None):
+    """What the roster and the saved profile already say about which RFPIDs
+    and which names are one store: [{"rfpids": set, "names": set}]. A
+    store's names are every name it has gone by (the roster's, the profile's
+    and each advertiser name the profile has seen), so an advertiser renamed
+    since still finds its store."""
+    hints = []
+
+    def hint_for(rfpids, names):
+        rfpids, names = set(rfpids) - {""}, set(names) - {""}
+        hit = next((h for h in hints if h["rfpids"] & rfpids or h["names"] & names), None)
+        if hit is None:
+            hit = {"rfpids": set(), "names": set()}
+            hints.append(hit)
+        hit["rfpids"] |= rfpids
+        hit["names"] |= names
+
+    for store in (profile or {}).get("stores") or []:
+        hint_for([clean_rfpid(r) for r in store.get("rfpids") or []],
+                 [_norm(store.get("name"))] + [_norm(a) for a in store.get("advertisers") or []])
+    for row in roster or []:
+        hint_for([clean_rfpid(row.get("rfpid"))], [_norm(row.get("store"))])
+    return hints
+
+
+def _hint_for_rfpid(hints, rfpid):
+    return next((h for h in hints or [] if rfpid and rfpid in h["rfpids"]), None)
+
+
+def _campaign_for_line(campaigns, name, hints=None):
     """The campaign a delivery or retargeting line belongs to: by the RFPID
-    in its name, else by the advertiser name it carries (a truncated name
-    has lost its RFPID)."""
+    in its name; else, when the roster or the profile gives that RFPID to a
+    store, that store's one campaign; else by the advertiser name it carries
+    (a truncated name has lost its RFPID), a store's earlier names
+    included."""
     for rfpid in rfpids_in(name):
         hit = next((c for c in campaigns if rfpid in c.rfpid.split(" + ")), None)
         if hit is not None:
             return hit
+    for rfpid in rfpids_in(name):
+        hint = _hint_for_rfpid(hints, rfpid)
+        if hint is not None:
+            mine = [c for c in campaigns
+                    if set(c.rfpid.split(" + ")) & hint["rfpids"] or _norm(c.advertiser) in hint["names"]]
+            if len(mine) == 1:
+                return mine[0]
     text = _norm(name)
     hits = [c for c in campaigns if _norm(c.advertiser) and _norm(c.advertiser) in text]
-    # The longest name wins: "Ford" must not take "Ford of Southside"'s line.
-    return max(hits, key=lambda c: len(c.advertiser)) if hits else None
+    # The longest name wins: "Ford of Southside" must not go to "Ford".
+    if hits:
+        return max(hits, key=lambda c: len(c.advertiser))
+    for hint in hints or []:
+        if any(alias and alias in text for alias in hint["names"]):
+            mine = [c for c in campaigns
+                    if set(c.rfpid.split(" + ")) & hint["rfpids"] or _norm(c.advertiser) in hint["names"]]
+            if len(mine) == 1:
+                return mine[0]
+    return None
 
 
-def _attach_delivery(campaigns, delivery):
+def _share_out(total, weights):
+    """`total` in whole numbers, in proportion to `weights`, summing to it
+    exactly (the remainder to the largest weight)."""
+    whole = sum(weights)
+    if not whole:
+        return [total] + [0] * (len(weights) - 1)
+    parts = [total * w // whole for w in weights]
+    parts[max(range(len(weights)), key=lambda i: weights[i])] += total - sum(parts)
+    return parts
+
+
+def split_shared_advertisers(campaigns, attribution, hints=None):
+    """One advertiser name over several RFPIDs (an advertiser renamed since
+    an earlier campaign was booked: both campaigns now report under the new
+    name) is one campaign per RFPID.
+
+    Found from figures, never from names: the advertiser's rows are exactly
+    the sum of two or more RFPID rows no other advertiser accounts for. The
+    roster or the profile says which RFPIDs to try first; without them a
+    pair or a triple that sums exactly, when only one does.
+
+    Each campaign takes its own RFPID row's delivered and attributed
+    impressions, so its rate is its own. The export does not say how each
+    RFPID's attributed impressions and visitors divide between the store's
+    site and the group's: those are shared in proportion to attributed
+    impressions and still sum to the advertiser's rows."""
+    rows = {clean_rfpid(r["rfpid"]): r
+            for r in getattr(attribution, "rfpid_breakdown", None) or [] if clean_rfpid(r["rfpid"])}
+    figures = {}
+    for rfpid, row in rows.items():
+        figures.setdefault((row["delivered_impressions"], row["attributed_impressions"]),
+                           []).append(rfpid)
+    out = []
+    tied = {c.rfpid for c in campaigns
+            if figures.get((c.delivered, c.attributed)) == [c.rfpid]}
+    for c in campaigns:
+        if c.rfpid in tied or not c.delivered:
+            out.append(c)
+            continue
+        free = [r for r in rows if r not in tied]
+
+        def fits(group):
+            return (len(group) >= 2
+                    and sum(rows[r]["delivered_impressions"] for r in group) == c.delivered
+                    and sum(rows[r]["attributed_impressions"] for r in group) == c.attributed)
+
+        found = None
+        mine = set(c.rfpid.split(" + ")) - {""}
+        for hint in hints or []:
+            if mine & hint["rfpids"] or _norm(c.advertiser) in hint["names"]:
+                group = sorted(r for r in free if r in hint["rfpids"])
+                if fits(group):
+                    found = group
+                    break
+        if found is None:
+            candidates = [list(g) for n in (2, 3) for g in itertools.combinations(sorted(free), n)
+                          if (not mine or mine & set(g)) and fits(g)]
+            found = candidates[0] if len(candidates) == 1 else None
+        if found is None:
+            out.append(c)
+            continue
+        weights = [rows[r]["attributed_impressions"] for r in found]
+        shared = {key: _share_out(getattr(c, key), weights)
+                  for key in ("attributed_own", "visitors_own", "visitors_central")}
+        for i, rfpid in enumerate(found):
+            row = rows[rfpid]
+            out.append(Campaign(
+                advertiser=c.advertiser, rfpid=rfpid, delivered=row["delivered_impressions"],
+                attributed_own=shared["attributed_own"][i],
+                attributed_central=row["attributed_impressions"] - shared["attributed_own"][i],
+                visitors_own=shared["visitors_own"][i],
+                visitors_central=shared["visitors_central"][i],
+                has_store_pixel=c.has_store_pixel,
+                shares_advertiser=tuple(r for r in found if r != rfpid)))
+            tied.add(rfpid)
+    campaigns[:] = out
+
+
+def _attach_delivery(campaigns, delivery, hints=None):
     unmatched = []
     lines_of = {}
     for line in (getattr(delivery, "booked_lines", None) or []):
-        c = _campaign_for_line(campaigns, line["campaign"])
+        c = _campaign_for_line(campaigns, line["campaign"], hints)
         if c is None:
             unmatched.append(line)
         else:
@@ -352,13 +479,13 @@ def _attach_delivery(campaigns, delivery):
     return unmatched
 
 
-def _attach_retargeting(campaigns, ott):
+def _attach_retargeting(campaigns, ott, hints=None):
     unmatched = []
     creatives = {}
     for row in (getattr(ott, "by_creative", None) or []):
         creatives.setdefault(getattr(row, "campaign", ""), []).append(row)
     for line in (getattr(ott, "campaign_lines", None) or []):
-        c = _campaign_for_line(campaigns, line["name"])
+        c = _campaign_for_line(campaigns, line["name"], hints)
         if c is None:
             unmatched.append(line)
             continue
@@ -734,8 +861,12 @@ def build_group(attribution, delivery=None, ott=None, profile=None, roster=None,
     central = central_pixel_of(attribution)
     campaigns = _campaigns_from_attribution(attribution, central)
     _tie_rfpids(campaigns, attribution, delivery, ott)
-    unmatched_delivery = _attach_delivery(campaigns, delivery)
-    unmatched_retargeting = _attach_retargeting(campaigns, ott)
+    # The roster's and the saved profile's RFPIDs say which campaigns are
+    # which store's, ahead of any name.
+    hints = store_hints(roster, profile)
+    split_shared_advertisers(campaigns, attribution, hints)
+    unmatched_delivery = _attach_delivery(campaigns, delivery, hints)
+    unmatched_retargeting = _attach_retargeting(campaigns, ott, hints)
     site_visits, site_pages = _sites(attribution)
     profile, questions = propose_profile(campaigns, site_visits, central, existing=profile,
                                          roster=roster)
@@ -999,9 +1130,18 @@ def data_checks(group, unmatched_delivery=(), unmatched_retargeting=()):
     total_central = group.totals["attributed_central"]
     total_delivered = sum(c.delivered for c in group.campaigns)
     start = group.period[0]
+    told = set()
     for c in group.campaigns:
         store = group.store(c.store_id)
         name = (store.name if store else c.advertiser) + (f" ({c.label})" if c.label else "")
+        if c.shares_advertiser and c.advertiser not in told:
+            told.add(c.advertiser)
+            rfpids = ", ".join(sorted((c.rfpid,) + tuple(c.shares_advertiser)))
+            add("shared_advertiser", c.advertiser,
+                f"The attribution export lists {rfpids} under one advertiser name, "
+                f"\"{c.advertiser}\". Each is its own row with its own impressions and attributed "
+                f"rate; their store-site and group-site figures and visitors are that advertiser's, "
+                f"shared in proportion.")
         if c.delivered and not c.has_store_pixel:
             add("no_store_pixel", name,
                 f"{name}: store pixel not connected to this advertiser. The deck shows "

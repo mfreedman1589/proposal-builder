@@ -131,6 +131,28 @@ def check_scan_and_rerun():
                   for sid in unscanned)
           and analyst_import.store_has_vehicle_data(
               parsed, by[fx.OPEN]["site_id"], parsed["by_site"][by[fx.OPEN]["site_id"]]))
+    table = {r["site"]: r for r in scan.store_rows(result)}
+    check("the per-store table has a row for each of the three sites", len(table) == 3, table)
+    check("... the open store's row: 12 viewed, 4 sold, nothing unchecked",
+          (table[fx.OPEN]["viewed"], table[fx.OPEN]["sold"], table[fx.OPEN]["unchecked"],
+           table[fx.OPEN]["note"]) == (12, 4, 0, ""), table[fx.OPEN])
+    check("... a blocked store's row has no sold figure, never a zero, and says why",
+          all(table[d]["sold"] is None and table[d]["note"] == "Blocked the scan"
+              and table[d]["unchecked"] > 0 and table[d]["viewed"] for d in (fx.BLOCKED, fx.BLOCKED_2)),
+          [table[fx.BLOCKED], table[fx.BLOCKED_2]])
+    by_hand = scan.store_rows({
+        "coverage": {"a.example": {"vehicles": 10, "unchecked": 1}},
+        "facts": {"sites": [{"domain": "a.example", "site_id": "a", "dealer_name": "QA-TEST A",
+                             "data_status": "ok"},
+                            {"domain": "b.example", "site_id": "b", "dealer_name": "QA-TEST B",
+                             "data_status": "no_vehicle_data"}],
+                  "by_site": {"a": {"vehicles_shopped": 9, "vehicles_sold": 3},
+                              "b": {"vehicles_shopped": None, "vehicles_sold": None}}}})
+    check("... a page that could not be read is counted on its store's row; a site with no "
+          "vehicle pages shows no figures",
+          [(r["store"], r["viewed"], r["sold"], r["unchecked"], r["note"]) for r in by_hand]
+          == [("QA-TEST A", 9, 3, 1, "Some pages could not be read"),
+              ("QA-TEST B", None, None, 0, "No vehicle pages in the export")], by_hand)
     check("the blocked stores' vehicles are kept for the estimate",
           {d: len(v) for d, v in result["blocked"].items()} == {fx.BLOCKED: 12, fx.BLOCKED_2: 14},
           result["blocked"])

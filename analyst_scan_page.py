@@ -212,6 +212,39 @@ def _summary(result):
             + f", {sold:,} have since sold.")
 
 
+def _store_table(result):
+    """Under the group line: every site's viewed and sold vehicles, and the
+    vehicle pages the scan could not read."""
+    rows = scan.store_rows(result)
+    if len(rows) < 2:
+        return
+    unchecked = sum(r["unchecked"] or 0 for r in rows)
+    frame = pd.DataFrame([{
+        "Store": r["store"], "Site": r["site"], "Viewed": r["viewed"], "Sold": r["sold"],
+        "Pages not checked": r["unchecked"], "Note": r["note"]} for r in rows])
+    if not unchecked:
+        frame = frame.drop(columns=["Pages not checked"])
+    if not any(r["note"] for r in rows):
+        frame = frame.drop(columns=["Note"])
+    st.dataframe(
+        frame, hide_index=True, use_container_width=True,
+        column_config={
+            "Viewed": st.column_config.NumberColumn(
+                format="%d", help="Vehicles your audience viewed on this site."),
+            "Sold": st.column_config.NumberColumn(
+                format="%d", help="Viewed vehicles no longer listed for sale. Blank where "
+                                  "the site could not be scanned."),
+            "Pages not checked": st.column_config.NumberColumn(
+                format="%d", help="Vehicle pages the scan could not read. They count as "
+                                  "viewed, never as sold.")})
+    blocked = len(result.get("unscanned") or [])
+    if unchecked:
+        st.caption(f"{unchecked:,} vehicle page{'s' if unchecked != 1 else ''} could not be "
+                   f"read. \"Scan again\" retries them.")
+    elif not blocked:
+        st.caption("Every vehicle page on every site was checked.")
+
+
 def render(by_url, period_end, *, uploaded=None, report_id="Report"):
     """Render the panel and return the scan's parsed facts (the dict an
     uploaded Analyst file parses to), or None when there is no finished
@@ -252,6 +285,7 @@ def render(by_url, period_end, *, uploaded=None, report_id="Report"):
         _running(key)
     elif status == "done" and result and result.get("facts"):
         st.markdown(_summary(result))
+        _store_table(result)
         _lookups(key, rows, month, config, hooks, result, report_id)
         if st.button("Scan again", key=f"scan_again_{key[:12]}",
                      help="Checks every page that isn't known to be sold again, including "
