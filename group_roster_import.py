@@ -51,7 +51,55 @@ def _columns(header_row):
             found.setdefault("impressions", i)
         elif text in ("market", "dma"):
             found.setdefault("market", i)
+        elif "zip" in text and "address" not in text:
+            found.setdefault("zips", i)
+        elif text in ("audiences targeted", "audience", "audiences", "target audience"):
+            found.setdefault("audience", i)
+        elif text in ("dynamic creative", "dynamic"):
+            found.setdefault("dynamic", i)
+        elif "preview" in text:
+            found.setdefault("preview", i)
+        elif text in ("creative", "creative description", "creative length"):
+            found.setdefault("creative", i)
+        elif text.startswith("polk"):
+            found.setdefault("polk", i)
     return found if "store" in found and "rfpid" in found else None
+
+
+# An audience as a client reads it.
+_AUDIENCES = (("spanish", "Spanish-speaking auto shoppers"),
+              ("auto intender", "In-market auto shoppers"),
+              ("make intender", "Shoppers for the store's makes"),
+              ("conquest", "Shoppers of competing makes"),
+              ("service", "Service customers"),
+              ("used", "Used-vehicle shoppers"), ("new", "New-vehicle shoppers"))
+
+
+def audience_words(value):
+    """The roster's audience cell in plain words ("Auto intenders; " ->
+    "In-market auto shoppers"); the cell's own text when it names nothing
+    this module knows; "" when blank."""
+    parts = [p.strip() for p in re.split(r"[;,\n]+", str(value or "")) if p.strip()]
+    out = []
+    for part in parts:
+        low = part.lower()
+        words = next((plain for key, plain in _AUDIENCES if key in low), part)
+        if words not in out:
+            out.append(words)
+    return ", ".join(out)
+
+
+def _creative(description, dynamic):
+    text = re.sub(r"\s+", " ", str(description or "")).strip()
+    if text:
+        return text
+    return ("Dynamic ad, personalized to the store"
+            if str(dynamic or "").strip().lower() in ("yes", "y", "true", "1") else "")
+
+
+def _link(value):
+    match = re.search(r"https?://\S+", str(value or ""))
+    return match.group(0).rstrip(".,;)") if match else ""
 
 
 def _month_of(value):
@@ -63,7 +111,8 @@ def _month_of(value):
 
 def parse_roster(path, month=None, zip_to_market=None):
     """(rows, note). rows: [{"store", "rfpid", "homepage", "campaign_type",
-    "market", "active"}]; note: None, or one plain sentence when nothing
+    "market", "active", "zip_count", "audience", "creative", "preview",
+    "polk"}] (the last five from optional columns: blank when absent); note: None, or one plain sentence when nothing
     could be read.
 
     `month` (a date) keeps only that month's rows when the roster has a
@@ -115,7 +164,13 @@ def _sheet_rows(ws, wanted, zip_to_market):
                     "homepage": str(cell("homepage") or "").strip(),
                     "campaign_type": re.sub(r"\s+", " ", str(cell("campaign_type") or "")).strip(),
                     "market": market, "month": _month_of(cell("month")),
-                    "active": not (_DO_NOT_AIR.search(notes) or zero)})
+                    "active": not (_DO_NOT_AIR.search(notes) or zero),
+                    "zip_count": len(set(_ZIP.findall(str(cell("zips") or "")))),
+                    "audience": audience_words(cell("audience")),
+                    "creative": _creative(cell("creative"), cell("dynamic")),
+                    "preview": _link(cell("preview")),
+                    "polk": bool(str(cell("polk") or "").strip()),
+                    "store_zip": (_ZIP.findall(str(cell("address") or "")) or [""])[-1]})
     if wanted and any(r["month"] == wanted for r in out):
         out = [r for r in out if r["month"] == wanted]
     else:

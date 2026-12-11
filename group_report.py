@@ -159,7 +159,9 @@ class Campaign:
     flight_start: date = None
     flight_end: date = None
     spanish: bool = False
-    retargeting: dict = None           # {"impressions","clicks","ctr","destination","creatives"}
+    retargeting: dict = None           # {"impressions","clicks","ctr","destination","creatives","start"}
+    details: dict = field(default_factory=dict)   # the roster's optional columns:
+                                       # {"zip_count","audience","creative","preview"}
     store_id: str = ""
     label: str = ""                    # "Spanish-language", "Group campaign": set when a
                                        # store carries more than one campaign
@@ -218,6 +220,7 @@ class Group:
     # Sold-vehicle figures (attach_analyst): None until an Analyst facts file
     # or a built-in scan supplies them.
     analyst: dict = None
+    scan_date: date = None          # the day the sold-vehicle scan read the sites
 
     def campaign_for_rfpid(self, rfpid):
         """THE lookup by RFPID (campaigns, delivery, retargeting, and the
@@ -479,6 +482,21 @@ def _attach_delivery(campaigns, delivery, hints=None):
     return unmatched
 
 
+_LINE_DATES = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{2,4})\s*-\s*\d{1,2}/\d{1,2}/\d{2,4}")
+
+
+def _line_start(name):
+    """The start date a campaign line's name ends with ("..._11/23/26-3/31/27")."""
+    match = _LINE_DATES.search(str(name or ""))
+    if not match:
+        return None
+    month, day, year = (int(g) for g in match.groups())
+    try:
+        return date(year + 2000 if year < 100 else year, month, day)
+    except ValueError:
+        return None
+
+
 def _attach_retargeting(campaigns, ott, hints=None):
     unmatched = []
     creatives = {}
@@ -497,6 +515,9 @@ def _attach_retargeting(campaigns, ott, hints=None):
         base["destinations"] += [d for d in (domain_of(r.destination_url) for r in rows)
                                  if d and d not in base["destinations"]]
         base["creatives"] += [r.creative_name for r in rows if r.creative_name]
+        started = _line_start(line["name"])
+        if started and (base.get("start") is None or started < base["start"]):
+            base["start"] = started
         c.retargeting = base
     return unmatched
 
@@ -659,7 +680,8 @@ def _copy_profile(profile):
     copy["stores"] = [{**s, "rfpids": list(s.get("rfpids") or []),
                        "advertisers": list(s.get("advertisers") or []),
                        "sites": list(s.get("sites") or []),
-                       "campaign_labels": dict(s.get("campaign_labels") or {})}
+                       "campaign_labels": dict(s.get("campaign_labels") or {}),
+                       "details": {k: dict(v) for k, v in (s.get("details") or {}).items()}}
                       for s in profile.get("stores") or []]
     copy["sites"] = dict(profile.get("sites") or {})
     copy.setdefault("version", PROFILE_VERSION)
@@ -710,6 +732,14 @@ def _merge_roster(profile, roster, campaigns, common):
                 store["rfpids"].append(one)
             if one and row.get("campaign_type"):
                 store["campaign_labels"].setdefault(one, row["campaign_type"])
+            detail = {k: row[k] for k in ("zip_count", "audience", "creative", "preview")
+                      if row.get(k)}
+            if one and detail:
+                store.setdefault("details", {})[one] = detail
+        if row.get("polk"):
+            profile["polk_planned"] = True
+        if row.get("store_zip"):
+            store["zip"] = row["store_zip"]
         if campaign is not None and campaign.advertiser not in store["advertisers"]:
             store["advertisers"].append(campaign.advertiser)
         if row.get("active") is False and not any(
@@ -835,6 +865,7 @@ def _fold_store(profile, campaigns, store, into):
             if value not in into[key]:
                 into[key].append(value)
     into["campaign_labels"].update(store.get("campaign_labels") or {})
+    into.setdefault("details", {}).update(store.get("details") or {})
     profile["stores"] = [s for s in profile["stores"] if s["id"] != store["id"]]
     for domain, owner in list(profile["sites"].items()):
         if owner == store["id"]:
@@ -892,6 +923,8 @@ def build_group(attribution, delivery=None, ott=None, profile=None, roster=None,
         _label_campaigns(store, record)
         for c in mine:
             c.market = store.market
+            c.details = next((dict(record["details"][r]) for r in c.rfpid.split(" + ")
+                              if r in (record.get("details") or {})), {})
         group.stores.append(store)
 
     starts = [c.flight_start for c in campaigns if c.flight_start]
@@ -1057,6 +1090,53 @@ def attach_analyst(group, analyst):
                 "kind": "not_scanned", "subject": store.name,
                 "text": (f"{store.name}: site not scanned for sold vehicles. The deck shows "
                          f"\"{NO_VALUE}\" and leaves it out of Look-to-Book.")})
+    return group
+
+
+def attach_vehicles(group, view, scanned_on=None):
+    """Tie the built-in scan's vehicle view (analyst_scan.vehicle_view, keyed
+    by store id) to the group. Same shape as `attach_analyst` leaves, with
+    the report's own rules already applied: the group line is store sites
+    only with each VIN once, a store counts every VIN viewed on its own
+    site, and a group site carries views and never a sold figure."""
+    if not view:
+        group.analyst = None
+        return group
+
+    def figures(f):
+        out = dict(f)
+        for kind in ("new", "used"):
+            viewed = f.get(f"{kind}_viewed") or 0
+            out[f"{kind}_pct"] = round(f.get(f"{kind}_sold", 0) / viewed * 100, 1) if viewed else None
+        return out
+
+    by_store = {sid: figures(f) for sid, f in (view.get("stores") or {}).items()
+                if group.store(sid) is not None and f.get("viewed")}
+    with_sites = [s for s in group.stores if s.sites]
+    site = next((view["group_sites"][d] for d in group.group_sites
+                 if d in (view.get("group_sites") or {})), None)
+    group.analyst = {
+        "by_store": by_store, "group_site": site, "totals": figures(view["group"]),
+        "store_sum": view.get("store_sum") or {}, "failed": list(view.get("failed") or []),
+        "scanned": len(by_store), "store_sites": len(with_sites),
+        "coverage": f"based on {len(by_store)} of {len(with_sites)} store sites",
+    }
+    group.scan_date = _as_date(scanned_on)
+    failed = set(view.get("failed") or [])
+    for domain in sorted(failed):
+        if domain in group.group_sites:
+            continue
+        owner = next((s.name for s in group.stores if domain in s.sites), domain)
+        group.checks.append({
+            "kind": "scan_failed", "subject": owner,
+            "text": (f"{owner}: every vehicle page on {domain} read as sold, so its check is "
+                     f"treated as failed. The deck shows no sold figure for it.")})
+    for store in with_sites:
+        if store.store_id not in by_store and not failed & set(store.sites):
+            group.checks.append({
+                "kind": "not_scanned", "subject": store.name,
+                "text": (f"{store.name}: no sold-vehicle figures for its site. The deck shows "
+                         f"\"{NO_VALUE}\".")})
     return group
 
 

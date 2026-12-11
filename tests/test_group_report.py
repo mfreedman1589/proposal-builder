@@ -465,26 +465,9 @@ def check_profile_matching(g):
     check("a rep's store name is kept", store_named(g3, "QA-TEST North") is not None)
 
 
-def check_deck(g):
-    print("\n== The deck ==")
-    if not TEMPLATE.exists():
-        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
-        return
+def _deck_text(path):
     from pptx import Presentation
-    import group_report_slides as gs
-    import package_check
     import slide_map
-    out = TMP / "group.pptx"
-    gs.build_group_deck(str(TEMPLATE), g, ATTRIBUTION, DELIVERY, str(out),
-                        report_title="November 2026 Group Report", whats_next=None)
-    problems = package_check.check_package(str(out))
-    check("the deck is a sound package", not problems, problems)
-    prs = Presentation(str(out))
-    keys = [slide_map.notes_key(s) for s in prs.slides]
-    want = (["report:recap", "report:highlights"] + [gs.SCOREBOARD_KEY] * 2 + [gs.HIGHLIGHTS_KEY]
-            + ["report:delivery_recap", "report:takeaways"] + [gs.STORE_KEY] * 14)
-    check("slide order: cover, summary, scoreboard, highlights, delivery, takeaways, appendix",
-          keys == want, keys)
 
     def text_of(slide):
         parts = []
@@ -496,39 +479,89 @@ def check_deck(g):
                     parts.append(" | ".join(c.text_frame.text for c in row.cells))
         return "\n".join(parts)
 
-    texts = [text_of(s) for s in prs.slides]
-    board = texts[2] + "\n" + texts[3]
-    check("every campaign is on the scoreboard",
-          all(adv(r[0]) in board for r in ROWS if r[0] not in ("Southside Ford",
-                                                               "Ford of Southside")))
-    dash_row = next((line for line in board.splitlines() if "Streaming TV campaign" in line), "")
+    prs = Presentation(str(path))
+    return [slide_map.notes_key(s) for s in prs.slides], [text_of(s) for s in prs.slides]
+
+
+def check_deck(g):
+    print("\n== The deck ==")
+    if not TEMPLATE.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    import group_report_slides as gs
+    import group_story as story
+    import package_check
+    out = TMP / "group.pptx"
+    gs.build_group_deck(str(TEMPLATE), g, ATTRIBUTION, DELIVERY, str(out),
+                        report_title="November 2026 Group Report", whats_next=None)
+    problems = package_check.check_package(str(out))
+    check("the deck is a sound package", not problems, problems)
+    keys, texts = _deck_text(out)
+    stores = len(g.stores)
+    want = (["report:recap", gs.SUMMARY_KEY, gs.SHOPPERS_KEY, gs.SCOREBOARD_KEY, gs.COMPARE_KEY,
+             "report:delivery_recap", "report:takeaways"] + [gs.STORE_KEY] * stores
+            + [gs.SITE_KEY])
+    check("slide order: cover, two summaries, scoreboard, comparison, delivery, takeaways, "
+          "a page per store, the group site", keys == want, keys)
+    by_key = dict(zip(keys, texts))
+    c = story.counts(g)
+    check("the cover's counts come from the data",
+          f"{c['stores']} stores, {c['campaigns']} streaming TV campaigns" in texts[0]
+          and f"video retargeting for {c['retargeting_stores']} stores" in texts[0], texts[0][:400])
+    check("the summary has What ran and What it did, and no weekly chart or Highlights slide",
+          "WHAT RAN" in by_key[gs.SUMMARY_KEY] and "WHAT IT DID" in by_key[gs.SUMMARY_KEY]
+          and not any("Highlights" in t.splitlines()[0] for t in texts if t))
+    board = by_key[gs.SCOREBOARD_KEY]
+    check("the scoreboard is one slide, a row per store",
+          keys.count(gs.SCOREBOARD_KEY) == 1 and all(s.name in board for s in g.stores))
+    check("... with its columns", "Store | Impressions | Attributed rate | vs. median | "
+          "Site visitors | Visitor rate | Standout" in board, board[:300])
+    check("... closing on the median and the group total",
+          board.index("Group median") < board.index("Group total"))
+    dash_row = next((line for line in board.splitlines() if "Bayview" in line), "")
+    rows = story.store_rows(g)
+    unrated = [r for r in rows if r["rate"] is None]
     check("no store-pixel attribution shows a dash, never 0%",
-          dash_row.count(gr.NO_VALUE) >= 2 and "0.00%" not in dash_row, dash_row)
-    check("... with a footnote saying why", "site pixel is not connected" in texts[3])
-    check("the scoreboard ends on the group total",
-          "Group total" in texts[3] and "Group total" not in texts[2])
+          all(any(r["name"] in line and gr.NO_VALUE in line and "0.00%" not in line
+                  for line in board.splitlines()) for r in unrated), dash_row)
     check("no token is left unfilled", not any("{{" in t for t in texts),
           [t[:200] for t in texts if "{{" in t][:2])
+    everything = "\n".join(texts)
     check("no data check reaches the deck",
-          not any(phrase in "\n".join(texts) for phrase in
-                  ("Check pixel", "Check central pixel", "group median", "Assumed:")))
-    check("with no next steps typed, the takeaways slide carries the takeaways alone",
-          "{{WHATS_NEXT" not in texts[6] and "WHAT'S NEXT" not in texts[6], texts[6][:200])
-    store_text = next(t for t in texts[7:] if "Southside" in t)
-    check("a store page lists each of its campaigns",
-          "Spanish-language campaign" in store_text and "Streaming TV campaign" in store_text)
-    check("... and footnotes that store visitors do not add up to the group's",
-          "do not add up to the group total" in store_text)
-    check("the group's own site has a page that says it is not a store",
-          "not a store" in texts[-1], texts[-1][:200])
+          not any(phrase in everything for phrase in
+                  ("Check pixel", "Check central pixel", "Assumed:", "per visiting household",
+                   "Check it before the map")))
+    check("households reached is labelled by store, never unique",
+          "Households reached, by store" in by_key["report:delivery_recap"]
+          and "unique households" not in everything.lower())
+    took = by_key["report:takeaways"]
+    check("with no next steps the takeaways slide carries the takeaways alone",
+          "{{WHATS_NEXT" not in took and "WHAT'S NEXT" not in took, took[:200])
+    store_text = next(t for k, t in zip(keys, texts) if k == gs.STORE_KEY and "Southside" in t)
+    check("a store with two campaigns gets a campaign table of exact figures only",
+          "YOUR CAMPAIGNS" in store_text and "Campaign | Impressions | Attr. rate" in store_text,
+          store_text[:500])
+    one = next(t for k, t in zip(keys, texts) if k == gs.STORE_KEY and "North Ford" in t)
+    check("a store with one campaign gets the labelled lines", "YOUR CAMPAIGN\n" in one + "\n"
+          and "YOUR CAMPAIGNS" not in one, one[:300])
+    check("every store page closes on a takeaway",
+          all("TAKEAWAY" in t for k, t in zip(keys, texts) if k == gs.STORE_KEY))
+    site = by_key[gs.SITE_KEY]
+    check("the group's own site has a page with views and no sold figure",
+          GROUP_SITE in site and "sold" not in site.lower(), site[:300])
     out2 = TMP / "group_next.pptx"
     gs.build_group_deck(str(TEMPLATE), g, ATTRIBUTION, None, str(out2),
-                        whats_next=["Refresh creative in January"])
-    prs2 = Presentation(str(out2))
-    keys2 = [slide_map.notes_key(s) for s in prs2.slides]
+                        whats_next=story.whats_next(["Refresh creative in January"],
+                                                    polk_planned=True, campaign_month=1),
+                        takeaways={g.stores[0].store_id: "QA-TEST edited takeaway."})
+    keys2, texts2 = _deck_text(out2)
     check("no delivery export: no delivery slide", "report:delivery_recap" not in keys2)
-    took = text_of(prs2.slides[keys2.index("report:takeaways")])
+    took = texts2[keys2.index("report:takeaways")]
     check("typed next steps appear", "Refresh creative in January" in took)
+    check("... with the Polk line when Polk is planned", "30-day window" in took)
+    check("... and the ZIP tier line in months one and two", "A tier" in took)
+    check("a rep's edited takeaway is the one on the store's page",
+          any("QA-TEST edited takeaway." in t for t in texts2))
 
 
 def analyst_facts(skip=("Harbor Volvo", "Summit Buick")):
@@ -628,14 +661,262 @@ def check_sold_vehicles():
             if shape.has_table and slide_map.notes_key(slide) == gs.SCOREBOARD_KEY:
                 rows += [[c.text_frame.text for c in r.cells] for r in shape.table.rows]
     header = rows[0]
-    check("the scoreboard gains Viewed Vehicles Sold and Look-to-Book",
-          header[-2:] == ["Viewed Vehicles Sold", "Look-to-Book new / used"], header)
+    check("the scoreboard gains Viewed vehicles sold and % sold",
+          header[-3:-1] == ["Viewed vehicles sold", "% sold"], header)
     harbor_row = next(r for r in rows if "Harbor Volvo" in r[0])
     check("an unscanned store shows a dash, never zero",
-          harbor_row[-2:] == [gr.NO_VALUE, gr.NO_VALUE], harbor_row)
+          harbor_row[-3:-1] == [gr.NO_VALUE, gr.NO_VALUE], harbor_row)
     north = next(r for r in rows if "North Ford" in r[0])
-    check("a scanned store shows sold of viewed and New / Used",
-          north[-2:] == ["40 of 100", "30.0% / 55.0%"], north)
+    check("a scanned store shows sold of viewed and its share",
+          north[-3:-1] == ["40 of 100", "40%"], north)
+
+
+def check_vehicle_rules():
+    print("\n== Vehicles: one VIN once, store sites only, a failed check ==")
+    import analyst_scan as scan
+
+    def vin(n):
+        return f"1HGTESTVH{n:08d}"
+
+    def page(domain, n, state, kind="U", model="QA Make Model", visits=1):
+        return [domain, vin(n) if n else "", state, kind, model, visits]
+
+    pages = [page("a.test", 1, "S", visits=9), page("a.test", 2, "A", "N"), page("a.test", 3, "S"),
+             page("a.test", 3, "S"),                       # a second URL for the same vehicle
+             page("b.test", 1, "A"), page("b.test", 4, "S", "N", "QA Make Other"),
+             page("b.test", 0, "S"), page("b.test", 0, "A"), page("b.test", 6, "E")]
+    pages += [page("group.test", n, "S") for n in (2, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)]
+    pages += [page("f.test", n, "S") for n in range(20, 30)]
+    pages += [page("other.test", 40, "S")]
+    view = scan.vehicle_view(pages, {"a.test": "A", "b.test": "B", "f.test": "F"},
+                             ["group.test"])
+    g = view["group"]
+    check("the group line counts each VIN once across store sites, and each no-VIN page",
+          g["viewed"] == 7, g)
+    check("a VIN still listed on any site is not sold; an unread page is never sold",
+          g["sold"] == 3 and g["unread"] == 1, g)
+    check("no-VIN pages are counted and said", g["no_vin"] == 2)
+    check("new and used follow the same rules",
+          (g["new_viewed"], g["new_sold"], g["used_viewed"], g["used_sold"]) == (2, 1, 5, 2), g)
+    a, b = view["stores"]["A"], view["stores"]["B"]
+    check("a store counts every VIN viewed on its own site, once",
+          (a["viewed"], a["sold"], b["viewed"], b["sold"]) == (3, 1, 5, 2), (a, b))
+    check("so store lines can add up to more than the group line",
+          view["store_sum"]["viewed"] == 8 > g["viewed"])
+    check("sold-by-model follows the same rules",
+          [(m["model"], m["viewed"], m["sold"]) for m in g["models"]]
+          == [("QA Make Model", 6, 2), ("QA Make Other", 1, 1)], g["models"])
+    check("the group site has vehicles viewed and no sold figure",
+          view["group_sites"]["group.test"] == {
+              "viewed": 12, "models": [{"model": "QA Make Model", "viewed": 12}]},
+          view["group_sites"])
+    check("the group site never makes a store's vehicle sold or takes its credit",
+          "group.test" in view["failed"] and a["viewed"] == 3)
+    check("a site where every vehicle page reads sold failed its check",
+          "f.test" in view["failed"] and "F" not in view["stores"], view["failed"])
+    check("a site that is neither a store's nor the group's is not counted",
+          all(vin(40) != p for p in ()) and g["viewed"] == 7)
+    grp = gr.build_group(ATTRIBUTION, DELIVERY, OTT)
+    first, second = grp.stores[0], grp.stores[1]
+    view = scan.vehicle_view(
+        [page(first.sites[0], n, "S" if n % 2 else "A") for n in range(1, 13)]
+        + [page(second.sites[0], n, "S") for n in range(50, 62)]
+        + [page(grp.group_sites[0], n, "S") for n in range(70, 82)],
+        {d: s.store_id for s in grp.stores for d in s.sites}, grp.group_sites)
+    gr.attach_vehicles(grp, view, "2026-12-11")
+    check("attached to the group by store",
+          grp.analyst["by_store"][first.store_id]["sold"] == 6
+          and grp.analyst["totals"]["viewed"] == 12, grp.analyst["totals"])
+    check("a failed store site is one line on the review list",
+          sum(1 for c in grp.checks if c["kind"] == "scan_failed") == 1
+          and any(second.name in c["text"] for c in grp.checks if c["kind"] == "scan_failed"))
+    check("the group site carries views only", grp.analyst["group_site"]["viewed"] == 12
+          and "sold" not in grp.analyst["group_site"])
+
+
+def check_model_names():
+    print("\n== Model names ==")
+    import vehicle_models as vm
+    cases = {"Toyota 4RUNNER": "Toyota 4Runner", "KIA Telluride": "Kia Telluride",
+             "RAM 1500": "Ram 1500", "Hyundai Santa FE": "Hyundai Santa Fe",
+             "Acura MDX IN Richmond": "Acura MDX", "ford f150": "Ford F-150",
+             "Ford F 250": "Ford F-250 Super Duty", "Ford F-350": "Ford F-350 Super Duty",
+             "Ford F-250 Super Duty": "Ford F-250 Super Duty",
+             "Toyota RAV4, VA": "Toyota RAV4", "Honda CR-V": "Honda CR-V",
+             "Land Rover Land Rover Defender IN Richmond": "Land Rover Defender"}
+    for raw, want in cases.items():
+        check(f"{raw!r} reads {want!r}", vm.clean_model(raw) == want, vm.clean_model(raw))
+    check("a city tail the caller knows is stripped",
+          vm.clean_model("Toyota Camry Falls Church VA", ["Falls Church"]) == "Toyota Camry")
+    check("the make is dropped when every row shares it",
+          vm.drop_shared_make(["Toyota RAV4", "Toyota 4Runner"]) == ["RAV4", "4Runner"])
+    check("... and kept when they differ, or when the model would not read alone",
+          vm.drop_shared_make(["Ford F-150", "Toyota RAV4"]) == ["Ford F-150", "Toyota RAV4"]
+          and vm.drop_shared_make(["Ram 1500", "Ram 2500"]) == ["Ram 1500", "Ram 2500"])
+    check("a full-size pickup is recognized with or without its make",
+          vm.is_full_size_pickup("Ford F-150") and vm.is_full_size_pickup("Sierra 1500")
+          and vm.is_full_size_pickup("Ram 1500") and not vm.is_full_size_pickup("Toyota Tacoma"))
+
+
+def check_story(g):
+    print("\n== What the deck says: counts, scoreboard, findings, takeaways ==")
+    import group_story as story
+    import group_takeaways as gt
+    c = story.counts(g)
+    check("counts come from the built group",
+          c["stores"] == len(g.stores) and c["campaigns"] == len(g.campaigns)
+          and c["retargeting_campaigns"] == sum(1 for x in g.campaigns if x.retargeting))
+    lines = [{"campaign": f"QA - {adv('North Ford')} - line {i} - RFPID - 900101",
+              "start": date(2026, 11, 1), "end": date(2026, 11, 30), "booked": 500000,
+              "delivered": 250000} for i in (1, 2)]
+    twice = gr.build_group(ATTRIBUTION, SimpleNamespace(booked_lines=lines), None)
+    north = twice.campaign_for_rfpid("RFPID-900101")
+    check("an RFPID with several delivery lines is booked once",
+          north.booked == 500000 and story.counts(twice)["booked"] == 500000, north.booked)
+    board = story.scoreboard(g)
+    rows = board["rows"]
+    rated = [r["rate"] for r in rows if r["rate"] is not None]
+    check("one scoreboard row per store, best attributed rate first",
+          len(rows) == len(g.stores) and rated == sorted(rated, reverse=True))
+    import statistics
+    check("the median is the stores' median", board["median"]["rate"] == statistics.median(rated))
+    check("every store has a standout line or none, never a guess about another store",
+          set(board["standouts"]) == {s.store_id for s in g.stores}
+          and board["standouts"][rows[0]["store"].store_id].startswith("Highest attributed rate"),
+          board["standouts"][rows[0]["store"].store_id])
+    south = next(r for r in rows if "Southside" in r["name"])
+    facts = story.store_facts(g, south, board["median"]["rate"])
+    check("a two-campaign store's campaigns carry impressions and rate only, nothing prorated",
+          len(facts["campaigns"]) == 2
+          and all(set(x) == {"label", "impressions", "rate"} for x in facts["campaigns"]),
+          facts["campaigns"])
+    check("its visitors are the store's own, exact",
+          south["visitors"] == sum(x.visitors_own for x in south["store"].campaigns
+                                   if x.rate is not None))
+    items = story.findings(g, rows)
+    check("up to four findings, each computed", len(items) <= 4
+          and all(h and d for h, d in items), items)
+    text = " ".join(h + " " + d for h, d in
+                    story.what_ran(g, DELIVERY) + story.what_it_did(g, DELIVERY)
+                    + story.takeaways(g, DELIVERY) + items)
+    check("no pacing, daypart, publisher or ZIP advice, and nothing 'shopped' or 'unique'",
+          not any(w in text.lower() for w in ("pacing", "daypart", "publisher", "zip",
+                                               "shopped", "unique households", "missed")), text)
+    check("what's next: the rep's lines, then Polk and the ZIP tiers when they apply",
+          story.whats_next(["One"], True, 2) == ["One", story.POLK_NEXT, story.ZIP_TIER_NEXT]
+          and story.whats_next([], False, 3) == [])
+    flags = story.household_checks(g, [
+        {**rows[0], "ads_per_household": 40.0}, {**rows[1], "ads_per_household": 10.0},
+        {**rows[2], "ads_per_household": 10.0}, {**rows[3], "ads_per_household": 4.0}])
+    check("a store far from the group's ads per visiting household is on the review list",
+          [f["subject"] for f in flags] == [rows[0]["name"], rows[3]["name"]], flags)
+
+    # Store takeaways: one call, each checked against its own store's facts.
+    by_store = {r["store"].store_id: story.store_facts(g, r, board["median"]["rate"])
+                for r in rows[:3]}
+    ids = list(by_store)
+    f0 = by_store[ids[0]]
+    good = (f"{f0['impressions']:,} impressions reached your audience, and "
+            f"{story._pct(f0['rate'])} of your ads were followed by a site visit.")
+
+    def numbers(texts, payload):
+        import re
+        def found(blob):
+            return {t.rstrip(".").replace(",", "") for t in re.findall(r"\d[\d,.]*%?", blob)}
+        allowed = found(str(payload))
+        return [("takeaway", t) for _label, text in texts for t in sorted(found(text) - allowed)]
+
+    calls = []
+
+    def call(prompt):
+        calls.append(prompt)
+        return {"takeaways": {ids[0]: good, ids[1]: "987,654 households shopped your site.",
+                              ids[2]: "Your audience shopped the lot."}}, None
+
+    texts, rejected, error = gt.draft(G, "November 2026", by_store, call_json=call,
+                                      number_check=numbers)
+    check("one model call for the whole group", len(calls) == 1
+          and all(f["name"] in calls[0] for f in by_store.values()))
+    check("a takeaway that passes is used", texts[ids[0]] == good, texts[ids[0]])
+    check("a figure not in the store's facts falls back to the code-built sentence",
+          texts[ids[1]] == story.store_takeaway(by_store[ids[1]])
+          and any("987654" in why for why in rejected[ids[1]]), rejected.get(ids[1]))
+    check("wording the report never uses falls back too",
+          texts[ids[2]] == story.store_takeaway(by_store[ids[2]]) and ids[2] in rejected)
+    none, _r, _e = gt.draft(G, "November 2026", by_store)
+    check("with no model call every store gets its code-built sentence",
+          none == {sid: story.store_takeaway(f) for sid, f in by_store.items()})
+    failed, _r, err = gt.draft(G, "November 2026", by_store,
+                               call_json=lambda p: (None, "no response"))
+    check("a failed call falls back for every store", failed == none and err == "no response")
+
+
+def check_sports_and_zips():
+    print("\n== Live sports and ZIP codes ==")
+    import group_story as story
+    import group_zip_map as gz
+
+    def event(day, name, package, n, network="QA Net"):
+        return SimpleNamespace(day=date(2026, 11, day), league="", network=network, event=name,
+                               delivered_impressions=n, completed_impressions=n - 1, vcr=0.99,
+                               rfpid="RFPID-900201" if "NFL" in package else "RFPID-900202",
+                               package=package)
+
+    def block(events):
+        import attribution_import
+        return SimpleNamespace(live_sports=SimpleNamespace(
+            delivered_impressions=sum(e.delivered_impressions for e in events), vcr=0.99,
+            events=events, by_network=[("QA Net", sum(e.delivered_impressions for e in events))],
+            markets=[("Washington, D.C.", 1)], flight_goal=999999,
+            games=lambda: attribution_import.aggregate_games(events)))
+
+    named = block([event(9, "QA Home at QA Away", "LIVE NFL REGULAR SEASON", 600),
+                   event(14, "QA State at QA Tech", "LIVE NCAAF REGULAR SEASON", 400)])
+    facts = story.sports(named)
+    check("live sports: impressions, completion, packages, networks, game days, named games",
+          facts["impressions"] == 1000 and [p["package"] for p in facts["packages"]]
+          == ["NFL", "College football"] and facts["networks"][0]["share"] == 1.0
+          and len(facts["days"]) == 2 and facts["games"] == ["QA Home at QA Away",
+                                                             "QA State at QA Tech"], facts)
+    check("... never delivered against goal", "goal" not in str(facts).lower())
+    check("... the market in a client's words", facts["market"] == "Washington, DC")
+    unnamed = story.sports(block([event(9, "", "LIVE NFL REGULAR SEASON", 600)]))
+    check("no game names: packages and networks only", unnamed["games"] == []
+          and unnamed["packages"][0]["games"] == 0)
+    check("no live sports block: no slide", story.sports(SimpleNamespace(live_sports=None)) is None)
+    att = SimpleNamespace(
+        delivered_impressions=1000, attributed_impressions=40, attributed_rate=0.04,
+        attributed_unique_visitors=12,
+        rfpid_breakdown=[{"rfpid": "RFPID-900201", "delivered_impressions": 600,
+                          "attributed_impressions": 30},
+                         {"rfpid": "RFPID-900202", "delivered_impressions": 400,
+                          "attributed_impressions": 10}],
+        by_url={f"https://www.{GROUP_SITE}/used/2025/make/model/1HGTESTVH00000001": 7,
+                f"https://www.{GROUP_SITE}/": 3},
+        by_recency={"00 - 03 DAYS": 30, "04 - 07 DAYS": 20, "08 - 11 DAYS": 50})
+    with_att = story.sports(named, att)["attribution"]
+    check("a live sports attribution export adds its headline figures",
+          (with_att["rate"], with_att["visitors"], with_att["attributed"]) == (0.04, 12, 40))
+    check("... the rate by package",
+          {p["package"]: round(p["rate"], 3) for p in with_att["by_package"]}
+          == {"NFL": 0.05, "College football": 0.025}, with_att["by_package"])
+    check("... where sports viewers went",
+          with_att["page_rows"][0] == {"label": "Vehicle pages", "views": 7, "share": 0.7}
+          and with_att["page_total"] == 10, with_att["page_rows"])
+    check("... and recency as a share only", with_att["week_share"] == 0.5)
+
+    def zips(rows):
+        return SimpleNamespace(by_zip=[SimpleNamespace(
+            label=z, delivered_impressions=d, attributed_impressions=a) for z, d, a in rows])
+
+    rows = [(f"2{i:04d}", 3000, 60) for i in range(1, 13)]
+    rows += [("20999", 5000, 1500), ("20998", 400, 300)]
+    flags = gz.outlier_checks(zips(rows))
+    check("a ZIP far above the rest on real volume is on the review list",
+          [f["subject"] for f in flags] == ["20999"], flags)
+    check("a small ZIP is never rated", all(r["zip"] != "20998" for r in gz._rated(gz.zip_rows(
+        zips(rows)))))
+    check("too little to map: no slide", gz.group_map(zips(rows[:3])) is None)
 
 
 def check_page():
@@ -702,6 +983,10 @@ def main():
     check_profile_matching(g)
     check_deck(g)
     check_sold_vehicles()
+    check_vehicle_rules()
+    check_model_names()
+    check_story(g)
+    check_sports_and_zips()
     check_page()
     print()
     if failures:

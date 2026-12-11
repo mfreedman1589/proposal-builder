@@ -1150,3 +1150,16 @@ Guards: `tests/test_merged_lines.py`, `tests/test_avails_pdf_wrapped.py`.
 - **The scan panel** showed only the group line. It now lists every site under it: vehicles viewed and sold (the site's own block of the facts, so the rows add up to the group line) and vehicle pages the scan could not read. A blocked site has no sold figure and a site with no vehicle pages has neither, never a zero. "Check site sizes" belongs to the blocked-site estimate and appears only when a site blocked the scan and its inventory size is not known.
 
 Guards: `tests/test_group_report.py` `check_renamed_advertiser`, `tests/test_analyst_scan.py`.
+
+### Group reports: the rebuilt deck, vehicles by VIN, one takeaway call (2026-12-11, Matt)
+
+Matt rebuilt a group report by hand and that deck became the model. What changed and why:
+
+- **Vehicles are counted by the report's rules, not the engine's.** The stored scan read 6,386 vehicle pages and reported 4,962 viewed: 841 were second URLs for a VIN on the same site, 920 the same VIN on another site, and 338 pages showed no VIN (each its own vehicle). The engine credited a shared VIN to whichever site's copy drew the most visits, so 535 store vehicles sat on the group site's line; and the group site read sold on all 1,745 of its vehicle pages (out-of-stock overlays and redirects), a failed check that produced a 71% "sold" figure. `analyst_scan.vehicle_view` now counts the group line across store sites only with each VIN once (1,388 of 4,140 on that data), lets each store count every VIN viewed on its own site (rows sum to 1,390 of 4,148, footnoted), keeps "available if any site still lists it", gives a group site views only, and treats a site where every vehicle page reads sold as a failed check. The scan stores its vehicle pages with the result so the figures cannot drift from what was read; an older result is rebuilt from the page cache or says a rescan is needed.
+- **An uploaded Analyst facts file is not used in a group report.** It has no VIN-level detail, so none of the above can be applied to it.
+- **Model names are cleaned in this repo** (`vehicle_models.py`), not in the engine, because the engine is shared with the Analyst app.
+- **Nothing prorated in the deck.** Where one advertiser name covers two RFPIDs, the export splits impressions and attributed impressions by RFPID but not store-site visits or visitors; the deck shows each campaign's impressions and attributed rate and keeps visitors at the store.
+- **Code computes, one model call words.** Scoreboard standouts and the group findings are computed (a fixed set of finding types). Store takeaways are one model call for the whole group, each checked by the report's number checker against that store's own facts plus a wording list, with the code-built sentence as the fallback. Known limit, same as the attribution narrative: the checker traces figures, not meaning.
+- **"A larger share of used than new sold"** is how the deck says it; "faster" stays out, as on the High-Engagement slide.
+- **ZIP cautions are for the rep.** The deck's ZIP map never cautions about concentration; a ZIP far above the rest on real volume is a review line, so it is checked before the map goes out. A store's own ZIP page needs that store's own export: the group export's ZIP tab cannot be split across stores whose ZIP lists overlap.
+

@@ -245,11 +245,67 @@ def _store_table(result):
         st.caption("Every vehicle page on every site was checked.")
 
 
-def render(by_url, period_end, *, uploaded=None, report_id="Report"):
+def _group_view(key, rows, result, group, hooks):
+    """The report's own vehicle figures for a group (analyst_scan.
+    vehicle_view), or None when the stored scan's pages are gone and a
+    rescan is needed. Cached for the stored result."""
+    cache_key = f"scan_view_{key[:12]}"
+    stamp = (result.get("finished_at"), tuple(sorted(group["store_sites"].items())),
+             tuple(group["group_sites"]))
+    cached = st.session_state.get(cache_key)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    pages = scan.result_pages(result, rows, hooks.get("load_pages"))
+    view = (scan.vehicle_view(pages, group["store_sites"], group["group_sites"])
+            if pages is not None else None)
+    st.session_state[cache_key] = (stamp, view)
+    return view
+
+
+def _group_table(view, group, result):
+    """The deduped group line, then every store by the same rules as the
+    deck: each store counts every vehicle viewed on its own site."""
+    g = view["group"]
+    st.markdown(f"**Scan finished.** Of the {g['viewed']:,} vehicles viewed on store sites "
+                f"(each vehicle counted once), {g['sold']:,} have since sold.")
+    names = group.get("names") or {}
+    rows = [{"Store": names.get(sid, sid), "Viewed": f["viewed"], "Sold": f["sold"],
+             "New viewed": f["new_viewed"], "New sold": f["new_sold"],
+             "Used viewed": f["used_viewed"], "Used sold": f["used_sold"],
+             "Pages not checked": f["unread"]}
+            for sid, f in view["stores"].items()]
+    rows.sort(key=lambda r: -r["Viewed"])
+    frame = pd.DataFrame(rows)
+    if not frame.empty and not frame["Pages not checked"].any():
+        frame = frame.drop(columns=["Pages not checked"])
+    if not frame.empty:
+        st.dataframe(frame, hide_index=True, use_container_width=True)
+    notes = []
+    extra = view["store_sum"]["viewed"] - g["viewed"]
+    if extra > 0:
+        notes.append(f"Store rows add up to {extra:,} more than the group line: a vehicle "
+                     f"viewed on two stores' sites is counted at each.")
+    for domain, site in (view.get("group_sites") or {}).items():
+        notes.append(f"{domain} is the group's own site: {site['viewed']:,} vehicles viewed, "
+                     f"and no sold figure.")
+    failed = [d for d in view.get("failed") or [] if d not in (view.get("group_sites") or {})]
+    if failed:
+        notes.append(f"Every vehicle page on {', '.join(failed)} read as sold, so that check "
+                     f"is treated as failed and the site shows no sold figure.")
+    if notes:
+        st.caption(" ".join(notes))
+
+
+def render(by_url, period_end, *, uploaded=None, report_id="Report", group=None):
     """Render the panel and return the scan's parsed facts (the dict an
     uploaded Analyst file parses to), or None when there is no finished
-    scan or an uploaded file is in use."""
-    if uploaded or not enabled():
+    scan or an uploaded file is in use.
+
+    `group` ({"store_sites": {domain: store id}, "group_sites": [domain],
+    "names": {store id: name}}) switches the panel to a group report's own
+    rules; it then returns {"view", "scanned_on"} (or None), and an uploaded
+    Analyst file is not used."""
+    if (uploaded and group is None) or not enabled():
         return None
     if not by_url or not isinstance(period_end, date):
         return None
@@ -283,6 +339,17 @@ def render(by_url, period_end, *, uploaded=None, report_id="Report"):
         st.caption(note)
     if status == "running":
         _running(key)
+    elif status == "done" and result and result.get("facts") and group is not None:
+        if uploaded:
+            st.caption("A group report uses this scan, not the uploaded Auto-Sales Analyst "
+                       "file: the file has no vehicle-level detail to count each vehicle once.")
+        view = _group_view(key, rows, result, group, hooks)
+        if view is None:
+            st.markdown("**Rescan needed.** This scan was stored without its vehicle pages, "
+                        "so the group's figures can't be recomputed. \"Scan again\" rebuilds "
+                        "them.")
+        else:
+            _group_table(view, group, result)
     elif status == "done" and result and result.get("facts"):
         st.markdown(_summary(result))
         _store_table(result)
@@ -313,6 +380,10 @@ def render(by_url, period_end, *, uploaded=None, report_id="Report"):
 
     if not (result and result.get("facts")):
         return None
+    if group is not None:
+        view = _group_view(key, rows, result, group, hooks) if status == "done" else None
+        return ({"view": view, "scanned_on": str(result.get("finished_at") or "")[:10]}
+                if view else None)
     parsed_key = f"scan_parsed_{key[:12]}"
     cached = st.session_state.get(parsed_key)
     if not cached or cached[0] != result.get("finished_at"):

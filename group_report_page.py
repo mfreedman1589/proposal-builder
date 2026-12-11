@@ -9,6 +9,8 @@ the optional "Stores and sites" panel, the rep's review list and Generate.
 Nothing here blocks Generate: an unanswered guess keeps its guess and goes
 on the review list.
 """
+import hashlib
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -18,13 +20,18 @@ import streamlit as st
 
 import analyst_scan_page
 import app_shell
+import attribution_import
 import db
 import group_report as gr
 import group_report_slides
 import group_roster_import
+import group_story as gs
+import group_takeaways
+import group_zip_map
 from catalog_shared import PPTX_MIME
 
 FLAG_ENV = "GROUP_REPORTS"
+TAKEAWAYS_LIVE_ENV = "PROPOSAL_BUILDER_GROUP_TAKEAWAYS_LIVE"   # test mode: allow the model call
 
 
 def group_reports_enabled():
@@ -92,8 +99,50 @@ def _apply_edits(profile, edited, group_sites_text, group_name):
     return out
 
 
+def _campaign_month(profile, period_end):
+    """(month number, first month "YYYY-MM"): how far into the campaign this
+    report is, from the first month the profile has seen."""
+    this = f"{period_end.year}-{period_end.month:02d}" if period_end else ""
+    first = profile.get("first_month") or this
+    if not (first and this):
+        return 1, first
+    fy, fm = (int(x) for x in first.split("-"))
+    return max(1, (period_end.year - fy) * 12 + period_end.month - fm + 1), first
+
+
+def _store_exports(uploads, save_upload, group):
+    """{store_id: parsed attribution export} for the optional per-store
+    exports, each matched to its store by RFPID, else by advertiser name."""
+    out, unmatched = {}, []
+    for upload in uploads or []:
+        target, sig = save_upload(upload)
+        cache = st.session_state.setdefault("group_store_exports", {})
+        if sig not in cache:
+            try:
+                cache[sig] = attribution_import.parse_attribution_export(str(target))
+            except Exception as exc:                                      # noqa: BLE001
+                print(f"[group_report] store export not read: {exc!r}")
+                cache[sig] = None
+        export = cache[sig]
+        if export is None:
+            unmatched.append(upload.name)
+            continue
+        campaign = next((c for r in gr.rfpids_in(getattr(export, "rfpid", "")) or []
+                         for c in [group.campaign_for_rfpid(r)] if c), None)
+        if campaign is None:
+            wanted = gr._norm(getattr(export, "client_name", ""))
+            campaign = next((c for c in group.campaigns if wanted and wanted == gr._norm(c.advertiser)),
+                            None)
+        if campaign is None or not campaign.store_id:
+            unmatched.append(upload.name)
+        else:
+            out[campaign.store_id] = export
+    return out, unmatched
+
+
 def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mode_upload,
-           signature, analyst=None):
+           signature, analyst=None, sports_attribution=None, call_json=None,
+           number_check=None):
     """Render group mode. Returns True when the group report owns the rest
     of the page (the caller stops), False when the normal report carries on.
 
@@ -182,6 +231,8 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
             help="A site that belongs to the whole group, not one store. Leave blank if the "
                  "group has none.")
         working = _apply_edits(proposed.profile, edited, group_sites_text, group_name)
+        working.setdefault("first_month", _campaign_month(
+            working, proposed.period[1] or attribution.flight_end)[1])
         if st.button("Save these stores for next time", key=f"group_save_{signature[:12]}"):
             ok, error = db.save_group_profile(gr.confirm_profile(working),
                                               updated_by=st.session_state.get("user_name"))
@@ -201,24 +252,23 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
         {"kind": "guess:" + q["kind"], "subject": q.get("domain") or q.get("advertiser", ""),
          "text": "Assumed: " + q["text"]} for q in questions]
 
-    # Sold-vehicle figures: an uploaded Auto-Sales Analyst facts file, else the
-    # built-in scan's; used only when the period overlaps the report's.
+    # Sold-vehicle figures: the built-in scan, by the report's own rules (store
+    # sites only, each vehicle once; the group site never has a sold figure).
+    # An uploaded Auto-Sales Analyst file is not used in a group report.
+    period_end = group.period[1] or attribution.flight_end
     scanned = analyst_scan_page.render(
-        getattr(attribution, "by_url", None), group.period[1] or attribution.flight_end,
-        uploaded=analyst, report_id=group.name or "Group report")
-    analyst = analyst or scanned
-    if analyst:
-        import analyst_import
-        if analyst_import.periods_overlap(analyst, *group.period):
-            gr.attach_analyst(group, analyst)
-        else:
-            group.checks.append({
-                "kind": "analyst_period", "subject": "",
-                "text": "The Auto-Sales Analyst file covers a different period than this "
-                        "report, so its sold-vehicle figures are left out."})
+        getattr(attribution, "by_url", None), period_end, uploaded=analyst,
+        report_id=group.name or "Group report",
+        group={"store_sites": {d: s.store_id for s in group.stores for d in s.sites},
+               "group_sites": list(group.group_sites),
+               "names": {s.store_id: s.name for s in group.stores}})
+    if scanned:
+        gr.attach_vehicles(group, scanned["view"], scanned["scanned_on"])
+    group.checks += gs.household_checks(group) + group_zip_map.outlier_checks(attribution)
 
+    c = gs.counts(group)
     st.markdown(app_shell.md_dollars(
-        f"**{len(group.stores)} stores, {len(group.campaigns)} campaigns.** "
+        f"**{c['stores']} stores, {c['campaigns']} campaigns.** "
         f"{group.totals['impressions']:,} impressions, "
         f"{group.totals['rate'] * 100:.2f}% attributed rate."))
 
@@ -229,9 +279,78 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
             st.markdown(app_shell.md_dollars(f"- {check['text']}"))
         st.caption("For you only. None of this appears in the deck.")
 
+    month_default, first_month = _campaign_month(working, period_end)
+    working["first_month"] = first_month
+    left, right = st.columns(2)
+    with left:
+        campaign_month = st.number_input(
+            "Month of the campaign", min_value=1, value=month_default, step=1,
+            key=f"group_month_{signature[:12]}",
+            help="In months one and two the deck says ZIP code tiers come at month three.")
+    with right:
+        polk = st.checkbox("Polk sales matching is planned",
+                           value=bool(working.get("polk_planned")),
+                           key=f"group_polk_{signature[:12]}",
+                           help="Adds a line to What's next: sales matching follows in a later "
+                                "report, because Polk uses a 30-day sales window.")
+    store_uploads = st.file_uploader(
+        "Each store's own attribution export (optional)", type=["xlsx"],
+        accept_multiple_files=True, key=f"group_store_exports_{signature[:12]}",
+        help="Only a store's own export can map its ZIP codes: the group export's ZIP tab "
+             "can't be split across stores whose ZIP lists overlap.")
+    store_exports, unmatched = _store_exports(store_uploads, save_upload, group)
+    store_zip_pages = False
+    if store_exports:
+        store_zip_pages = st.checkbox(
+            f"Add a \"Where it's working\" page for {len(store_exports)} "
+            f"store{'s' if len(store_exports) != 1 else ''}", value=False,
+            key=f"group_store_zips_{signature[:12]}")
+    if unmatched:
+        st.caption("Not matched to a store, so not used: " + ", ".join(unmatched) + ".")
+
     whats_next = st.text_area("Next steps (one per line, optional)",
                               key=f"group_next_{signature[:12]}",
-                              help="Left blank, the deck closes on the takeaways alone.")
+                              help="Left blank, the deck closes on the takeaways and any "
+                                   "standing lines above.")
+
+    facts_by_store = group_report_slides.store_facts_for(group)
+    names = {sid: f["name"] for sid, f in facts_by_store.items()}
+    take_key = f"group_takeaways_{signature[:12]}"
+    facts_stamp = hashlib.sha1(json.dumps(
+        {sid: group_takeaways.payload(f) for sid, f in facts_by_store.items()},
+        sort_keys=True, default=str).encode()).hexdigest()
+    live = call_json is not None and (
+        not app_shell.test_mode_active() or os.environ.get(TAKEAWAYS_LIVE_ENV) == "1")
+
+    def draft_now():
+        texts, rejected, error = group_takeaways.draft(
+            group.name, group_report_slides.month_label(group), facts_by_store,
+            call_json=call_json if live else None, number_check=number_check)
+        for sid, why in rejected.items():
+            print(f"[group_report] takeaway for {names.get(sid)} set aside: {'; '.join(why)}")
+        if error:
+            print(f"[group_report] takeaway draft failed: {error}")
+        st.session_state[take_key] = {"stamp": facts_stamp, "texts": texts}
+        return texts
+
+    stored = st.session_state.get(take_key)
+    current = stored["texts"] if stored and stored.get("stamp") == facts_stamp else None
+    with st.expander("Store takeaways (optional)", expanded=False):
+        st.caption("One or two sentences close each store's page. They are written when you "
+                   "generate the report; write them now to read or edit them first.")
+        if st.button("Write the store takeaways" if current is None else "Write them again",
+                     key=f"group_take_go_{signature[:12]}"):
+            current = draft_now()
+        if current is not None:
+            edited_takes = st.data_editor(
+                pd.DataFrame([{"Store": names[sid], "Takeaway": current.get(sid, ""), "_id": sid}
+                              for sid in facts_by_store]),
+                key=f"group_take_edit_{signature[:12]}_{facts_stamp[:8]}", hide_index=True,
+                use_container_width=True,
+                column_config={"_id": None, "Store": st.column_config.TextColumn(disabled=True),
+                               "Takeaway": st.column_config.TextColumn(width="large")})
+            current = {row["_id"]: str(row.get("Takeaway") or "").strip()
+                       for row in edited_takes.to_dict("records")}
 
     state_key = "group_generated"
     if st.button("Generate group report", type="primary", key=f"group_generate_{signature[:12]}"):
@@ -245,10 +364,26 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
             out_dir = db.scratch_dir("group_reports")
             out_path = Path(out_dir) / f"{safe}_group_report_{datetime.now():%Y%m%d_%H%M%S}.pptx"
             try:
+                takeaways = current if current is not None else draft_now()
+                store_zip = {s["id"]: s.get("zip") for s in working["stores"]}
+                site_words = (f"a {group.name.split()[0]} site" if group.name else "a site")
+                extras = {
+                    "sports": gs.sports(delivery, sports_attribution),
+                    "zip_map": group_zip_map.group_map(
+                        attribution, [z for z in store_zip.values() if z],
+                        campaign_month=int(campaign_month), site_words=site_words),
+                    "store_zips": ({sid: page for sid, page in (
+                        (sid, group_zip_map.store_page(export, store_zip.get(sid)))
+                        for sid, export in store_exports.items()) if page}
+                        if store_zip_pages else {}),
+                }
                 warnings = group_report_slides.build_group_deck(
                     template_path, group, attribution, delivery, str(out_path),
                     report_title=report_title,
-                    whats_next=[line for line in (whats_next or "").splitlines() if line.strip()])
+                    whats_next=gs.whats_next((whats_next or "").splitlines(), polk_planned=polk,
+                                             campaign_month=int(campaign_month)),
+                    takeaways={sid: text for sid, text in takeaways.items() if text},
+                    extras=extras)
             except Exception as exc:                                      # noqa: BLE001
                 st.error("The group report couldn't be built. Use \"Report an issue\" so it "
                          "can be looked at.")

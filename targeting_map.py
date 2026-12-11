@@ -1714,7 +1714,8 @@ def _choropleth_legend_labels(thresholds, value_format):
 def render_choropleth(zip_values, width_px=900, height_px=560,
                       background=(255, 255, 255), dark=False,
                       legend_title="Attributed rate", value_format=None,
-                      targeted_zips=None):
+                      targeted_zips=None, thresholds=None, plain_zips=None, markers=None,
+                      legend=True):
     """A choropleth PNG of `zip_values` -- {zip: numeric value} -- with each
     zip's real ZCTA AREA shaded by quantile bin.
 
@@ -1763,6 +1764,15 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
     no resolved zips (avails_mode off, or no avails import ever ran) must
     degrade to the ordinary visitor-only map, never a crash or an empty
     second series.
+
+    Four more optional arguments, for a map drawn as one panel of several
+    (the group report's ZIP map); each left at its default reproduces the
+    exact PNG this function always produced. `thresholds` are the bin edges
+    to use instead of this call's own quantiles, so every panel shades on
+    one scale. `plain_zips` are ZIP codes drawn as unshaded land with an
+    outline (too little volume to rate) and kept in frame. `markers` is
+    [(lat, lon)], drawn as ringed dots over the fills (store locations).
+    `legend=False` leaves the key off and gives the map the full width.
     """
     points = geo_resolver._data()["zip_points"]
     plotted = {}
@@ -1774,7 +1784,7 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
         return None, []
 
     value_format = value_format or (lambda v: f"{v * 100:.2f}%")
-    thresholds = quantile_thresholds(plotted.values())
+    thresholds = list(thresholds) if thresholds else quantile_thresholds(plotted.values())
     palette = _DARK_PALETTE if dark else _LIGHT_PALETTE
     legend_font = _legend_font()
 
@@ -1813,6 +1823,8 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
             extra_rings, _extra_missing = zcta_rings_for(sorted(extra_needed))
             rings_by_zip.update(extra_rings)
     targeted_drawn = {code for code in targeted_codes if code in rings_by_zip}
+    plain_codes = {str(z).strip().zfill(5) for z in (plain_zips or ())} - set(plotted)
+    plain_rings = zcta_rings_for(sorted(plain_codes))[0] if plain_codes else {}
 
     # Framed on the POLYGONS, not the centroids -- a zip's area reaches
     # past its own centroid, and fitting to points alone clips the border
@@ -1832,6 +1844,11 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
             for x, y in ring:
                 lons.append(x)
                 lats.append(y)
+    for rings in plain_rings.values():
+        for ring in rings:
+            for x, y in ring:
+                lons.append(x)
+                lats.append(y)
 
     legend_labels = _choropleth_legend_labels(thresholds, value_format)
     extra_legend_labels = [_TARGETED_LEGEND_LABEL] if targeted_drawn else []
@@ -1839,7 +1856,7 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
         [_text_width(legend_font, legend_title)]
         + [_text_width(legend_font, label) for label in legend_labels]
         + [_text_width(legend_font, label) for label in extra_legend_labels])
-    map_w = max(_MIN_MAP_WIDTH, width_px - int(legend_w))
+    map_w = max(_MIN_MAP_WIDTH, width_px - int(legend_w)) if legend else width_px
 
     mode = "RGBA" if dark else "RGB"
     img = Image.new(mode, (width_px, height_px), (0, 0, 0, 0) if dark else background)
@@ -1864,6 +1881,10 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
             pixels = [project(lat, lon) for lon, lat in ring]
             if len(pixels) >= 3:
                 draw.polygon(pixels, fill=_CHOROPLETH_GROUND)
+
+    # Unrated ZIP codes: land with an outline, no fill of their own.
+    for rings in plain_rings.values():
+        _draw_rings(draw, project, rings, palette["county_outline"][:3], width=1)
 
     # Then the data fills, then everything else over them.
     for code, value in plotted.items():
@@ -1918,11 +1939,19 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
     # outline was actually drawn (`targeted_drawn`, resolved above from
     # real polygons) -- never merely because `targeted_zips` was passed,
     # per this function's own "never claim a layer it didn't draw" rule.
+    for lat, lon in markers or ():
+        x, y = project(lat, lon)
+        if 0 <= x <= map_w and 0 <= y <= height_px:
+            r = DOT_RADIUS + 4
+            draw.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255), outline=(0, 9, 70),
+                         width=3)
+            draw.ellipse([x - 2, y - 2, x + 2, y + 2], fill=(0, 9, 70))
     extra_entries = [(_TARGETED_LEGEND_LABEL, TARGETED_OUTLINE_COLOR)] if targeted_drawn else None
-    _draw_choropleth_legend(draw, map_w, legend_labels, legend_title, palette, legend_font,
-                           height=height_px,
-                           background=(0, 0, 0, 0) if dark else background,
-                           extra_entries=extra_entries)
+    if legend:
+        _draw_choropleth_legend(draw, map_w, legend_labels, legend_title, palette, legend_font,
+                               height=height_px,
+                               background=(0, 0, 0, 0) if dark else background,
+                               extra_entries=extra_entries)
 
     buf = BytesIO()
     img.save(buf, format="PNG")

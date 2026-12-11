@@ -21847,7 +21847,13 @@ def render_group_report_mode(attribution):
         attribution, delivery, ott, template_path_fn=template_path, save_upload=save_upload,
         test_mode_upload=test_mode_upload,
         signature=_file_digest(st.session_state["attr_attribution_path"]),
-        analyst=st.session_state.get("attr_parsed_analyst"))
+        analyst=st.session_state.get("attr_parsed_analyst"),
+        sports_attribution=(
+            _cached_parse_sports_attribution(st.session_state["attr_sports_attribution_path"])
+            if st.session_state.get("attr_sports_attribution_path")
+            and st.session_state.get("attr_parsed_sports_attribution") else None),
+        call_json=lambda prompt: _call_claude_json(prompt, label="group_takeaways"),
+        number_check=_attr_draft_number_violations)
 
 
 def _attr_sports_only():

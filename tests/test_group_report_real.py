@@ -74,8 +74,39 @@ def main():
     check("live sports is impressions only",
           g.live_sports and g.live_sports["impressions"] == 168683
           and set(g.live_sports) == {"impressions", "package", "rfpids"})
-    check("the scoreboard is two slides, 10 + 9",
-          [len(p) for p in gr.scoreboard_pages(gr.scoreboard_rows(g))] == [10, 9])
+    import group_story as story
+    counts = story.counts(g)
+    check("counts from the data: 19 campaigns, retargeting on 17, at 17 stores",
+          (counts["campaigns"], counts["retargeting_campaigns"], counts["retargeting_stores"])
+          == (19, 17, 17), counts)
+    board = story.scoreboard(g)
+    check("the scoreboard is one slide, a row per store",
+          len(board["rows"]) == 18 and len(story.scoreboard_pages(board["rows"])) == 1)
+
+    print("\n== Sold vehicles, from the scan's stored pages ==")
+    pages_file = FIXTURES / "scan_pages_2026-11.json"
+    if not pages_file.exists():
+        print("  SKIP  scan_pages_2026-11.json not present")
+    else:
+        import json
+        import analyst_scan as scan
+        pages = json.loads(pages_file.read_text())
+        group_site = g.group_sites[0]
+        view = scan.vehicle_view(pages, {d: s.store_id for s in g.stores for d in s.sites},
+                                 g.group_sites)
+        check("store sites only, each VIN once: 1,388 of 4,140",
+              (view["group"]["sold"], view["group"]["viewed"]) == (1388, 4140), view["group"])
+        check("every vehicle page on the group site read sold, so its check failed",
+              view["failed"] == [group_site], view["failed"])
+        check("the group site shows vehicles viewed and no sold figure",
+              view["group_sites"][group_site]["viewed"] == 1716
+              and "sold" not in view["group_sites"][group_site])
+        check("store rows count a vehicle at each store it was viewed on: 1,390 of 4,148",
+              (view["store_sum"]["sold"], view["store_sum"]["viewed"]) == (1390, 4148),
+              view["store_sum"])
+        top = view["group"]["models"][0]
+        check("the top model sold is the F-150, 101 of 287",
+              (top["model"], top["sold"], top["viewed"]) == ("Ford F-150", 101, 287), top)
 
     print("\n== With the roster ==")
     rows, note = gri.parse_roster(str(paths["roster"]), month=date(2026, 11, 1),
@@ -105,8 +136,8 @@ def main():
         out = Path(tempfile.mkdtemp(prefix="group_real_")) / "group.pptx"
         gs.build_group_deck(str(TEMPLATE), g2, attribution, delivery, str(out))
         check("the deck is a sound package", not package_check.check_package(str(out)))
-        check("26 slides: 7 up front, 18 stores, the group site",
-              len(Presentation(str(out)).slides) == 26)
+        check("27 slides: 8 up front, 18 stores, the group site",
+              len(Presentation(str(out)).slides) == 27, len(Presentation(str(out)).slides))
     print()
     if failures:
         print(f"{len(failures)} FAILED:")

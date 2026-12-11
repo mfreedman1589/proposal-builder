@@ -1,37 +1,58 @@
 """The group report deck (group_report.py's `Group`, drawn).
 
 Built from the active report template with no template change: the cover,
-summary, delivery recap and takeaways are the template's own slides; the
-store scoreboard and the store pages are clones of the breakdown slide, as
-the wrap-up slides are (report_wrapup_slides.py), and the highlights slide
-is a clone of the takeaways slide.
+delivery recap and takeaways are the template's own slides; every other
+slide is a clone of the breakdown slide (as the wrap-up slides are,
+report_wrapup_slides.py) cleared to its title and subtitle and drawn on.
 
-    1  cover                      report:recap
-    2  group summary              report:highlights
-    3  store scoreboard (1..n)    report:group_scoreboard   one row per campaign
-    4  highlights                 report:group_highlights
-    5  delivery recap             report:delivery_recap     with a delivery export
-    6  takeaways and next steps   report:takeaways
-    7  appendix, a slide a store  report:group_store        then the group's own site
+    1  cover                                report:recap
+    2  group summary                        report:group_summary
+    3  group summary: shoppers & vehicles   report:group_shoppers
+    4  store scoreboard (1..n)              report:group_scoreboard   one row per store
+    5  how the stores compare               report:group_compare
+    6  where the campaign is working        report:group_zip_map      with ZIP data
+    7  live sports                          report:group_sports       with a live sports block
+    8  delivery recap                       report:delivery_recap     with a delivery export
+    9  takeaways and what's next            report:takeaways
+   10  a page per store                     report:group_store
+   11  the group's own site                 report:group_site
 
-Every sentence is written in code from the group's figures. Attributed
-impressions are always labelled as ads and visitors as households.
+Every figure and sentence comes from group_story.py; the store takeaways may
+be the drafted ones the caller passes (group_takeaways.py), each already
+checked against its store's facts.
 """
 from pptx import Presentation
-from pptx.util import Emu
+from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.util import Emu, Pt
 
 import assembly
 import group_report as gr
+import group_report_charts
+import group_story as gs
 import report_assembly as ra
-import report_charts
+import report_wrapup as rw
 import report_wrapup_slides as rws
 import slide_map
+import vehicle_models
 
 INCH = 914400
-KEEP = ("report:recap", "report:highlights", "report:delivery_recap", "report:takeaways")
+KEEP = ("report:recap", "report:delivery_recap", "report:takeaways")
+SUMMARY_KEY = "report:group_summary"
+SHOPPERS_KEY = "report:group_shoppers"
 SCOREBOARD_KEY = "report:group_scoreboard"
-HIGHLIGHTS_KEY = "report:group_highlights"
+COMPARE_KEY = "report:group_compare"
+ZIP_MAP_KEY = "report:group_zip_map"
+SPORTS_KEY = "report:group_sports"
 STORE_KEY = "report:group_store"
+STORE_ZIP_KEY = "report:group_store_zips"
+SITE_KEY = "report:group_site"
+ORDER = ("report:recap", SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, ZIP_MAP_KEY,
+         SPORTS_KEY, "report:delivery_recap", "report:takeaways", STORE_KEY, SITE_KEY)
+GREY = RGBColor(0x6B, 0x72, 0x80)
+FOOTNOTE_PT = 7
+MIN_PT = 9
 
 
 def _fmt_int(n):
@@ -42,25 +63,8 @@ def _fmt_pct(fraction, decimals=2):
     return f"{fraction * 100:.{decimals}f}%" if fraction is not None else gr.NO_VALUE
 
 
-def _fmt_goal(pace):
-    return f"{pace * 100:.0f}%" if pace is not None else gr.NO_VALUE
-
-
 def _fmt_sold(figures):
     return f"{figures['sold']:,} of {figures['viewed']:,}" if figures else gr.NO_VALUE
-
-
-def _fmt_l2b(figures):
-    if not figures or figures.get("new_pct") is None and figures.get("used_pct") is None:
-        return gr.NO_VALUE
-    return " / ".join(f"{figures[k]:.1f}%" if figures.get(k) is not None else gr.NO_VALUE
-                      for k in ("new_pct", "used_pct"))
-
-
-def _flight(c):
-    if not (c.flight_start and c.flight_end):
-        return gr.NO_VALUE
-    return ra.span_label(c.flight_start, c.flight_end)
 
 
 def period_label(group):
@@ -70,23 +74,203 @@ def period_label(group):
     return ra._date_range_label(start, end)
 
 
+def month_label(group):
+    start, end = group.period
+    if start and end and (start.year, start.month) == (end.year, end.month):
+        return end.strftime("%B %Y")
+    return period_label(group)
+
+
 # ---------------------------------------------------------------------------
-def _fill_cover(slide, group, report_title, attribution, delivery):
+# Drawing
+# ---------------------------------------------------------------------------
+def _blank(slide, title, subtitle):
+    """A cloned breakdown slide cleared to its title and subtitle. Returns
+    the slide's still-unfilled table, the prototype every table on the slide
+    is cloned from (dropped by `_done`)."""
+    parts = rws._parts(slide)
+    rws._set_text(parts["title"], title)
+    rws._set_text(parts["subtitle"], rw.no_em_dashes(subtitle))
+    rws._drop(parts["left_header"], parts["right_header"], parts["chart"], parts["chart_label"],
+              parts["narrative"], parts["panel"])
+    return parts["table"]
+
+
+def _done(proto):
+    rws._drop(proto)
+
+
+def _header(slide, text, left, top, width):
+    return rws._text(slide, "Header", left, top, width, 0.26, text.upper(), 11, bold=True,
+                     color=rws.NAVY)
+
+
+def _panel(slide, left, top, width, height):
+    box = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Emu(int(left * INCH)),
+                                 Emu(int(top * INCH)), Emu(int(width * INCH)),
+                                 Emu(int(height * INCH)))
+    box.adjustments[0] = 0.05
+    box.fill.solid()
+    box.fill.fore_color.rgb = rws.CARD_FILL
+    box.line.fill.background()
+    box.shadow.inherit = False
+    box.name = "Panel"
+    return box
+
+
+def _tiles(slide, tiles, top=2.08, height=0.92):
+    """A row of up to five tiles across the slide: a value over its label."""
+    tiles = [t for t in tiles if t][:5]
+    if not tiles:
+        return
+    gap = 0.19
+    width = (12.33 - gap * (len(tiles) - 1)) / len(tiles)
+    for i, (value, label) in enumerate(tiles):
+        left = 0.5 + i * (width + gap)
+        _panel(slide, left, top, width, height)
+        size = 20 if len(value) <= 11 else 18 if len(value) <= 15 else 14 if len(value) <= 22 else 11
+        size = min(size, 20 if width >= 2.2 else 18)
+        box = rws._text(slide, "TileValue", left + 0.1, top + 0.08, width - 0.2, 0.5, value, size,
+                        bold=True, color=rws.NAVY, anchor=MSO_ANCHOR.MIDDLE)
+        box.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+        box.text_frame.word_wrap = False
+        sub = rws._text(slide, "TileLabel", left + 0.1, top + 0.6, width - 0.2, 0.27, label, 9.5,
+                        color=rws.BODY)
+        sub.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+
+
+def _lines(slide, left, top, width, height, lines, size=11.5, name="Lines", space=6):
+    """A text box of (head, detail) paragraphs: the head bold, the detail
+    plain; or plain strings. Type steps down to fit, never under 9pt."""
+    box = slide.shapes.add_textbox(Emu(int(left * INCH)), Emu(int(top * INCH)),
+                                   Emu(int(width * INCH)), Emu(int(height * INCH)))
+    box.name = name
+    frame = box.text_frame
+    frame.word_wrap = True
+    frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+
+    def needed(pt):
+        total = 0
+        for line in lines:
+            text = line if isinstance(line, str) else f"{line[0]} {line[1]}"
+            total += rws._text_height(text, width, pt) + space / 72
+        return total
+
+    pt = size
+    while needed(pt) > height and pt > MIN_PT:
+        pt -= 0.5
+    for i, line in enumerate(lines):
+        para = frame.paragraphs[0] if i == 0 else frame.add_paragraph()
+        para.space_after = Pt(space)
+        pieces = [(line, False)] if isinstance(line, str) else [(line[0] + " ", True),
+                                                                 (line[1], False)]
+        for text, bold in pieces:
+            if not text.strip():
+                continue
+            run = para.add_run()
+            run.text = rw.no_em_dashes(text)
+            run.font.name, run.font.size, run.font.bold = rws.FONT, Pt(pt), bold
+            run.font.color.rgb = rws.NAVY if bold else rws.BODY
+    return box
+
+
+def _footnote(slide, text):
+    """The logo row's footnote: 7pt, right of the logos, up to two lines."""
+    box = slide.shapes.add_textbox(Emu(int(2.75 * INCH)), Emu(int(6.93 * INCH)),
+                                   Emu(int(10.08 * INCH)), Emu(int(0.30 * INCH)))
+    box.name = "ImpressionBasisNote"
+    frame = box.text_frame
+    frame.word_wrap = True
+    frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+    frame.vertical_anchor = MSO_ANCHOR.BOTTOM
+    para = frame.paragraphs[0]
+    para.alignment = PP_ALIGN.RIGHT
+    run = para.add_run()
+    run.text = rw.no_em_dashes(text)
+    run.font.name, run.font.size = rws.FONT, Pt(FOOTNOTE_PT)
+    run.font.color.rgb = GREY
+    return box
+
+
+def _table(slide, proto, name, left, top, width, headers, rows, widths=None, bold_last=0,
+           bold_cells=(), pt=10, row_h=0.3, left_cols=(0,)):
+    """A table cloned from the slide's prototype. `rows` are lists of cell
+    text; `widths` are column fractions; the last `bold_last` rows and each
+    (row, column) in `bold_cells` are bold; `left_cols` are left-aligned
+    (the rest are figures, right-aligned). Every cell is set in the report's
+    face at `pt` and every row at `row_h` inches. Returns warnings."""
+    if not rows:
+        return []
+    table_shape = rws._clone_shape(slide, proto, name)
+    rws._geom(table_shape, left, top, width)
+    fields = [f"c{i}" for i in range(len(headers))]
+    data = [dict(zip(fields, [str(cell) for cell in row])) for row in rows]
+    warnings = rws._fill_table(slide, table_shape, headers, data, fields)
+    table = table_shape.table
+    if widths:
+        span = int(table_shape.width)
+        total = sum(widths)
+        for column, fraction in zip(table.columns, widths):
+            column.width = Emu(int(span * fraction / total))
+    n = len(table.rows)
+
+    def bold(cell):
+        for para in cell.text_frame.paragraphs:
+            for run in para.runs:
+                run.font.bold = True
+
+    for r in range(max(1, n - bold_last), n):
+        for cell in table.rows[r].cells:
+            bold(cell)
+    for r, c in bold_cells:
+        if r + 1 < n and c < len(table.columns):
+            bold(table.rows[r + 1].cells[c])
+    for r in range(n):
+        table.rows[r].height = Emu(int((row_h if r else max(row_h, 0.3)) * INCH))
+        for c, cell in enumerate(table.rows[r].cells):
+            cell.margin_top = cell.margin_bottom = Emu(int(0.03 * INCH))
+            cell.margin_left = cell.margin_right = Emu(int(0.07 * INCH))
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            for para in cell.text_frame.paragraphs:
+                para.alignment = PP_ALIGN.LEFT if c in left_cols else PP_ALIGN.RIGHT
+                for run in para.runs:
+                    run.font.name, run.font.size = rws.FONT, Pt(pt)
+    # The fill's own fit pass judges a table against the whole slide; these
+    # tables are placed and sized here, so its note does not apply.
+    return [w for w in warnings if w and "more than the slide can hold" not in w]
+
+
+def _band(slide, text, top=6.3, height=0.56, label=None, size=11):
+    """The full-width sentence band above the logo row."""
+    if not text:
+        return
+    _panel(slide, 0.5, top, 12.33, height)
+    left = 0.75
+    if label:
+        rws._text(slide, "BandLabel", 0.72, top, 1.2, height, label.upper(), 10, bold=True,
+                  color=rws.NAVY, anchor=MSO_ANCHOR.MIDDLE)
+        left = 1.9
+    rws._text(slide, "Band", left, top + 0.04, 12.6 - left, height - 0.08, text, size,
+              anchor=MSO_ANCHOR.MIDDLE, fit=True)
+
+
+# ---------------------------------------------------------------------------
+# Slides
+# ---------------------------------------------------------------------------
+def _fill_cover(slide, group, report_title, attribution, delivery, extras):
     t = group.totals
-    products = ["Streaming TV"]
-    with_rt = sum(1 for c in group.campaigns if c.retargeting)
-    if with_rt:
-        products.append(f"retargeting on {with_rt} campaigns")
-    if group.live_sports:
-        products.append("live sports for the group")
-    overview = [f"{len(group.stores)} stores, {len(group.campaigns)} campaigns",
-                "Products: " + ", ".join(products),
-                f"{_fmt_int(t['impressions'])} streaming impressions delivered"]
-    in_report = ["Group summary and store scoreboard", "Highlights and delivery",
-                 "Takeaways and next steps", "Appendix: a page for each store"]
+    c = gs.counts(group)
+    overview = [f"{c['stores']} stores, {c['campaigns']} streaming TV campaigns",
+                gs.products_line(group),
+                f"{_fmt_int(t['impressions'])} streaming TV impressions delivered"]
+    middle = ["store comparison"] + (["ZIP map"] if extras.get("zip_map") else []) + (
+        ["live sports"] if extras.get("sports") else []) + (["delivery"] if delivery else [])
+    in_report = ["Group summary and store scoreboard",
+                 (gs._join(middle)[:1].upper() + gs._join(middle)[1:]),
+                 "Takeaways and next steps", "A page for each store"]
     ra._fill_tokens(slide, {"CLIENT_NAME": group.name, "REPORT_TITLE": report_title,
-                            "REPORT_PERIOD_LABEL": period_label(group),
-                            "FLIGHT_LABEL": f"{len(group.stores)} stores"})
+                            "REPORT_PERIOD_LABEL": month_label(group),
+                            "FLIGHT_LABEL": f"{c['stores']} stores"})
     marker = rws._by_text(slide, "CAMPAIGN RECAP")
     rws._set_text(marker, "GROUP REPORT")
     rws._set_text(ra._shape_or_none(slide, "FlightTileLabel"), "Stores in this report")
@@ -115,120 +299,383 @@ def _fill_cover(slide, group, report_title, attribution, delivery):
         ra._delete_named_shapes(slide, "ExportDateNote")
 
 
-def _fill_summary(slide, group, attribution, delivery):
-    t = group.totals
-    rws._set_text(rws._by_text(slide, "Top Highlights"), "Group Summary")
-    ra._fill_tokens(slide, {
-        "HEADLINE_IMPRESSIONS": _fmt_int(t["impressions"]),
-        "HEADLINE_UNIQUE_VISITORS": _fmt_int(t["visitors"]),
-        "HEADLINE_ATTRIBUTED_RATE": _fmt_pct(t["rate"]),
-        "HEADLINE_CONVERSIONS": _fmt_int(t["retargeting_clicks"] or 0),
-    })
-    rws._set_text(ra._shape_or_none(slide, "VisitorsTileLabel"),
-                  "Households that visited a site")
-    if t.get("retargeting_clicks"):
-        rws._set_text(ra._shape_or_none(slide, "ConversionsTileLabel"), "Retargeting clicks")
-    else:
-        ra._reflow_tile_row(slide, {"ConversionsTile"},
-                            tile_names=("ImpressionsTile", "VisitorsTile", "RateTile",
-                                        "ConversionsTile"))
-    ra._delete_named_shapes(slide, "RateTileDelta", "VisitorsTileDelta", "CostPerVisitNote")
-    rws._set_text(rws._by_text(slide, "WHAT STOOD OUT"), "THE GROUP AT A GLANCE")
-    lines = gr.summary_lines(group)
-    box = ra._shape(slide, "HIGHLIGHTBullets")
-    capacity = len(box.text_frame.paragraphs)
-    ra._fill_head_detail_bullets(slide, "HIGHLIGHTBullets", lines[:capacity], capacity)
-    region = ra._shape_or_none(slide, "TrendChartRegion")
-    png = None
-    if region is not None:
-        try:
-            png = ra.trend_chart_png(attribution, delivery, region.width, region.height,
-                                     compact=True)
-        except Exception:                                                 # noqa: BLE001
-            png = None
-    if png:
-        ra._place_image(slide, region, ra._shape(slide, "TrendChartRegionLabel"), png)
-        rws._set_text(ra._shape_or_none(slide, "TrendChartHeader"),
-                      "GROUP ATTRIBUTED RATE BY WEEK")
-    else:
-        ra._delete_named_shapes(slide, "TrendChartHeader", "TrendChartRegion",
-                                "TrendChartRegionLabel")
-    ra._add_basis_footnote(slide, gr.RATE_FOOTNOTE)
+def _products_words(group):
+    words = ["streaming TV"]
+    if any(c.retargeting for c in group.campaigns):
+        words.append("video retargeting")
+    if group.live_sports:
+        words.append("live sports")
+    return gs._join(words)
 
 
-def _table_slide(slide, title, subtitle, header):
-    """A cloned breakdown slide reduced to title, subtitle, one header and
-    its table, the table across the full width."""
-    parts = rws._parts(slide)
-    rws._set_text(parts["title"], title)
-    rws._set_text(parts["subtitle"], subtitle)
-    rws._set_text(parts["left_header"], header)
-    rws._geom(parts["left_header"], 0.5, 2.1, 12.33)
-    rws._geom(parts["table"], 0.5, 2.45, 12.33)
-    rws._drop(parts["right_header"], parts["chart"], parts["chart_label"], parts["narrative"],
-              parts["panel"])
-    return parts
+def _fill_summary(slide, group, delivery):
+    proto = _blank(slide, "Group Summary",
+                   f"{month_label(group)}: {_products_words(group)} across "
+                   f"{len(group.stores)} stores")
+    _tiles(slide, gs.summary_tiles(group))
+    for left, head, lines in ((0.5, "What ran", gs.what_ran(group, delivery)),
+                              (6.82, "What it did", gs.what_it_did(group, delivery))):
+        _panel(slide, left, 3.25, 6.01, 3.30)
+        _header(slide, head, left + 0.25, 3.42, 5.5)
+        _lines(slide, left + 0.25, 3.80, 5.5, 2.65, lines)
+    notes = ["Households are counted once across the group."]
+    if gs.vehicles(group):
+        notes.append(gs.sold_footnote(group))
+    _footnote(slide, " ".join(notes))
+    _done(proto)
+    return []
 
 
-def _fill_scoreboard(slide, group, rows, page, pages, total_row):
-    title = "Store Scoreboard" + (f" ({page} of {pages})" if pages > 1 else "")
-    parts = _table_slide(slide, title,
-                         "Every campaign in the group, ranked by attributed rate.",
-                         "CAMPAIGNS BY ATTRIBUTED RATE")
-    market = group.show_market_column
-    vehicles = bool(group.analyst)
-    fields = (["store"] + (["market"] if market else []) + ["imps", "goal", "attr", "rate", "ctr"]
-              + (["sold", "l2b"] if vehicles else []))
-    headers = (["Store"] + (["Market"] if market else [])
-               + ["Impressions", "Delivery vs. goal", "Attributed impressions", "Attributed rate",
-                  "Retargeting CTR"]
-               + (["Viewed Vehicles Sold", "Look-to-Book new / used"] if vehicles else []))
+def _model_rows(rows, value_keys):
+    names = vehicle_models.drop_shared_make([r["model"] for r in rows])
+    return [[name] + [_fmt_int(r[k]) if r.get(k) is not None else gr.NO_VALUE for k in value_keys]
+            for name, r in zip(names, rows)]
 
-    def cells(r):
-        return {"store": r["store"], "market": r.get("market") or "",
-                "imps": _fmt_int(r["impressions"]), "goal": _fmt_goal(r["pacing"]),
-                "attr": _fmt_int(r["attributed"]), "rate": _fmt_pct(r["rate"]),
-                "ctr": _fmt_pct(r["retargeting_ctr"]),
-                "sold": _fmt_sold(r.get("vehicles")), "l2b": _fmt_l2b(r.get("vehicles"))}
 
-    warnings = rws._fill_table(slide, parts["table"], headers, [cells(r) for r in rows], fields,
-                               total_row)
-    notes = []
-    if any(r["rate"] is None for r in rows):
-        notes.append("A dash in the attributed columns: the store's site pixel is not connected "
-                     "to that campaign.")
-    if any(r["retargeting_ctr"] is None for r in rows):
-        notes.append("A dash under Retargeting CTR: no retargeting ran.")
-    notes.append("Attributed impressions count ads followed by a site visit.")
-    if vehicles:
-        notes.append(f"Vehicle figures are per store, {group.analyst['coverage']}: vehicles our "
-                     f"audience viewed that have since sold, not sales credited to the campaign.")
-    ra._add_basis_footnote(slide, " ".join(notes))
+def _fill_shoppers(slide, group):
+    s = gs.shoppers(group)
+    proto = _blank(slide, "Group Summary: Shoppers and Vehicles",
+                   f"What the campaign audience did on the {s['stores']} store sites, and what "
+                   f"happened to the vehicles they viewed")
+    v = s["vehicles"]
+    tiles = []
+    if v:
+        tiles.append((_fmt_sold(v),
+                      f"Viewed vehicles sold ({v['sold'] / v['viewed'] * 100:.0f}%)"))
+        if gs.new_used_text(v):
+            tiles.append((gs.new_used_text(v), "Share of viewed vehicles sold"))
+    tiles += [(_fmt_int(s["new_views"]), "New vehicle page views"),
+              (_fmt_int(s["used_views"]), "Used vehicle page views"),
+              (_fmt_int(s["service_views"]), "Service page views")]
+    _tiles(slide, tiles)
+    warnings = []
+    _header(slide, "Where visitors went, all store sites", 0.5, 3.22, 4.4)
+    rows = [[r["label"], _fmt_int(r["views"]), _fmt_pct(r["share"], 0)] for r in s["page_rows"]]
+    rows.append(["All store-site page views", _fmt_int(s["total_views"]), "100%"])
+    warnings += _table(slide, proto, "PageTypes", 0.5, 3.52, 4.2, ["Page type", "Page views", "Share"],
+                       rows, (2.5, 1.0, 0.7), bold_last=1)
+    _header(slide, "Most-viewed models", 4.95, 3.22, 3.9)
+    warnings += _table(slide, proto, "ViewedModels", 4.95, 3.52, 3.7, ["Model", "Page views"],
+                       [[r["model"], _fmt_int(r["views"])] for r in s["viewed_models"]],
+                       (2.6, 1.1))
+    if s["sold_models"]:
+        _header(slide, "Top models sold", 8.9, 3.22, 3.9)
+        warnings += _table(slide, proto, "SoldModels", 8.9, 3.52, 3.93, ["Model", "Viewed", "Sold"],
+                           [[r["model"], _fmt_int(r["viewed"]), _fmt_int(r["sold"])]
+                            for r in s["sold_models"]], (2.33, 0.8, 0.8))
+    _band(slide, s["sentence"])
+    note = "Store sites only" + (f"; {group.group_sites[0]} has its own page. "
+                                 if group.group_sites else ". ")
+    _footnote(slide, note + (gs.sold_footnote(group, "the audience viewed") if v else ""))
+    _done(proto)
     return warnings
 
 
-def _total_row(group):
-    t = group.totals
-    goal = (t["delivered_against_booked"] / t["booked"]) if t.get("booked") else None
-    return {"store": "Group total", "market": "", "imps": _fmt_int(t["impressions"]),
-            "goal": _fmt_goal(goal), "attr": _fmt_int(t["attributed"]),
-            "rate": _fmt_pct(t["rate"]), "ctr": _fmt_pct(t["retargeting_ctr"]),
-            "sold": _fmt_sold((group.analyst or {}).get("totals")),
-            "l2b": _fmt_l2b((group.analyst or {}).get("totals"))}
+def _fill_scoreboard(slide, group, board, rows, page, pages, last):
+    title = "Store Scoreboard" + (f" ({page} of {pages})" if pages > 1 else "")
+    proto = _blank(slide, title,
+                   "Every store, ranked by attributed rate and compared with the group median")
+    med = board["median"]
+    vehicles = bool(group.analyst)
+    headers = (["Store", "Impressions", "Attributed rate", "vs. median", "Site visitors",
+                "Visitor rate"] + (["Viewed vehicles sold", "% sold"] if vehicles else [])
+               + ["Standout"])
+    widths = [2.35, 0.9, 0.82, 0.62, 0.72, 0.72] + ([1.0, 0.52] if vehicles else []) + [
+        3.7 if vehicles else 5.2]
+    table_rows, bold = [], []
+
+    def at_or_above(value, key):
+        return value is not None and med[key] is not None and value >= med[key]
+
+    for i, r in enumerate(rows):
+        row = [r["name"], _fmt_int(r["impressions"]), _fmt_pct(r["rate"]),
+               (f"{r['rate'] / med['rate']:.1f}x" if r["rate"] is not None and med["rate"]
+                else gr.NO_VALUE),
+               _fmt_int(r["visitors"]), _fmt_pct(r["visitor_rate"])]
+        if at_or_above(r["rate"], "rate"):
+            bold += [(i, 2), (i, 3)]
+        if at_or_above(r["visitor_rate"], "visitor_rate"):
+            bold.append((i, 5))
+        if vehicles:
+            row += [_fmt_sold(r["vehicles"]), _fmt_pct(r["sold_pct"], 0)]
+            if at_or_above(r["sold_pct"], "sold_pct"):
+                bold.append((i, 7))
+        row.append(board["standouts"].get(r["store"].store_id, ""))
+        table_rows.append(row)
+    closing = 0
+    if last:
+        t = board["total"]
+        median_row = ["Group median", "", _fmt_pct(med["rate"]), "1.0x", "",
+                      _fmt_pct(med["visitor_rate"])]
+        total_row = ["Group total", _fmt_int(t["impressions"]), _fmt_pct(t["rate"]), "",
+                     _fmt_int(t["visitors"]), _fmt_pct(t["visitor_rate"])]
+        if vehicles:
+            median_row += ["", _fmt_pct(med["sold_pct"], 0)]
+            total_row += [_fmt_sold(t["vehicles"]), _fmt_pct(t["sold_pct"], 0)]
+        table_rows += [median_row + [""], total_row + [""]]
+        closing = 2
+    row_h = min(0.3, (6.78 - 2.08 - 0.36) / max(1, len(table_rows)))
+    warnings = _table(slide, proto, "Scoreboard", 0.5, 2.08, 12.33, headers, table_rows, widths,
+                      bold_last=closing, bold_cells=bold, pt=9 if row_h < 0.26 else 10,
+                      row_h=row_h, left_cols=(0, len(headers) - 1))
+    sites = f" or {group.group_sites[0]}" if group.group_sites else ""
+    notes = ["Bold marks a figure at or above the group median.",
+             f"Attributed rate: share of ads followed by a visit to the store's site{sites}.",
+             "Site visitors: households that visited the store's own site; a household that "
+             "visited more than one store is counted at each."]
+    if vehicles:
+        notes.append("Viewed vehicles sold: inventory the audience viewed that has since moved, "
+                     "not sales credited to the campaign; a vehicle viewed at two stores is "
+                     "counted at each.")
+    _footnote(slide, " ".join(notes))
+    _done(proto)
+    return warnings
 
 
-def _fill_highlights(slide, group):
-    rws.make_takeaways_full_width(slide)
-    rws._set_text(rws._by_text(slide, "Key Takeaways"), "Highlights")
-    rws._set_text(rws._by_text(slide, "WHAT THE CAMPAIGN SHOWED"), "WHAT STOOD OUT")
-    items = gr.highlights(group)
-    box = ra._shape(slide, "TAKEAWAYBullets")
-    capacity = len(box.text_frame.paragraphs)
-    ra._fill_head_detail_bullets(slide, "TAKEAWAYBullets", items[:capacity], capacity)
+def _fill_compare(slide, group, board):
+    rows = board["rows"]
+    proto = _blank(slide, "How the Stores Compare", gs.compare_headline(rows))
+    _header(slide, "Attributed rate by store", 0.5, 2.08, 6.6)
+    rated = [r for r in rows if r["rate"] is not None]
+    png, shortened = group_report_charts.render_store_bars(
+        [r["name"] for r in rated], [r["rate"] for r in rated], board["median"]["rate"],
+        Emu(int(6.6 * INCH)), Emu(int(4.4 * INCH)))
+    rws._picture(slide, png, 0.5, 2.36, 6.6, 4.4)
+    items = gs.findings(group, rows)
+    height = 1.12
+    for i, (head, detail) in enumerate(items):
+        top = 2.08 + i * (height + 0.1)
+        _panel(slide, 7.4, top, 5.43, height)
+        rws._text(slide, "FindingHead", 7.65, top + 0.1, 5.05, 0.24, head, 11, bold=True,
+                  color=rws.NAVY)
+        rws._text(slide, "Finding", 7.65, top + 0.36, 5.05, height - 0.44, detail, 10.5, fit=True)
+    if shortened:
+        _footnote(slide, f"Bars for {gs._join(shortened)} are shortened to fit; their labels "
+                         f"show the full rate.")
+    _done(proto)
+    return []
 
 
-def _fill_takeaways(slide, group, whats_next):
-    items = gr.takeaways(group)
+def _fill_sports(slide, group, facts):
+    where = f" across the {facts['market']} market" if facts["market"] else ""
+    names = gs._join([p["package"] if p["package"] in ("NFL", "NBA", "MLB", "NHL")
+                      else p["package"].lower() for p in facts["packages"]])
+    proto = _blank(slide, "Live Sports", f"{group.name} in live {names}{where}")
+    att = facts.get("attribution")
+    tiles = [(_fmt_int(facts["impressions"]), "Live sports impressions")]
+    if facts["vcr"]:
+        tiles.append((f"{facts['vcr'] * 100:.1f}%", "Watched to completion"))
+    if att:
+        tiles.append((_fmt_pct(att["rate"]), "Attributed rate"))
+        tiles.append((_fmt_int(att["visitors"]),
+                      f"Households visiting {att['site'] or 'the site'}"))
+        if att["by_package"]:
+            tiles.append(("  ·  ".join(f"{p['package'].split()[0]} {p['rate'] * 100:.1f}%"
+                                       for p in att["by_package"][:2]),
+                          "Attributed rate by sport"))
+    else:
+        for p in facts["packages"][:3]:
+            games = f": {p['games']} game{'s' if p['games'] != 1 else ''}" if p["games"] else ""
+            tiles.append((_fmt_int(p["impressions"]), f"{p['package']}{games}"))
+    _tiles(slide, tiles)
+    warnings = []
+    wide = not att
+    chart_w = 7.0 if wide else 5.4
+    net_left = 0.5 if wide else 6.2
+    chart_left = 5.8 if wide else 0.5
+    if facts["days"]:
+        _header(slide, f"The {gs._number_word(len(facts['days']))} biggest game days",
+                chart_left, 3.22, chart_w)
+        png, _cut = group_report_charts.render_store_bars(
+            [f"{d['day'].strftime('%a %b')} {d['day'].day}  {d['package']}" for d in facts["days"]],
+            [d["impressions"] for d in facts["days"]], None,
+            Emu(int(chart_w * INCH)), Emu(int(2.3 * INCH)),
+            value_labels=[_fmt_int(d["impressions"]) for d in facts["days"]])
+        rws._picture(slide, png, chart_left, 3.5, chart_w, 2.3)
+    _header(slide, "Where the games aired", net_left, 3.22, 3.1)
+    warnings += _table(slide, proto, "Networks", net_left, 3.52, 4.9 if wide else 3.0,
+                       ["Network", "Impressions", "Share"],
+                       [[n["network"], _fmt_int(n["impressions"]), _fmt_pct(n["share"], 0)]
+                        for n in facts["networks"]], (1.45, 0.95, 0.6))
+    sentences = []
+    if att:
+        _header(slide, "Where sports viewers went", 9.45, 3.22, 3.4)
+        rows = [[r["label"], _fmt_int(r["views"]), _fmt_pct(r["share"], 0)]
+                for r in att["page_rows"]]
+        rows.append(["Total", _fmt_int(att["page_total"]), "100%"])
+        warnings += _table(slide, proto, "SportsPages", 9.45, 3.52, 3.38,
+                           [f"{att['site'] or 'Site'} page", "Page views", "Share"], rows,
+                           (1.75, 0.95, 0.68), bold_last=1)
+        text = (f"{_fmt_int(att['attributed'])} live sports ads were followed by a visit to "
+                f"{att['site'] or 'the site'}, from {_fmt_int(att['visitors'])} households.")
+        if att["week_share"]:
+            text += f" {att['week_share'] * 100:.0f}% of visits came within a week of the ad."
+        sentences.append(text)
+    if facts["games"]:
+        lead = (f"The {gs._number_word(len(facts['days']))} biggest game days carried "
+                f"{facts['top_day_share'] * 100:.0f}% of the impressions. "
+                if facts["days"] and facts["top_day_share"] else "")
+        sentences.append(f"{lead}Games included {gs._join(facts['games'])}.")
+    if len(sentences) == 1:
+        _band(slide, sentences[0], top=5.95, height=0.7, size=10.5)
+    elif sentences:
+        _panel(slide, 0.5, 5.95, 12.33, 0.92)
+        _lines(slide, 0.75, 6.03, 11.85, 0.8, sentences, size=10.5, space=3)
+    _done(proto)
+    return warnings
+
+
+def _fill_zip_map(slide, group, facts):
+    proto = _blank(slide, "Where the Campaign Is Working", facts["headline"])
+    rws._picture(slide, facts["png"], 0.5, 2.0, 12.33, 3.9)
+    if facts.get("legend_png"):
+        rws._picture(slide, facts["legend_png"], 0.5, 5.95, 4.42, 0.26)
+    _band(slide, facts.get("sentence") or "")
+    _footnote(slide, facts["footnote"])
+    _done(proto)
+    return []
+
+
+def _campaign_block(slide, proto, facts, left, top, width):
+    """The store page's "Your campaign" block: a small table for a store
+    with more than one campaign, then the labelled lines."""
+    warnings = []
+    many = bool(facts["campaigns"])
+    _header(slide, "Your campaigns" if many else "Your campaign", left, 3.22, width)
+    y = top
+    if many:
+        rows = [[c["label"], _fmt_int(c["impressions"]), _fmt_pct(c["rate"])]
+                for c in facts["campaigns"]]
+        warnings += _table(slide, proto, "Campaigns", left, y, width,
+                           ["Campaign", "Impressions", "Attr. rate"], rows, (1.5, 1.05, 0.8),
+                           pt=9.5, row_h=0.27)
+        y += 0.27 * len(rows) + 0.3 + 0.1
+    lines = []
+    if facts["audience"] and not many:
+        lines.append(("Audience", facts["audience"], None))
+    if facts["zip_count"]:
+        lines.append(("Geography", f"{facts['zip_count']} ZIP codes around the store", None))
+    if facts["creative"] or facts["preview"]:
+        lines.append(("Creative", (facts["creative"] or "Streaming TV ad").rstrip(".") + ".",
+                      facts["preview"]))
+    rt = facts["retargeting"]
+    if rt:
+        since = f", from {gs._date(rt['start'])}" if rt["start"] else ""
+        clicks = (f", {_fmt_int(rt['clicks'])} clicks ({_fmt_pct(rt['ctr'])})"
+                  if rt["clicks"] else "")
+        lines.append(("Retargeting", f"Video{since}: {_fmt_int(rt['impressions'])} impressions"
+                                     f"{clicks}", None))
+    if facts["central_visitors"] and facts["group_site"]:
+        lines.append(("Group site", f"{_fmt_int(facts['central_visitors'])} households also "
+                                    f"visited {facts['group_site']}", None))
+    if not lines:
+        return warnings
+    box = slide.shapes.add_textbox(Emu(int((left + 0.05) * INCH)), Emu(int((y + 0.1) * INCH)),
+                                   Emu(int((width - 0.1) * INCH)), Emu(int((5.85 - y) * INCH)))
+    size = 10
+    while size > MIN_PT and sum(
+            rws._text_height(f"{label}  {text}" + ("  Watch the ad" if link else ""),
+                             width - 0.1, size) + 4 / 72 for label, text, link in lines) > 5.8 - y:
+        size -= 0.5
+    box.name = "CampaignLines"
+    frame = box.text_frame
+    frame.word_wrap = True
+    frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+    for i, (label, text, link) in enumerate(lines):
+        para = frame.paragraphs[0] if i == 0 else frame.add_paragraph()
+        para.space_after = Pt(4)
+        for piece, bold, url in ((label + "  ", True, None), (text, False, None),
+                                 ("  Watch the ad" if link else "", True, link)):
+            if not piece:
+                continue
+            run = para.add_run()
+            run.text = rw.no_em_dashes(piece)
+            run.font.name, run.font.size, run.font.bold = rws.FONT, Pt(size), bold
+            run.font.color.rgb = rws.NAVY if bold else rws.BODY
+            if url:
+                run.hyperlink.address = url
+    return warnings
+
+
+def _fill_store(slide, group, facts, takeaway):
+    products = gs._join(facts["products"])
+    subtitle = "  ·  ".join(part for part in (
+        f"{facts['market']} market" if facts["market"] else "", month_label(group),
+        products[:1].upper() + products[1:]) if part)
+    proto = _blank(slide, facts["name"], subtitle)
+    v = facts["vehicles"]
+    median = (f" (median {_fmt_pct(facts['median_rate'])})" if facts["median_rate"] else "")
+    tiles = [(_fmt_int(facts["impressions"]), "Impressions delivered"),
+             (_fmt_int(facts["visitors"]), "Households that visited the site"),
+             (_fmt_pct(facts["rate"]), f"Attributed rate{median}")]
+    if v:
+        tiles.append((_fmt_sold(v), "Viewed vehicles sold"))
+        if facts["new_used"]:
+            tiles.append((facts["new_used"], "Share of viewed vehicles sold"))
+    _tiles(slide, tiles)
+    warnings = _campaign_block(slide, proto, facts, 0.5, 3.52, 3.3)
+    if facts["page_rows"]:
+        _header(slide, "Where visitors went", 3.95, 3.22, 3.1)
+        warnings += _table(slide, proto, "PageTypes", 3.95, 3.52, 3.15,
+                           ["Page type", "Page views", "Share"],
+                           [[r["label"], _fmt_int(r["views"]), _fmt_pct(r["share"], 0)]
+                            for r in facts["page_rows"]], (1.75, 0.8, 0.6))
+    if facts["viewed_models"]:
+        _header(slide, "Most-viewed models", 7.25, 3.22, 2.6)
+        warnings += _table(slide, proto, "ViewedModels", 7.25, 3.52, 2.65, ["Model", "Page views"],
+                           _model_rows(facts["viewed_models"], ("views",)), (1.85, 0.8))
+    if facts["sold_models"]:
+        _header(slide, "Top models sold", 10.05, 3.22, 2.8)
+        warnings += _table(slide, proto, "SoldModels", 10.05, 3.52, 2.78,
+                           ["Model", "Viewed", "Sold"],
+                           _model_rows(facts["sold_models"], ("viewed", "sold")),
+                           (1.6, 0.62, 0.56))
+    _band(slide, takeaway, top=5.98, height=0.78, label="Takeaway")
+    notes = []
+    if facts["rate"] is None:
+        notes.append("A dash: the store's site pixel is not connected to this campaign.")
+    if v:
+        notes.append(gs.sold_footnote(group, "the campaign audience viewed on the store's site"))
+    if notes:
+        _footnote(slide, " ".join(notes))
+    _done(proto)
+    return warnings
+
+
+def _fill_group_site(slide, group, facts):
+    name = facts["name"]
+    proto = _blank(slide, name,
+                   "The group site: where shoppers from every store campaign also landed")
+    tiles = [(_fmt_int(facts["views"]), f"Attributed page views on {name}"),
+             (_fmt_int(facts["attributed"]), f"Ads followed by a {name} visit")]
+    if facts["vehicle_share"]:
+        tiles.append((_fmt_pct(facts["vehicle_share"], 0), "Of page views were vehicle pages"))
+    if facts["vehicles_viewed"]:
+        tiles.append((_fmt_int(facts["vehicles_viewed"]), "Vehicles viewed"))
+    _tiles(slide, tiles)
+    warnings = []
+    if facts["models"]:
+        _header(slide, f"Most-viewed models on {name}", 0.5, 3.22, 6.0)
+        counted = any(m["vehicles"] for m in facts["models"])
+        headers = ["Model"] + (["Vehicles"] if counted else []) + ["Page views"]
+        rows = [[m["model"]] + ([_fmt_int(m["vehicles"])] if counted else [])
+                + [_fmt_int(m["views"])] for m in facts["models"]]
+        warnings += _table(slide, proto, "SiteModels", 0.5, 3.52, 6.0, headers, rows,
+                           (3.4, 1.3, 1.3) if counted else (4.4, 1.6))
+    if facts["senders"]:
+        _header(slide, f"Stores sending the most households to {name}", 6.83, 3.22, 6.0)
+        warnings += _table(slide, proto, "Senders", 6.83, 3.52, 6.0,
+                           ["Store campaign", "Households"],
+                           [[s["store"], _fmt_int(s["households"])] for s in facts["senders"]],
+                           (4.4, 1.6))
+    _footnote(slide, f"A household that saw more than one store's ad and visited {name} is "
+                     f"counted for each of those stores.")
+    _done(proto)
+    return warnings
+
+
+def _fill_takeaways(slide, group, delivery, whats_next):
+    items = gs.takeaways(group, delivery)
     box = ra._shape(slide, "TAKEAWAYBullets")
     capacity = len(box.text_frame.paragraphs)
     ra._fill_head_detail_bullets(slide, "TAKEAWAYBullets", items[:capacity], capacity)
@@ -240,178 +687,113 @@ def _fill_takeaways(slide, group, whats_next):
 
 
 def delivery_narrative(group, delivery):
-    t = group.totals
-    text = (f"{len(group.campaigns)} campaigns delivered {_fmt_int(delivery.delivered_impressions)} "
-            f"impressions at a {delivery.vcr * 100:.1f}% completion rate")
-    if t.get("booked"):
-        text += (f", {t['delivered_against_booked'] / t['booked'] * 100:.0f}% of the "
-                 f"{_fmt_int(t['booked'])} booked for the period")
-    text += "."
-    if group.live_sports:
-        text += (f" Live sports added {_fmt_int(group.live_sports['impressions'])} impressions "
-                 f"for the group.")
-    return text
+    c = gs.counts(group)
+    text = (f"{c['campaigns']} campaigns across {c['stores']} stores delivered "
+            f"{_fmt_int(delivery.delivered_impressions)} streaming TV impressions at a "
+            f"{delivery.vcr * 100:.1f}% completion rate")
+    if c["booked"]:
+        text += (f", {c['delivered_against_booked'] / c['booked'] * 100:.0f}% of the "
+                 f"{_fmt_int(c['booked'])} booked for the period")
+    return text + ". Households are counted for each store campaign that reached them."
 
 
-def _categories_block(slide, parts, group, sites, top):
-    """Page categories: a table on the left, the same rows as bars on the
-    right. Returns warnings."""
-    rows, total = gr.page_categories(group, sites)
-    if not rows:
-        rws._drop(parts["right_header"], parts["chart"], parts["chart_label"])
-        return None
-    header = rws._clone_shape(slide, parts["left_header"], "CategoryHeader")
-    rws._set_text(header, "TOP PAGE CATEGORIES, BY ATTRIBUTED PAGE VISITS")
-    rws._geom(header, 0.5, top, 5.97)
-    table = rws._clone_shape(slide, parts["table"], "CategoryTable")
-    rws._geom(table, 0.5, top + 0.35, 5.97)
-    return header, table, rows, total
-
-
-def _fill_store(slide, group, store):
-    campaigns = store.campaigns
-    market = f" · {store.market}" if store.market else ""
-    parts = rws._parts(slide)
-    rws._set_text(parts["title"], store.name)
-    figures = ((group.analyst or {}).get("by_store") or {}).get(store.store_id)
-    vehicles = ""
-    if group.analyst:
-        vehicles = (f" · Viewed Vehicles Sold: {_fmt_sold(figures)}"
-                    + (f" · Look-to-Book: {gr.look_to_book_text(figures)}"
-                       if figures and gr.look_to_book_text(figures) else "")
-                    if figures else " · Viewed Vehicles Sold: site not scanned")
-    rws._set_text(parts["subtitle"], f"Store detail{market}{vehicles}")
-    rws._set_text(parts["left_header"], "CAMPAIGN RESULTS")
-    rws._geom(parts["left_header"], 0.5, 2.1, 12.33)
-    rws._geom(parts["table"], 0.5, 2.45, 12.33)
-    rws._drop(parts["narrative"], parts["panel"])
-    # The category table is cloned from the still-unfilled campaign table.
-    top = 2.45 + 0.42 * (len(campaigns) + 1) + 0.3
-    block = _categories_block(slide, parts, group, store.sites, top)
-    any_rt = any(c.retargeting for c in campaigns)
-    fields = ["name", "flight", "imps", "goal", "attr", "rate", "visitors"] + (
-        ["clicks", "ctr"] if any_rt else [])
-    headers = ["Campaign", "Flight", "Impressions", "Delivery vs. goal", "Attributed impressions",
-               "Attributed rate", "Site visitors (households)"] + (
-        ["Retargeting clicks", "Retargeting CTR"] if any_rt else [])
-    rows = [{"name": c.label or "Streaming TV", "flight": _flight(c),
-             "imps": _fmt_int(c.impressions), "goal": _fmt_goal(gr.pacing(c, group.as_of)),
-             "attr": _fmt_int(c.attributed if c.rate is not None else None),
-             "rate": _fmt_pct(c.rate),
-             "visitors": _fmt_int(c.visitors_own if c.has_store_pixel else None),
-             "clicks": _fmt_int((c.retargeting or {}).get("clicks")),
-             "ctr": _fmt_pct((c.retargeting or {}).get("ctr"))} for c in campaigns]
-    warnings = rws._fill_table(slide, parts["table"], headers, rows, fields)
-    warnings += _draw_categories(slide, parts, block, top)
-    notes = [gr.VISITORS_FOOTNOTE]
-    if any(c.rate is None for c in campaigns):
-        notes.insert(0, "A dash: the store's site pixel is not connected to that campaign.")
-    ra._add_basis_footnote(slide, " ".join(notes))
-    return warnings
-
-
-def _draw_categories(slide, parts, block, top):
-    if not block:
-        return []
-    _header, table, rows, _total = block
-    warnings = rws._fill_table(
-        slide, table, ["Page category", "Page visits", "Share of visits"],
-        [{"c": r["category"], "v": _fmt_int(r["visits"]), "s": _fmt_pct(r["share"], 0)}
-         for r in rows], ["c", "v", "s"])
-    rws._set_text(parts["right_header"], "WHERE VISITORS WENT")
-    rws._geom(parts["right_header"], 6.87, top, 5.97)
-    height = max(1.6, 6.85 - (top + 0.35))
-    png = report_charts.render_bar_chart(
-        [r["category"] for r in rows], [r["visits"] for r in rows],
-        Emu(int(5.97 * INCH)), Emu(int(height * INCH)),
-        value_labels=[_fmt_int(r["visits"]) for r in rows])
-    rws._drop(parts["chart"], parts["chart_label"])
-    rws._picture(slide, png, 6.87, top + 0.35, 5.97, height)
-    return warnings
-
-
-def _fill_group_site(slide, group):
-    t = group.totals
-    parts = rws._parts(slide)
-    name = ", ".join(group.group_sites)
-    rws._set_text(parts["title"], f"{group.name} group site")
-    figures = (group.analyst or {}).get("group_site")
-    rws._set_text(parts["subtitle"], f"{name}: the group's own site, not a store."
-                  + (f" Viewed Vehicles Sold: {_fmt_sold(figures)}." if figures else ""))
-    rws._set_text(parts["left_header"], "GROUP SITE RESULTS")
-    rws._geom(parts["left_header"], 0.5, 2.1, 12.33)
-    rws._geom(parts["table"], 0.5, 2.45, 12.33)
-    rws._drop(parts["narrative"], parts["panel"])
-    top = 2.45 + 0.42 * 2 + 0.3
-    block = _categories_block(slide, parts, group, group.group_sites, top)
-    warnings = rws._fill_table(
-        slide, parts["table"],
-        ["Site", "Attributed page visits", "Attributed impressions (all campaigns)"],
-        [{"s": name, "v": _fmt_int(t["group_site_visits"]),
-          "a": _fmt_int(t["attributed_central"])}], ["s", "v", "a"])
-    warnings += _draw_categories(slide, parts, block, top)
-    ra._add_basis_footnote(slide, "Attributed impressions count ads followed by a visit to the "
-                                  "group site, from every store's campaign.")
-    return warnings
+def _relabel_delivery(slide):
+    """Households reached in a group is a per-campaign sum: never "unique"."""
+    rws._set_text(ra._shape_or_none(slide, "UniquesTileLabel"), "Households reached, by store")
+    rws._set_text(ra._shape_or_none(slide, "FrequencyTileLabel"), "Average frequency per store")
 
 
 # ---------------------------------------------------------------------------
 def build_group_deck(template_path, group, attribution, delivery, output_path, *,
-                     report_title=None, whats_next=None):
-    """Write the group report deck. Returns warnings (layout notes for the
-    console, never for the rep)."""
+                     report_title=None, whats_next=None, takeaways=None, extras=None):
+    """Write the group report deck. `takeaways` is {store_id: text} (a
+    missing store gets the code-built sentence); `extras` carries the
+    optional slides' facts ({"sports", "zip_map", "store_zips"}). Returns
+    warnings (layout notes for the console, never for the rep)."""
+    extras = dict(extras or {})
+    takeaways = takeaways or {}
     prs = Presentation(template_path)
     keys = ra._slide_by_key(prs)
-    missing = [k for k in ("report:recap", "report:highlights", "report:takeaways",
-                           rws.SOURCE_KEY) if k not in keys]
+    missing = [k for k in ("report:recap", "report:takeaways", rws.SOURCE_KEY) if k not in keys]
     if missing:
         raise ra.MissingTokenError(f"the report template has no {', '.join(missing)} slide")
     warnings = []
-    rows = gr.scoreboard_rows(group)
-    pages = gr.scoreboard_pages(rows)
-    # Clones first, while every source slide is still unfilled.
-    scoreboards = [rws.clone_for(prs, keys, SCOREBOARD_KEY) for _ in pages]
-    highlights = assembly.duplicate_slide(prs, prs.slides[keys["report:takeaways"]])
-    highlights.notes_slide.notes_text_frame.text = f"key: {HIGHLIGHTS_KEY}"
-    store_slides = [(store, rws.clone_for(prs, keys, STORE_KEY)) for store in group.stores]
-    group_site = rws.clone_for(prs, keys, STORE_KEY) if group.group_sites else None
+    board = gs.scoreboard(group)
+    pages = gs.scoreboard_pages(board["rows"])
+    sports = extras.get("sports") if "sports" in extras else gs.sports(delivery)
+    extras["sports"] = sports
+    zip_map = extras.get("zip_map")
+    site_facts = gs.group_site(group)
+    has_shoppers = gs.shoppers(group) is not None
 
-    title = report_title or "Group Report"
-    _fill_cover(prs.slides[keys["report:recap"]], group, title, attribution, delivery)
-    _fill_summary(prs.slides[keys["report:highlights"]], group, attribution, delivery)
+    def clone(key):
+        return rws.clone_for(prs, keys, key)
+
+    # Clones first, while the source slide is still unfilled.
+    summary = clone(SUMMARY_KEY)
+    shoppers = clone(SHOPPERS_KEY) if has_shoppers else None
+    scoreboards = [clone(SCOREBOARD_KEY) for _ in pages]
+    compare = clone(COMPARE_KEY)
+    zip_slide = clone(ZIP_MAP_KEY) if zip_map else None
+    sports_slide = clone(SPORTS_KEY) if sports else None
+    store_slides = []
+    for row in board["rows"]:
+        store_slides.append((row, clone(STORE_KEY)))
+        if (extras.get("store_zips") or {}).get(row["store"].store_id):
+            store_slides.append((row, clone(STORE_ZIP_KEY)))
+    site_slide = clone(SITE_KEY) if site_facts else None
+
+    _fill_cover(prs.slides[keys["report:recap"]], group, report_title or "Group Report",
+                attribution, delivery, extras)
+    warnings += _fill_summary(summary, group, delivery)
+    if shoppers is not None:
+        warnings += _fill_shoppers(shoppers, group)
     for i, (slide, page_rows) in enumerate(zip(scoreboards, pages)):
-        last = i == len(pages) - 1
-        warnings += _fill_scoreboard(slide, group, page_rows, i + 1, len(pages),
-                                     _total_row(group) if last else None)
-    _fill_highlights(highlights, group)
+        warnings += _fill_scoreboard(slide, group, board, page_rows, i + 1, len(pages),
+                                     i == len(pages) - 1)
+    warnings += _fill_compare(compare, group, board)
+    if zip_slide is not None:
+        warnings += _fill_zip_map(zip_slide, group, zip_map)
+    if sports_slide is not None:
+        warnings += _fill_sports(sports_slide, group, sports)
     keep = set(KEEP)
     if delivery is not None and "report:delivery_recap" in keys:
-        warnings += ra._fill_delivery_recap(prs.slides[keys["report:delivery_recap"]], delivery,
+        recap = prs.slides[keys["report:delivery_recap"]]
+        warnings += ra._fill_delivery_recap(recap, delivery,
                                             narrative_override=delivery_narrative(group, delivery))
+        _relabel_delivery(recap)
     else:
         keep.discard("report:delivery_recap")
-    _fill_takeaways(prs.slides[keys["report:takeaways"]], group, whats_next)
-    for store, slide in store_slides:
-        warnings += _fill_store(slide, group, store)
-    if group_site is not None:
-        warnings += _fill_group_site(group_site, group)
+    _fill_takeaways(prs.slides[keys["report:takeaways"]], group, delivery, whats_next)
+    places = [s.market.split(",")[0] for s in group.stores if s.market]
+    for row, slide in store_slides:
+        store = row["store"]
+        if slide_map.notes_key(slide) == STORE_ZIP_KEY:
+            warnings += _fill_store_zips(slide, group, row,
+                                         extras["store_zips"][store.store_id])
+            continue
+        facts = gs.store_facts(group, row, board["median"]["rate"], places,
+                               board["standouts"].get(store.store_id, ""))
+        text = takeaways.get(store.store_id) or gs.store_takeaway(facts)
+        warnings += _fill_store(slide, group, facts, text)
+    if site_slide is not None:
+        warnings += _fill_group_site(site_slide, group, site_facts)
 
-    ours = {SCOREBOARD_KEY, HIGHLIGHTS_KEY, STORE_KEY}
+    ours = {SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, ZIP_MAP_KEY, SPORTS_KEY,
+            STORE_KEY, STORE_ZIP_KEY, SITE_KEY}
     for index in sorted((i for i, s in enumerate(prs.slides)
                          if slide_map.notes_key(s) not in keep | ours), reverse=True):
         assembly.delete_slide(prs, index)
 
-    # Order: cover, summary, scoreboard, highlights, delivery, takeaways,
-    # appendix. The clones were appended in scoreboard / highlights / store
-    # order; the template's own slides are already in theirs.
+    # Order. The clones were appended in the order above (a store's ZIP page
+    # directly after its own page), so store pages keep their sequence.
     lst = prs.slides._sldIdLst
     entries = list(lst)
     by_key = {}
     for slide, entry in zip(prs.slides, entries):
-        by_key.setdefault(slide_map.notes_key(slide), []).append(entry)
-    ordered = [e for key in ("report:recap", "report:highlights", SCOREBOARD_KEY, HIGHLIGHTS_KEY,
-                             "report:delivery_recap", "report:takeaways", STORE_KEY)
-               for e in by_key.get(key, [])]
+        key = slide_map.notes_key(slide)
+        by_key.setdefault(STORE_KEY if key == STORE_ZIP_KEY else key, []).append(entry)
+    ordered = [e for key in ORDER for e in by_key.get(key, [])]
     for entry in entries:
         lst.remove(entry)
     for entry in ordered:
@@ -419,3 +801,28 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     ra.sweep_em_dashes(prs)
     prs.save(output_path)
     return [w for w in warnings if w]
+
+
+def _fill_store_zips(slide, group, row, facts):
+    """A store's optional second page: its ZIP heat map and top ZIPs."""
+    proto = _blank(slide, f"{row['name']}: Where It's Working", facts["headline"])
+    rws._picture(slide, facts["png"], 0.5, 2.08, 7.4, 4.6)
+    _header(slide, "Top ZIP codes by attributed rate", 8.2, 2.08, 4.6)
+    warnings = _table(slide, proto, "TopZips", 8.2, 2.4, 4.63,
+                      ["ZIP code", "Impressions", "Attributed rate"],
+                      [[z["zip"] + (f" {z['place']}" if z.get("place") else ""),
+                        _fmt_int(z["impressions"]), _fmt_pct(z["rate"])]
+                       for z in facts["rows"]], (2.2, 1.2, 1.2))
+    _footnote(slide, facts["footnote"])
+    _done(proto)
+    return warnings
+
+
+def store_facts_for(group):
+    """{store_id: facts} in scoreboard order: what each store's page shows
+    and what its takeaway is written from."""
+    board = gs.scoreboard(group)
+    places = [s.market.split(",")[0] for s in group.stores if s.market]
+    return {row["store"].store_id: gs.store_facts(
+        group, row, board["median"]["rate"], places,
+        board["standouts"].get(row["store"].store_id, "")) for row in board["rows"]}
