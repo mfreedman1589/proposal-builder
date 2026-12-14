@@ -605,6 +605,7 @@ def _figures(vehicles):
     read) vehicles."""
     out = {"viewed": len(vehicles), "sold": 0, "new_viewed": 0, "new_sold": 0,
            "used_viewed": 0, "used_sold": 0, "no_vin": 0, "unread": 0}
+    import vehicle_models
     models = {}
     for kind, model, sold, has_vin, read in vehicles:
         word = "new" if kind == "N" else "used"
@@ -614,7 +615,7 @@ def _figures(vehicles):
         if sold:
             out["sold"] += 1
             out[f"{word}_sold"] += 1
-        if model:
+        if model and not vehicle_models.is_placeholder(model):
             entry = models.setdefault(model, [0, 0])
             entry[0] += 1
             entry[1] += int(sold)

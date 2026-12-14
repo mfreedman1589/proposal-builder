@@ -355,15 +355,15 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
             draft_now()
             st.rerun()      # so the button reads "Write them again" beside the takeaways
         if current is not None:
-            edited_takes = st.data_editor(
-                pd.DataFrame([{"Store": names[sid], "Takeaway": current.get(sid, ""), "_id": sid}
-                              for sid in facts_by_store]),
-                key=f"group_take_edit_{signature[:12]}_{facts_stamp[:8]}", hide_index=True,
-                use_container_width=True,
-                column_config={"_id": None, "Store": st.column_config.TextColumn(disabled=True),
-                               "Takeaway": st.column_config.TextColumn(width="large")})
-            current = {row["_id"]: str(row.get("Takeaway") or "").strip()
-                       for row in edited_takes.to_dict("records")}
+            # One wrapping box per store, two across: a grid cell cuts a
+            # sentence off at the column's width until it is clicked.
+            columns = st.columns(2)
+            edited_takes = {}
+            for i, sid in enumerate(facts_by_store):
+                edited_takes[sid] = columns[i % 2].text_area(
+                    names[sid], value=current.get(sid, ""), height=110,
+                    key=f"group_take_edit_{signature[:12]}_{facts_stamp[:8]}_{sid}")
+            current = {sid: str(text or "").strip() for sid, text in edited_takes.items()}
 
     state_key = "group_generated"
     if st.button("Generate group report", type="primary", key=f"group_generate_{signature[:12]}"):

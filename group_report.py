@@ -1191,8 +1191,9 @@ def pacing(campaign, as_of):
 def data_checks(group, unmatched_delivery=(), unmatched_retargeting=()):
     checks = []
 
-    def add(kind, subject, text):
-        checks.append({"kind": kind, "subject": subject, "text": text})
+    def add(kind, subject, text, store_id=""):
+        checks.append({"kind": kind, "subject": subject, "text": text,
+                       **({"store_id": store_id} if store_id else {})})
 
     for line in unmatched_delivery:
         if int(line.get("delivered") or 0) > 0:
@@ -1225,15 +1226,18 @@ def data_checks(group, unmatched_delivery=(), unmatched_retargeting=()):
         if c.delivered and not c.has_store_pixel:
             add("no_store_pixel", name,
                 f"{name}: store pixel not connected to this advertiser. The deck shows "
-                f"\"{NO_VALUE}\" for its attributed rate.")
+                f"\"{NO_VALUE}\" for its attributed rate.",
+                    store_id=c.store_id)
         rate = c.rate
         if rate is not None and median:
             if rate > RATE_HIGH_MULTIPLE * median:
                 add("rate_high", name, f"{name}: attributed rate {rate:.2%} is "
-                                       f"{rate / median:.1f}x the group median. Check pixel/landing page.")
+                                       f"{rate / median:.1f}x the group median. Check pixel/landing page.",
+                    store_id=c.store_id)
             elif rate < RATE_LOW_MULTIPLE * median:
                 add("rate_low", name, f"{name}: attributed rate {rate:.2%} is "
-                                      f"{rate / median:.2f}x the group median. Check pixel/landing page.")
+                                      f"{rate / median:.2f}x the group median. Check pixel/landing page.",
+                    store_id=c.store_id)
         if total_central and total_delivered and c.attributed_central:
             central_share = c.attributed_central / total_central
             impression_share = c.delivered / total_delivered

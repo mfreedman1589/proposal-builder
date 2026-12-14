@@ -789,15 +789,14 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     else:
         keep.discard("report:delivery_recap")
     _fill_takeaways(prs.slides[keys["report:takeaways"]], group, delivery, whats_next)
-    places = [s.market.split(",")[0] for s in group.stores if s.market]
+    planned = store_facts_for(group)
     for row, slide in store_slides:
         store = row["store"]
         if slide_map.notes_key(slide) == STORE_ZIP_KEY:
             warnings += _fill_store_zips(slide, group, row,
                                          extras["store_zips"][store.store_id])
             continue
-        facts = gs.store_facts(group, row, board["median"]["rate"], places,
-                               board["standouts"].get(store.store_id, ""))
+        facts = planned[store.store_id]
         text = takeaways.get(store.store_id) or gs.store_takeaway(facts)
         warnings += _fill_store(slide, group, facts, text, gs.lead_with(lead_with))
     if site_slide is not None:
@@ -847,6 +846,6 @@ def store_facts_for(group):
     and what its takeaway is written from."""
     board = gs.scoreboard(group)
     places = [s.market.split(",")[0] for s in group.stores if s.market]
-    return {row["store"].store_id: gs.store_facts(
+    return gs.plan_takeaways({row["store"].store_id: gs.store_facts(
         group, row, board["median"]["rate"], places,
-        board["standouts"].get(row["store"].store_id, "")) for row in board["rows"]}
+        board["standouts"].get(row["store"].store_id, "")) for row in board["rows"]})

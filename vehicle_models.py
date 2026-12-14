@@ -45,6 +45,13 @@ def _word(token):
     return token[:1].upper() + token[1:].lower()
 
 
+def is_placeholder(label):
+    """True for a label that names no model: the scan engine's own "Unknown
+    Vehicle" for a page address it could not read. Such a page is counted as
+    a vehicle and never shown as a model."""
+    return str(label or "").strip().lower().startswith("unknown")
+
+
 def clean_model(label, places=()):
     """A model label as a client reads it ("Toyota 4Runner", "Ford F-250
     Super Duty", "Kia Telluride"), or "" for nothing usable.
@@ -53,7 +60,7 @@ def clean_model(label, places=()):
     caller knows, e.g. the stores' own), fixes case, and writes the F-Series
     and other hyphenated badges one way."""
     text = re.sub(r"\s+", " ", str(label or "").replace("+", " ").replace("_", " ")).strip()
-    if not text:
+    if not text or is_placeholder(text):
         return ""
     text = re.sub(r"\s+in\s+[A-Za-z].*$", "", text, flags=re.I)
     for place in sorted((p for p in places if p), key=len, reverse=True):

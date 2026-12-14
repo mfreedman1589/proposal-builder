@@ -864,8 +864,7 @@ def check_story(g):
                 for r in rows[:3]}
     ids = list(by_store)
     f0 = by_store[ids[0]]
-    good = (f"{f0['impressions']:,} impressions reached your audience, and "
-            f"{story._pct(f0['rate'])} of your ads were followed by a site visit.")
+    good = f"{f0['impressions']:,} impressions reached your audience."
 
     def numbers(texts, payload):
         import re
@@ -904,6 +903,84 @@ def check_story(g):
     check("a takeaway that sets a store's campaigns against each other is set aside",
           any("campaigns" in why for why in gt.problems(
               "Your Spanish campaign led your other campaign.", south_facts)))
+
+    # The response fact a takeaway may state (Matt, 2026-12-14).
+    def store(i=0, **over):
+        base = {"name": f"QA-TEST Store {i}", "market": "Testville, VA", "impressions": 100000,
+                "visitors": 300 + i, "rate": 0.02, "median_rate": 0.01, "rate_multiple": 2.0,
+                "visitor_rate": 0.003 + i / 10000, "total_views": 1000,
+                "service_views": 40 + 5 * i, "flagged": False, "page_rows": [],
+                "viewed_models": [{"model": "Ford F-150", "views": 90},
+                                  {"model": "Ford Mustang", "views": 40}],
+                "vehicles": {"viewed": 200 + i, "sold": 60 + 2 * i, "new_viewed": 100,
+                             "new_sold": 20 + i, "used_viewed": 100 + i, "used_sold": 40 + i},
+                "sold_models": [{"model": "Ford F-150", "viewed": 50, "sold": 19 + i},
+                                {"model": "Ford Mustang", "viewed": 20, "sold": 9}]}
+        return {**base, **over}
+
+    flagged = store(flagged=True, rate=0.1204, rate_multiple=8.5, lead="sold")
+    built = story.store_takeaway(flagged)
+    check("a store the review list flags gets no response figure in its takeaway",
+          story.takeaway_response(flagged) is None
+          and not any(w in built.lower() for w in ("household", "median", "12.04", "8.5x",
+                                                    "site visit"))
+          and "attributed_rate" not in gt.payload(flagged)
+          and "households_that_visited_the_site" not in gt.payload(flagged), built)
+    check("a drafted response figure for a flagged store is set aside",
+          any("flagged" in why for why in gt.problems(
+              "60 of the 200 vehicles your audience viewed have since sold. 12.04% of your ads "
+              "were followed by a site visit, 8.5x the group median.", flagged))
+          and any("flagged" in why for why in gt.problems(
+              "60 of the 200 vehicles your audience viewed have since sold. 300 households "
+              "visited your site.", flagged)))
+    check("the review list's pixel and landing checks name their store",
+          all(c.get("store_id") for c in g.checks
+              if c["kind"] in story.RESPONSE_FLAG_KINDS)
+          and story.response_flagged(g) == {c["store_id"] for c in g.checks
+                                            if c["kind"] in story.RESPONSE_FLAG_KINDS})
+    kinds = {m: (story.takeaway_response(store(rate_multiple=m, rate_rank=rank)) or ("",))[0]
+             for m, rank in ((1.1, 9), (1.2, 5), (2.2, 3), (3.0, 2), (3.4, 2))}
+    check("a multiple of the median is stated only from 1.2x to 3x",
+          kinds == {1.1: "households", 1.2: "multiple", 2.2: "multiple", 3.0: "multiple",
+                    3.4: "households"}, kinds)
+    first = story.takeaway_response(store(rate_multiple=3.4, rate_rank=1))
+    check("above 3x, only the first-ranked store gets rank wording, with no multiple",
+          first == ("rank", "Your ads drew the strongest response in the group."), first)
+    mid = store(lead="sold")
+    check("a drafted multiple outside the band, or rank wording for another store, is set aside",
+          gt.problems("60 of the 200 vehicles your audience viewed have since sold. 2.00% of "
+                      "your ads were followed by a site visit, 2.0x the group median.", mid) == []
+          and gt.problems("60 of the 200 vehicles your audience viewed have since sold. Ads "
+                          "ran at 8.5x the group median.", mid)
+          and gt.problems("60 of the 200 vehicles your audience viewed have since sold, the "
+                          "strongest response in the group.", mid))
+
+    # The opening fact varies by store; no kind opens more than six.
+    many = story.plan_takeaways({f"s{i}": store(i) for i in range(18)})
+    leads = [f["lead"] for f in many.values()]
+    check("no more than six stores open on the same kind of fact",
+          max(leads.count(k) for k in set(leads)) <= story.TAKEAWAY_LEAD_MAX
+          and len(set(leads)) >= 3, {k: leads.count(k) for k in set(leads)})
+    check("every code-built takeaway opens on its store's lead fact and passes its own checks",
+          all(gt.opening_problem(story.store_takeaway(f), f) == ""
+              and gt.problems(story.store_takeaway(f), f) == [] for f in many.values()),
+          [(f["lead"], story.store_takeaway(f), gt.problems(story.store_takeaway(f), f))
+           for f in many.values() if gt.problems(story.store_takeaway(f), f)][:2])
+    service = store(lead="service")
+    check("a drafted takeaway that opens on another fact is set aside",
+          gt.opening_problem("60 of the 200 vehicles your audience viewed have since sold.",
+                             service)
+          and gt.opening_problem("Service pages drew 40 of your site's 1,000 page views.",
+                                 service) == "")
+    one_store = story.plan_takeaways({"s": store(flagged=True)})["s"]
+    check("a flagged store never opens on its households",
+          one_store["lead"] != "households", one_store["lead"])
+
+    import vehicle_models
+    check("a page address the scan engine cannot read names no model",
+          vehicle_models.clean_model("Unknown Vehicle") == ""
+          and vehicle_models.is_placeholder("Unknown Vehicle")
+          and not vehicle_models.is_placeholder("Ford F-150"))
 
 
 def check_sports_and_zips():

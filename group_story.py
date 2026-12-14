@@ -794,6 +794,9 @@ def store_facts(group, row, median_rate, places=(), standing=""):
                         "rate": c.rate} for c in campaigns] if len(campaigns) > 1 else []),
         "page_rows": pages, "total_views": total,
         "viewed_models": viewed, "sold_models": sold, "standing": standing,
+        "visitor_rate": row.get("visitor_rate"),
+        "service_views": _category_views(group, store.sites).get("Service", 0),
+        "flagged": store.store_id in response_flagged(group),
     }
 
 
@@ -810,33 +813,179 @@ def visits_tile(facts, lead=LEAD_HOUSEHOLDS):
             "Households that visited the site")
 
 
+RESPONSE_FLAG_KINDS = ("rate_high", "rate_low", "no_store_pixel")
+MULTIPLE_MIN, MULTIPLE_MAX = 1.2, 3.0     # a multiple of the median is stated only inside this
+TAKEAWAY_LEAD_MAX = 6                     # stores that may open on the same kind of fact
+TAKEAWAY_LEADS = ("sold", "top_models", "new_used", "service", "households")
+NEW_USED_MIN_VIEWED = 20
+SERVICE_MIN_VIEWS = 10
+
+
+def response_flagged(group):
+    """Store ids the review list flags for a pixel or landing-page check. A
+    takeaway states no response figure for these stores."""
+    return {c["store_id"] for c in group.checks
+            if c.get("store_id") and c.get("kind") in RESPONSE_FLAG_KINDS}
+
+
+def takeaway_response(facts):
+    """The one site-response fact a store's takeaway may state, as (kind,
+    sentence), or None. A flagged store gets none. A multiple of the group
+    median is stated only from 1.2x to 3x; above 3x the first-ranked store
+    gets rank wording and any other store its households."""
+    if facts.get("flagged"):
+        return None
+    multiple, rate = facts.get("rate_multiple"), facts.get("rate")
+    households = (("households", f"{_int(facts['visitors'])} households visited your site.")
+                  if facts.get("visitors") else None)
+    if multiple is None or rate is None:
+        return households
+    if MULTIPLE_MIN <= round(multiple, 1) <= MULTIPLE_MAX:
+        return ("multiple", f"{_pct(rate)} of your ads were followed by a site visit, "
+                            f"{multiple:.1f}x the group median.")
+    if multiple > MULTIPLE_MAX and facts.get("rate_rank") == 1:
+        return ("rank", "Your ads drew the strongest response in the group.")
+    return households
+
+
+def _lead_candidates(facts):
+    """{kind: the store's own measure of it} for each lead fact the store can
+    open on. The measure is ranked against the other stores' to find what
+    stands out for this one."""
+    out = {}
+    v = facts.get("vehicles") or {}
+    sold_models = facts.get("sold_models") or []
+    if v.get("viewed") and v.get("sold"):
+        out["sold"] = v["sold"] / v["viewed"]
+        if sold_models:
+            out["top_models"] = sold_models[0]["sold"] / v["sold"]
+    pcts = [(v[f"{kind}_sold"] / v[f"{kind}_viewed"]) for kind in ("new", "used")
+            if v.get(f"{kind}_viewed", 0) >= NEW_USED_MIN_VIEWED]
+    if len(pcts) == 2:
+        out["new_used"] = abs(pcts[0] - pcts[1])
+    if facts.get("service_views", 0) >= SERVICE_MIN_VIEWS and facts.get("total_views"):
+        out["service"] = facts["service_views"] / facts["total_views"]
+    if facts.get("visitors") and not facts.get("flagged"):
+        out["households"] = facts.get("visitor_rate") or 0
+    return out
+
+
+def plan_takeaways(facts_by_store):
+    """Give every store's facts its place by attributed rate ("rate_rank")
+    and the kind of fact its takeaway opens on ("lead"): the one the store
+    stands highest on against the other stores, with no kind opening more
+    than TAKEAWAY_LEAD_MAX takeaways. Returns the same dict."""
+    rated = sorted((f["rate"] for f in facts_by_store.values() if f.get("rate") is not None),
+                   reverse=True)
+    for f in facts_by_store.values():
+        f["rate_rank"] = rated.index(f["rate"]) + 1 if f.get("rate") is not None else None
+    candidates = {sid: _lead_candidates(f) for sid, f in facts_by_store.items()}
+    scored = []
+    for kind_order, kind in enumerate(TAKEAWAY_LEADS):
+        values = sorted((c[kind] for c in candidates.values() if kind in c), reverse=True)
+        for store_order, (sid, c) in enumerate(candidates.items()):
+            if kind in c:
+                standing = 1 - values.index(c[kind]) / max(1, len(values))
+                scored.append((-standing, kind_order, store_order, sid, kind))
+    used, leads = {}, {}
+    for cap in (TAKEAWAY_LEAD_MAX, None):       # the cap first; past it only when unavoidable
+        for _standing, _k, _s, sid, kind in sorted(scored):
+            if sid in leads or (cap is not None and used.get(kind, 0) >= cap):
+                continue
+            leads[sid] = kind
+            used[kind] = used.get(kind, 0) + 1
+    for sid, f in facts_by_store.items():
+        f["lead"] = leads.get(sid) or "viewed_models"
+    return facts_by_store
+
+
+def takeaway_lead(facts):
+    """The kind of fact a store's takeaway opens on (see `plan_takeaways`);
+    for facts that were never planned, its sold vehicles when it has them."""
+    lead = facts.get("lead")
+    if lead:
+        return lead
+    return "sold" if "sold" in _lead_candidates(facts) else "viewed_models"
+
+
+def _sold_models_text(facts, limit=2):
+    """The top models sold with their counts; after the first, only a model
+    with two or more sold is worth naming."""
+    rows = (facts.get("sold_models") or [])[:limit]
+    rows = rows[:1] + [m for m in rows[1:] if m["sold"] >= 2]
+    names = vehicle_models.drop_shared_make([m["model"] for m in rows])
+    return _join([f"{name} ({m['sold']})" for name, m in zip(names, rows)])
+
+
+def _sold_sentence(facts, led=True):
+    v = facts.get("vehicles") or {}
+    if not (v.get("viewed") and v.get("sold")):
+        return ""
+    models = _sold_models_text(facts) if led and len(facts.get("sold_models") or []) >= 2 else ""
+    models = models if " and " in models else ""
+    return (f"{_int(v['sold'])} of the {_int(v['viewed'])} vehicles your audience viewed have "
+            f"since sold{', led by ' + models if models else ''}.")
+
+
+def _viewed_sentence(facts):
+    models = vehicle_models.drop_shared_make([m["model"] for m in facts.get("viewed_models") or []])
+    return f"{_join(models[:2])} drew the most page views on your site." if models else ""
+
+
+def takeaway_opening(facts):
+    """The first sentence of a store's code-built takeaway: its lead fact."""
+    lead = takeaway_lead(facts)
+    v = facts.get("vehicles") or {}
+    if lead == "sold":
+        return _sold_sentence(facts)
+    if lead == "top_models":
+        return (f"{_sold_models_text(facts, 3)} led the models your audience viewed that have "
+                f"since sold.")
+    if lead == "new_used":
+        used, new = (f"{v[f'{kind}_sold'] / v[f'{kind}_viewed'] * 100:.0f}%"
+                     for kind in ("used", "new"))
+        return (f"{used} of the used vehicles your audience viewed have since sold, and {new} "
+                f"of the new.")
+    if lead == "service":
+        return (f"Service pages drew {_int(facts['service_views'])} of your site's "
+                f"{_int(facts['total_views'])} page views.")
+    if lead == "households":
+        # A store that may be set against the median opens on that instead.
+        response = takeaway_response(facts)
+        if response and response[0] == "multiple":
+            return response[1]
+        return f"{_int(facts['visitors'])} households visited your site after seeing an ad."
+    return _viewed_sentence(facts)
+
+
+def takeaway_second(facts):
+    """(kind, sentence) for the second sentence of a store's takeaway, or
+    None: its sold vehicles when the opening was something else, otherwise
+    its one site-response fact (`takeaway_response`: none for a flagged
+    store, which gets its most-viewed models instead)."""
+    lead = takeaway_lead(facts)
+    response = takeaway_response(facts)
+    sold = _sold_sentence(facts, led=lead != "top_models")
+    if lead == "top_models":
+        return ("sold", sold) if sold else None
+    if lead in ("sold", "viewed_models"):
+        if response:
+            return response
+        viewed = _viewed_sentence(facts) if lead == "sold" else ""
+        return ("viewed", viewed) if viewed else None
+    if sold:
+        return ("sold", sold)
+    return response if response and lead != "households" else None
+
+
 def store_takeaway(facts):
     """One or two sentences on a store, built from its facts alone (the
     fallback for the drafted takeaway, and what a store gets with no model
-    call)."""
-    v = facts["vehicles"]
-    first = ""
-    if v and v["viewed"]:
-        models = vehicle_models.drop_shared_make([m["model"] for m in facts["sold_models"]])
-        led = ""
-        if len(models) >= 2:
-            led = (f", led by {models[0]} ({facts['sold_models'][0]['sold']}) and {models[1]} "
-                   f"({facts['sold_models'][1]['sold']})")
-        first = (f"{_int(v['sold'])} of the {_int(v['viewed'])} vehicles your audience viewed "
-                 f"have since sold{led}.")
-    elif facts["viewed_models"]:
-        models = vehicle_models.drop_shared_make([m["model"] for m in facts["viewed_models"]])
-        first = f"{_join(models[:2])} drew the most page views on the site."
-    second = ""
-    multiple = facts["rate_multiple"]
-    if multiple is not None and facts["rate"] is not None:
-        if multiple >= 1.15:
-            second = (f"Ads sent households to the site at {multiple:.1f}x the group median "
-                      f"rate.")
-        elif facts["visitors"]:
-            second = (f"{_int(facts['visitors'])} households visited the site after seeing an "
-                      f"ad, an attributed rate of {_pct(facts['rate'])}.")
-    elif facts["impressions"]:
+    call): its lead fact (`takeaway_opening`), then `takeaway_second`."""
+    first = takeaway_opening(facts)
+    second = takeaway_second(facts)
+    second = second[1] if second else ""
+    if not first and not second and facts.get("impressions"):
         second = f"The campaign delivered {_int(facts['impressions'])} impressions."
     return " ".join(part for part in (first, second) if part)
 
