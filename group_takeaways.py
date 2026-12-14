@@ -7,6 +7,11 @@ through the wording rules below, and a store whose sentence fails either
 gets the code-built sentence (group_story.store_takeaway) instead. A rep can
 edit any takeaway before Generate and never has to.
 
+A takeaway leads with the viewed vehicles that have since sold and the top
+models sold, then gives one site-response fact. It never sets a store's
+campaigns against each other: the "Your campaigns" table carries that, so
+the per-campaign figures are not in the facts the model reads.
+
 Pure apart from the two callables the caller passes in: `call_json(prompt)
 -> (dict, error)` (claude_client._call_claude_json) and `number_check(
 [(label, text)], facts) -> violations` (the report's own checker).
@@ -17,6 +22,7 @@ import re
 import group_story as gs
 
 MAX_WORDS = 60
+ABOVE_MEDIAN = 1.15
 MAX_SENTENCES = 2
 
 # Wording a store takeaway never uses (the report's standing rules).
@@ -34,6 +40,9 @@ _BANNED = (
     (r"\bsales?\b", "says \"sales\""),
     (r"\bvisits? per\b|\btimes each\b", "a visit-count claim"),
     (r"—", "an em dash"),
+    (r"\b(?:both|two|either|each|other|second|first) campaigns?\b|\bcampaigns\b"
+     r"|\b(?:spanish|english)(?:-language)?\b",
+     "compares the store's campaigns"),
 )
 
 
@@ -41,18 +50,18 @@ def payload(facts):
     """A store's facts as the model reads them (and as the number checker
     traces them): display strings beside the raw counts."""
     v = facts.get("vehicles") or {}
+    # A store is set against the group median only when it is clearly above
+    # it (the code-built sentence's own rule); otherwise its site-response
+    # fact is the households that visited.
+    above = facts["rate_multiple"] is not None and facts["rate_multiple"] >= ABOVE_MEDIAN
     out = {
         "store": facts["name"], "market": facts["market"],
         "impressions": facts["impressions"],
         "households_that_visited_the_site": facts["visitors"],
         "attributed_rate": gs._pct(facts["rate"]) if facts["rate"] is not None else None,
         "group_median_attributed_rate": (gs._pct(facts["median_rate"])
-                                         if facts["median_rate"] else None),
-        "attributed_rate_vs_median": (f"{facts['rate_multiple']:.1f}x"
-                                      if facts["rate_multiple"] is not None else None),
-        "campaigns": [{"campaign": c["label"], "impressions": c["impressions"],
-                       "attributed_rate": gs._pct(c["rate"]) if c["rate"] is not None else None}
-                      for c in facts["campaigns"]],
+                                         if facts["median_rate"] and above else None),
+        "attributed_rate_vs_median": f"{facts['rate_multiple']:.1f}x" if above else None,
         "most_viewed_models": [{"model": m["model"], "page_views": m["views"]}
                                for m in facts["viewed_models"]],
         "page_types": [{"page_type": r["label"], "page_views": r["views"],
@@ -90,9 +99,14 @@ def build_prompt(group_name, period, facts_by_store):
         "For EACH store below, write a takeaway of one or two sentences, addressed to the "
         "dealer (\"your audience\", \"your site\"), from that store's facts alone.\n\n"
         "How to write it:\n"
-        "- Lead with what is most notable about THIS store: its vehicles (viewed vehicles that "
-        "have since sold, new against used, the models that led), then how its ads sent "
-        "households to the site against the group median.\n"
+        "- Lead with the vehicles: how many of the vehicles the audience viewed have since "
+        "sold, as N of M (\"118 of the 380 vehicles your audience viewed have since sold\"), "
+        "and the top two or three models sold with their counts.\n"
+        "- Then give ONE site-response fact: the attributed rate against the group median "
+        "when the store's facts include that comparison, otherwise the households that "
+        "visited the site.\n"
+        "- A store with no vehicle figures leads with its most-viewed models instead.\n"
+        "- Write about the store as a whole. The page table lists its campaigns.\n"
         "- Describe sold vehicles as vehicles the audience viewed that have since sold. They "
         "show inventory that moved after the audience viewed it.\n"
         "- Say \"viewed\" for what the audience did with a vehicle, and \"have since sold\" for "
@@ -102,7 +116,6 @@ def build_prompt(group_name, period, facts_by_store):
         "- Use only figures that appear in the store's facts, written exactly as given. Quote "
         "at most four figures. State figures as they are; leave sums, differences and ratios "
         "to the facts.\n"
-        "- A store with two campaigns may name both.\n"
         "- Plain statements in the past tense about this month. Leave next steps, advice, "
         "delivery timing, ZIP codes, time of day and publishers to other pages.\n"
         "- Plain punctuation: commas, periods, parentheses and colons.\n"

@@ -6435,6 +6435,47 @@ def with_targeting(attribution, targeted_zips=None, delivery=None):
     return out
 
 
+# "Lead with" on an auto dealer's report (2026-12-14): the highlights' site
+# tile leads with unique households (the default, the tile as it always was)
+# or with total page views, the households under them. The same setting a
+# group report's store pages have (group_story.visits_tile). Page views,
+# never "visits": the export counts households per page, not sessions.
+VISITS_LEAD_HOUSEHOLDS, VISITS_LEAD_PAGE_VIEWS = "households", "page_views"
+VISITS_LEAD_OPTIONS = {VISITS_LEAD_HOUSEHOLDS: "Unique households",
+                       VISITS_LEAD_PAGE_VIEWS: "Total page views"}
+
+
+def with_visits_lead(attribution, lead):
+    """A copy of `attribution` carrying the rep's "Lead with" choice
+    (visits_lead); anything but total page views is the default."""
+    if attribution is None:
+        return None
+    out = copy.copy(attribution)
+    out.visits_lead = (VISITS_LEAD_PAGE_VIEWS if lead == VISITS_LEAD_PAGE_VIEWS
+                       else VISITS_LEAD_HOUSEHOLDS)
+    return out
+
+
+def page_view_total(attribution):
+    """Every page's count in the URL report, summed: page views."""
+    by_url = getattr(attribution, "by_url", None) or {}
+    values = by_url.values() if isinstance(by_url, dict) else [
+        getattr(r, "visitors", 0) for r in by_url]
+    return sum(int(v or 0) for v in values)
+
+
+def visits_tile(attribution):
+    """(value, label) for the highlights' site tile, or None for the
+    template's own unique-visitors tile (the default)."""
+    if getattr(attribution, "visits_lead", None) != VISITS_LEAD_PAGE_VIEWS:
+        return None
+    total = page_view_total(attribution)
+    if not total:
+        return None
+    return (_int(total),
+            f"Page views, from {_int(attribution.attributed_unique_visitors)} households")
+
+
 def campaign_market_rows(attribution, targeted=None):
     """The markets the campaign ran in: every by_market row except spillover
     (is_spillover_market). The ONE list behind the recap, the breakdown
@@ -9334,6 +9375,16 @@ def _fill_highlights(slide, attribution, delivery, highlight_bullets, include_co
         "HEADLINE_UNIQUE_VISITORS": _int(attribution.attributed_unique_visitors),
         "HEADLINE_ATTRIBUTED_RATE": _pct(attribution.attributed_rate),
     }
+    lead_tile = visits_tile(attribution)
+    if lead_tile:
+        # "Lead with: Total page views": the page views lead, the households
+        # go under them, and the tile's month-over-month caption (a change in
+        # unique visitors) goes, since it would read as a change in page views.
+        tokens["HEADLINE_UNIQUE_VISITORS"] = lead_tile[0]
+        label = _shape_or_none(slide, "VisitorsTileLabel")
+        if label is not None:
+            _set_shape_text(label, lead_tile[1])
+        _delete_named_shapes(slide, "VisitorsTileDelta")
     cpv = cpv_tile_value(cost_per_visit)
     tiles = ["ImpressionsTile", "VisitorsTile", "RateTile"]
     if include_conversions:

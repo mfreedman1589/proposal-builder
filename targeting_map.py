@@ -1276,8 +1276,21 @@ def _draw_legend(draw, series, x0, height, palette, overlap_entries=(), multi_en
             return
 
 
+_PLACE_SUFFIXES = (" city", " town", " village", " borough", " municipality", " CDP")
+
+
+def plain_place_name(name):
+    """A Census place name without its type ("Reston CDP" -> "Reston",
+    "Alexander City city" -> "Alexander City")."""
+    text = str(name or "").strip()
+    for suffix in _PLACE_SUFFIXES:
+        if text.endswith(suffix) and len(text) > len(suffix):
+            return text[:-len(suffix)].strip()
+    return text
+
+
 def _draw_place_labels(draw, project, frame_bounds, map_w, height, palette,
-                       max_labels=MAX_PLACE_LABELS):
+                       max_labels=MAX_PLACE_LABELS, font=None, plain_names=False):
     """The largest places actually in frame, up to `max_labels`,
     overlaps suppressed rather than crowded: a place whose marker sits too
     close to an already-placed one, or whose text box would overlap an
@@ -1292,7 +1305,7 @@ def _draw_place_labels(draw, project, frame_bounds, map_w, height, palette,
                  if min_lat <= p["lat"] <= max_lat and min_lon <= p["lon"] <= max_lon]
     candidates.sort(key=lambda p: -p["pop"])
 
-    font = _place_font()
+    font = font or _place_font()
     marker_color = palette["place_marker"]
     text_color = palette["place_text"]
     halo = palette["place_text_halo"]
@@ -1308,7 +1321,7 @@ def _draw_place_labels(draw, project, frame_bounds, map_w, height, palette,
             continue
         if any(math.hypot(x - px, y - py) < _LABEL_MIN_MARKER_GAP for px, py in placed_markers):
             continue
-        text = place["name"]
+        text = plain_place_name(place["name"]) if plain_names else place["name"]
         bbox = font.getbbox(text)
         text_w, text_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
         tx, ty = x + 5, y - text_h - 2
@@ -1320,7 +1333,11 @@ def _draw_place_labels(draw, project, frame_bounds, map_w, height, palette,
             continue
 
         draw.ellipse([x - 2, y - 2, x + 2, y + 2], fill=marker_color)
-        if halo:
+        if halo and plain_names:
+            # A larger label over solid fills: a real outline, not a 1px halo.
+            draw.text((tx, ty), text, font=font, fill=text_color, stroke_width=3,
+                      stroke_fill=halo)
+        elif halo:
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
                     if dx or dy:
@@ -1715,7 +1732,7 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
                       background=(255, 255, 255), dark=False,
                       legend_title="Attributed rate", value_format=None,
                       targeted_zips=None, thresholds=None, plain_zips=None, markers=None,
-                      legend=True):
+                      legend=True, frame_plain=True, place_labels=None):
     """A choropleth PNG of `zip_values` -- {zip: numeric value} -- with each
     zip's real ZCTA AREA shaded by quantile bin.
 
@@ -1773,6 +1790,10 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
     outline (too little volume to rate) and kept in frame. `markers` is
     [(lat, lon)], drawn as ringed dots over the fills (store locations).
     `legend=False` leaves the key off and gives the map the full width.
+    `frame_plain=False` frames the map on the shaded ZIP codes alone (an
+    unrated one is drawn where it falls in frame and never widens it).
+    `place_labels` is {"max": n, "size": px}: that many place labels at that
+    size, each without its Census type ("city", "town").
     """
     points = geo_resolver._data()["zip_points"]
     plotted = {}
@@ -1844,7 +1865,7 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
             for x, y in ring:
                 lons.append(x)
                 lats.append(y)
-    for rings in plain_rings.values():
+    for rings in (plain_rings.values() if frame_plain else ()):
         for ring in rings:
             for x, y in ring:
                 lons.append(x)
@@ -1933,8 +1954,14 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
     label_palette = dict(palette)
     if not label_palette.get("place_text_halo"):
         label_palette["place_text_halo"] = (255, 255, 255, 235)
-    _draw_place_labels(draw, project, frame_bounds, map_w, height_px, label_palette,
-                      max_labels=_CHOROPLETH_PLACE_LABELS)
+    if place_labels:
+        _draw_place_labels(draw, project, frame_bounds, map_w, height_px, label_palette,
+                           max_labels=int(place_labels.get("max") or _CHOROPLETH_PLACE_LABELS),
+                           font=ImageFont.load_default(size=int(place_labels.get("size") or 11)),
+                           plain_names=True)
+    else:
+        _draw_place_labels(draw, project, frame_bounds, map_w, height_px, label_palette,
+                           max_labels=_CHOROPLETH_PLACE_LABELS)
     # The "Targeted zip codes" swatch is added ONLY when at least one
     # outline was actually drawn (`targeted_drawn`, resolved above from
     # real polygons) -- never merely because `targeted_zips` was passed,

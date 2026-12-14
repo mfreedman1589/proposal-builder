@@ -696,6 +696,32 @@ def check_sites():
     check("one site: the slide is dropped",
           "report:site_comparison" not in [slide_map.notes_key(s) for s in Presentation(str(one)).slides])
 
+    # "Lead with" (2026-12-14): unique households by default; total page views
+    # when the rep picks it, the households under them.
+    def site_tile(path):
+        slide = next(s for s in Presentation(str(path)).slides
+                     if slide_map.notes_key(s) == "report:highlights")
+        text = {sh.name: sh.text_frame.text for sh in slide_map.iter_all_shapes(slide.shapes)
+                if sh.has_text_frame}
+        return text.get("VisitorsTileValue"), text.get("VisitorsTileLabel")
+    plain = attribution()
+    views = ra.page_view_total(plain)
+    check("Lead with, default: the tile is unique visitors, as it always was",
+          site_tile(one) == (f"{plain.attributed_unique_visitors:,}",
+                             "Attributed unique website visitors"), site_tile(one))
+    led = scan(TMP / "lead_page_views.pptx")
+    ra.build_report_deck(str(template()), ra.with_visits_lead(plain, ra.VISITS_LEAD_PAGE_VIEWS),
+                         delivery(), str(led), client_name=CLIENT,
+                         goals_bullets=["Drive vehicle sales"], whats_next_bullets=["Keep going"],
+                         vertical="auto")
+    check("Lead with total page views: page views lead, the households under them",
+          views and site_tile(led) == (
+              f"{views:,}", f"Page views, from {plain.attributed_unique_visitors:,} households"),
+          (views, site_tile(led)))
+    check("an unknown choice is the default",
+          ra.visits_tile(ra.with_visits_lead(plain, "visits")) is None
+          and ra.visits_tile(plain) is None)
+
 
 class _Upload:
     def __init__(self, name, data):

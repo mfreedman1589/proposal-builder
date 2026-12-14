@@ -23494,6 +23494,18 @@ def _render_attribution_report_builder():
         "Compare locations", value=False, key="attr_compare_locations",
         help="Adds a column per location (the ones the goals name) to the goal path on the "
              "Where Visitors Went slide. Off: one combined path, no location comparison.")
+    # "Lead with" (2026-12-14): an auto dealer's report can lead its site tile
+    # with total page views instead of unique households, as a group report's
+    # store pages can. Default: unique households, the tile as it always was.
+    if report_assembly.is_auto_report(vertical_for_facts, analyst_for_report) and not sports_only:
+        visits_lead = st.radio(
+            "Lead with", list(report_assembly.VISITS_LEAD_OPTIONS),
+            format_func=report_assembly.VISITS_LEAD_OPTIONS.get, horizontal=True,
+            key="attr_visits_lead",
+            help="The main number on the highlights' site tile. Total page views shows the "
+                 "households under it. Everything else in the report counts households "
+                 "either way.")
+        attribution_obj = report_assembly.with_visits_lead(attribution_obj, visits_lead)
     audience_package = report_assembly.audience_package_phrase(delivery_dict)
     audience_names = _render_audience_names(attribution_obj, audience_package)
     attribution_obj = report_assembly.with_audience_names(attribution_obj, audience_names,
@@ -23979,6 +23991,7 @@ def _render_attribution_report_builder():
                         "cpv_on": bool(st.session_state.get("attr_cpv_on")),
                         "compare_locations": bool(st.session_state.get(
                             "attr_compare_locations")),
+                        "visits_lead": st.session_state.get("attr_visits_lead"),
                         "page_overrides": page_overrides or {},
                         "creative_names": creative_names or {},
                         "audience_names": st.session_state.get("attr_audience_names") or {},
@@ -24147,6 +24160,9 @@ def _report_row_attribution_delivery(report_json):
     delivery = report_assembly.rehydrate_delivery(report_json.get("delivery"))
     if (report_json or {}).get("page_stages") and attribution is not None:
         attribution = report_assembly.with_page_stages(attribution, report_json["page_stages"])
+    lead = ((report_json or {}).get("phase8_inputs") or {}).get("visits_lead")
+    if lead and attribution is not None:
+        attribution = report_assembly.with_visits_lead(attribution, lead)
     return attribution, delivery
 
 

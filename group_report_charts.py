@@ -13,8 +13,8 @@ def render_store_bars(labels, values, median, width_emu, height_emu, value_label
     """Every store's attributed rate as a horizontal bar against the group
     median (a dashed line, labelled). Bars at or above the median are navy,
     below it lavender. A bar more than twice the third-highest is cut short
-    with a break mark; its label still shows the full rate. Returns
-    (png, names of the shortened bars)."""
+    with a break mark; its label still shows the full rate. The median line
+    never crosses a value label. Returns (png, names of the shortened bars)."""
     rows = [(label, value) for label, value in zip(labels, values) if value is not None]
     if len(rows) < 2:
         return None, []
@@ -33,6 +33,7 @@ def render_store_bars(labels, values, median, width_emu, height_emu, value_label
     cap = max(ranked[2] * 2, median * 2 if median else 0) if n >= 4 else ranked[0]
     cap = min(cap, ranked[0]) or ranked[0] or 1
     area = max(20, width_px - label_w - value_w - 8)
+    median_x = label_w + area * min(median, cap) / cap if median else None
     shortened = []
     for i, ((label, value), name, text) in enumerate(zip(rows, names, shown)):
         y = header_h + row_h * i + row_h / 2
@@ -47,9 +48,15 @@ def render_store_bars(labels, values, median, width_emu, height_emu, value_label
             x = label_w + bar * 0.86
             draw.polygon([(x, y - half - 2), (x + 10, y - half - 2), (x + 4, y + half + 2),
                           (x - 6, y + half + 2)], fill=(255, 255, 255, 255))
-        draw.text((label_w + bar + 7, y), text, font=font, fill=_NAVY, anchor="lm")
+        # A value label the median line would run through sits just right of
+        # the line instead, so the line never crosses a figure.
+        text_x = label_w + bar + 7
+        if median_x is not None and text_x - 5 <= median_x <= text_x + draw.textlength(
+                text, font=font) + 5:
+            text_x = median_x + 8
+        draw.text((text_x, y), text, font=font, fill=_NAVY, anchor="lm")
     if median:
-        x = label_w + area * min(median, cap) / cap
+        x = median_x
         rc._dashed_line(draw, (x, header_h), (x, height_px - 2), _GREY, width=2)
         draw.text((x + 6, header_h / 2), f"Median {median * 100:.2f}%", font=font, fill=_GREY,
                   anchor="lm")

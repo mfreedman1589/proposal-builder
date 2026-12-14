@@ -562,6 +562,23 @@ def check_deck(g):
     check("... and the ZIP tier line in months one and two", "A tier" in took)
     check("a rep's edited takeaway is the one on the store's page",
           any("QA-TEST edited takeaway." in t for t in texts2))
+    check("store pages lead with households by default, and close the page table on a total",
+          "Households that visited the site" in one and "Page views, from" not in one
+          and story.OTHER_PAGES in one and story.ALL_PAGE_VIEWS in one, one[:600])
+    out3 = TMP / "group_views.pptx"
+    gs.build_group_deck(str(TEMPLATE), g, ATTRIBUTION, DELIVERY, str(out3),
+                        lead_with=story.LEAD_PAGE_VIEWS)
+    keys3, texts3 = _deck_text(out3)
+    pages3 = [t for k, t in zip(keys3, texts3) if k == gs.STORE_KEY]
+    rated = [r for r in story.store_rows(g) if r["visitors"]]
+    check("Lead with total page views: the tile shows page views, from N households",
+          all(any(f"Page views, from {r['visitors']:,} households" in t for t in pages3)
+              for r in rated) and not any("Households that visited the site" in t
+                                          for t in pages3 if "Page views, from" in t))
+    check("... and the scoreboard still counts households",
+          texts3[keys3.index(gs.SCOREBOARD_KEY)] == by_key[gs.SCOREBOARD_KEY])
+    check("the page count is page views, never visits",
+          not any("page visits" in t.lower() for t in texts3))
 
 
 def analyst_facts(skip=("Harbor Volvo", "Summit Buick")):
@@ -811,6 +828,37 @@ def check_story(g):
     check("a store far from the group's ads per visiting household is on the review list",
           [f["subject"] for f in flags] == [rows[0]["name"], rows[3]["name"]], flags)
 
+    # Standouts: no kind on more than two rows.
+    kinds = {}
+    for items in story.standout_parts(g, rows).values():
+        for kind, _text in items:
+            kinds[kind] = kinds.get(kind, 0) + 1
+    check("no kind of standout is used more than twice",
+          kinds and max(kinds.values()) <= story.STANDOUT_TYPE_MAX, kinds)
+
+    # "Lead with": the store page's site tile; everything else stays on households.
+    check("the site tile leads with households by default",
+          story.visits_tile(facts) == (f"{facts['visitors']:,}",
+                                       "Households that visited the site"))
+    check("... and with page views, the households under them, when chosen",
+          story.visits_tile(facts, story.LEAD_PAGE_VIEWS)
+          == (f"{facts['total_views']:,}", f"Page views, from {facts['visitors']:,} households"))
+    check("an unknown stored choice is the default",
+          story.lead_with("visits") == story.LEAD_HOUSEHOLDS and story.lead_with(None)
+          == story.LEAD_HOUSEHOLDS)
+    check("a store's page types close on Other pages and add up to its page views",
+          facts["page_rows"][-1]["label"] == story.OTHER_PAGES
+          and sum(r["views"] for r in facts["page_rows"]) == facts["total_views"],
+          facts["page_rows"])
+    with_creative = gr.build_group(ATTRIBUTION, DELIVERY, OTT)
+    for x in with_creative.campaigns:
+        x.details = {"creative": "Dynamic ad, personalized to the store."}
+    with_creative.campaigns[0].details = {}
+    check("What ran names the creative when the roster has it, even with a store missing it",
+          story.creative_line(with_creative) and story.creative_line(with_creative)[0]
+          == f"One ad, personalized {len(with_creative.stores)} ways."
+          and story.creative_line(g) is None, story.creative_line(with_creative))
+
     # Store takeaways: one call, each checked against its own store's facts.
     by_store = {r["store"].store_id: story.store_facts(g, r, board["median"]["rate"])
                 for r in rows[:3]}
@@ -849,6 +897,13 @@ def check_story(g):
     failed, _r, err = gt.draft(G, "November 2026", by_store,
                                call_json=lambda p: (None, "no response"))
     check("a failed call falls back for every store", failed == none and err == "no response")
+    south_facts = story.store_facts(g, south, board["median"]["rate"])
+    check("a store's campaigns are not in the facts a takeaway is written from",
+          "campaigns" not in gt.payload(south_facts) and "campaign" not in gt.build_prompt(
+              G, "November 2026", {"s": south_facts}).split("STORES:")[1].lower())
+    check("a takeaway that sets a store's campaigns against each other is set aside",
+          any("campaigns" in why for why in gt.problems(
+              "Your Spanish campaign led your other campaign.", south_facts)))
 
 
 def check_sports_and_zips():
@@ -882,7 +937,18 @@ def check_sports_and_zips():
     check("... the market in a client's words", facts["market"] == "Washington, DC")
     unnamed = story.sports(block([event(9, "", "LIVE NFL REGULAR SEASON", 600)]))
     check("no game names: packages and networks only", unnamed["games"] == []
-          and unnamed["packages"][0]["games"] == 0)
+          and set(unnamed["packages"][0]) == {"package", "impressions"})
+    check("a sport's tile never carries a game count",
+          all("games" not in p for p in facts["packages"]))
+    shows = block([event(9, "QA Home at QA Away", "LIVE NFL REGULAR SEASON", 600),
+                   event(9, "QA Field Pass - QA Home at QA Away", "LIVE NFL REGULAR SEASON", 300),
+                   event(9, "QA Playbook: QA Home at QA Away", "LIVE NFL REGULAR SEASON", 300),
+                   event(14, "QA Pregame Show: QA State vs QA Tech", "LIVE NCAAF REGULAR SEASON",
+                         300),
+                   event(14, "QA Small at QA Tiny", "LIVE NCAAF REGULAR SEASON", 5)])
+    check("a show around a game is never listed as a game, nor is a game with almost no "
+          "impressions", story.sports(shows)["games"] == ["QA Home at QA Away"],
+          story.sports(shows)["games"])
     check("no live sports block: no slide", story.sports(SimpleNamespace(live_sports=None)) is None)
     att = SimpleNamespace(
         delivered_impressions=1000, attributed_impressions=40, attributed_rate=0.04,
@@ -917,6 +983,11 @@ def check_sports_and_zips():
     check("a small ZIP is never rated", all(r["zip"] != "20998" for r in gz._rated(gz.zip_rows(
         zips(rows)))))
     check("too little to map: no slide", gz.group_map(zips(rows[:3])) is None)
+    import targeting_map
+    check("a place label drops its Census type",
+          [targeting_map.plain_place_name(n) for n in
+           ("Reston CDP", "Alexander City city", "Vienna town", "City")]
+          == ["Reston", "Alexander City", "Vienna", "City"])
 
 
 def check_page():

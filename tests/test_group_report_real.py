@@ -33,7 +33,8 @@ def check(label, condition, detail=""):
 
 
 def pick(word):
-    return next((p for p in sorted(FIXTURES.glob("*.xlsx")) if word in p.name), None)
+    return next((p for p in sorted(FIXTURES.glob("*.xlsx"))
+                 if word in p.name and "Live Sports" not in p.name), None)
 
 
 def main():
@@ -108,6 +109,23 @@ def main():
         check("the top model sold is the F-150, 101 of 287",
               (top["model"], top["sold"], top["viewed"]) == ("Ford F-150", 101, 287), top)
 
+    print("\n== Live sports, with its own attribution export ==")
+    sports_file = next(iter(sorted(FIXTURES.glob("Live Sports*.xlsx"))), None)
+    if sports_file is None:
+        print("  SKIP  the Live Sports Website Attribution export is not present")
+    else:
+        sports_att = ai.parse_attribution_export(str(sports_file), slot="sports")
+        facts = story.sports(delivery, sports_att)
+        check("the sports export's own figures: 6,908 attributed ads from 1,654 households",
+              (facts["attribution"]["attributed"], facts["attribution"]["visitors"])
+              == (6908, 1654), facts["attribution"])
+        check("a rate for each sport, from its own RFPID",
+              {p["package"] for p in facts["attribution"]["by_package"]}
+              == {"NFL", "College football"}, facts["attribution"]["by_package"])
+        check("no sport carries a game count, and a 72-impression game is not named",
+              all(set(p) == {"package", "impressions"} for p in facts["packages"])
+              and facts["games"] == [], (facts["packages"], facts["games"]))
+
     print("\n== With the roster ==")
     rows, note = gri.parse_roster(str(paths["roster"]), month=date(2026, 11, 1),
                                   zip_to_market=lambda z: "M" + z[:2])
@@ -138,6 +156,15 @@ def main():
         check("the deck is a sound package", not package_check.check_package(str(out)))
         check("27 slides: 8 up front, 18 stores, the group site",
               len(Presentation(str(out)).slides) == 27, len(Presentation(str(out)).slides))
+        board = story.scoreboard(g2)
+        kinds = {}
+        for items in story.standout_parts(g2, board["rows"]).values():
+            for kind, _text in items:
+                kinds[kind] = kinds.get(kind, 0) + 1
+        check("every store has a standout, and no kind is used more than twice",
+              all(board["standouts"].values()) and max(kinds.values()) <= 2, kinds)
+        check("What ran names the creative from the roster",
+              story.creative_line(g2) is not None, story.what_ran(g2, delivery))
     print()
     if failures:
         print(f"{len(failures)} FAILED:")

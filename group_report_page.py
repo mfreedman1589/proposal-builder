@@ -231,6 +231,10 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
             help="A site that belongs to the whole group, not one store. Leave blank if the "
                  "group has none.")
         working = _apply_edits(proposed.profile, edited, group_sites_text, group_name)
+        # What the store pages lead with rides on the profile, so a saved
+        # group keeps its choice month to month.
+        working["lead_with"] = gs.lead_with(
+            st.session_state.get(f"group_lead_{signature[:12]}", working.get("lead_with")))
         working.setdefault("first_month", _campaign_month(
             working, proposed.period[1] or attribution.flight_end)[1])
         if st.button("Save these stores for next time", key=f"group_save_{signature[:12]}"):
@@ -281,7 +285,15 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
 
     month_default, first_month = _campaign_month(working, period_end)
     working["first_month"] = first_month
-    left, right = st.columns(2)
+    left, right, lead_col = st.columns(3)
+    with lead_col:
+        lead = st.radio(
+            "Lead with", list(gs.LEAD_OPTIONS), format_func=gs.LEAD_OPTIONS.get,
+            index=list(gs.LEAD_OPTIONS).index(gs.lead_with(working.get("lead_with"))),
+            key=f"group_lead_{signature[:12]}",
+            help="The main number on each store page's site tile. Total page views shows "
+                 "the households under it. The scoreboard, takeaways and group findings use "
+                 "households either way. Saved with the group for next month.")
     with left:
         campaign_month = st.number_input(
             "Month of the campaign", min_value=1, value=month_default, step=1,
@@ -340,7 +352,8 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                    "generate the report; write them now to read or edit them first.")
         if st.button("Write the store takeaways" if current is None else "Write them again",
                      key=f"group_take_go_{signature[:12]}"):
-            current = draft_now()
+            draft_now()
+            st.rerun()      # so the button reads "Write them again" beside the takeaways
         if current is not None:
             edited_takes = st.data_editor(
                 pd.DataFrame([{"Store": names[sid], "Takeaway": current.get(sid, ""), "_id": sid}
@@ -383,7 +396,7 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                     whats_next=gs.whats_next((whats_next or "").splitlines(), polk_planned=polk,
                                              campaign_month=int(campaign_month)),
                     takeaways={sid: text for sid, text in takeaways.items() if text},
-                    extras=extras)
+                    extras=extras, lead_with=lead)
             except Exception as exc:                                      # noqa: BLE001
                 st.error("The group report couldn't be built. Use \"Report an issue\" so it "
                          "can be looked at.")
@@ -393,6 +406,13 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                 for warning in warnings:
                     print(f"[group_report] {warning}")
                 st.session_state[state_key] = {"path": str(out_path), "signature": signature}
+                if existing and gs.lead_with(existing.get("lead_with")) != lead:
+                    # A saved group keeps the choice its last report was built with.
+                    ok, error = db.save_group_profile(
+                        {**existing, "lead_with": lead},
+                        updated_by=st.session_state.get("user_name"))
+                    if not ok:
+                        print(f"[group_report] lead_with not saved: {error}")
     generated = st.session_state.get(state_key)
     if generated and generated.get("signature") == signature and Path(generated["path"]).exists():
         with open(generated["path"], "rb") as handle:

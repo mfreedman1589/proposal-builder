@@ -286,7 +286,8 @@ def _group_table(view, group, result):
         notes.append(f"Store rows add up to {extra:,} more than the group line: a vehicle "
                      f"viewed on two stores' sites is counted at each.")
     for domain, site in (view.get("group_sites") or {}).items():
-        notes.append(f"{domain} is the group's own site: {site['viewed']:,} vehicles viewed, "
+        notes.append(f"{domain} is the group's own site: {site['viewed']:,} "
+                     f"vehicle{'s' if site['viewed'] != 1 else ''} viewed, "
                      f"and no sold figure.")
     failed = [d for d in view.get("failed") or [] if d not in (view.get("group_sites") or {})]
     if failed:

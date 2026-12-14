@@ -139,6 +139,15 @@ def _tiles(slide, tiles, top=2.08, height=0.92):
         sub.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
 
 
+def _lines_height(lines, width, pt, space=6):
+    """The height in inches a `_lines` box needs at `pt`."""
+    total = 0
+    for line in lines:
+        text = line if isinstance(line, str) else f"{line[0]} {line[1]}"
+        total += rws._text_height(text, width, pt) + space / 72
+    return total
+
+
 def _lines(slide, left, top, width, height, lines, size=11.5, name="Lines", space=6):
     """A text box of (head, detail) paragraphs: the head bold, the detail
     plain; or plain strings. Type steps down to fit, never under 9pt."""
@@ -313,11 +322,16 @@ def _fill_summary(slide, group, delivery):
                    f"{month_label(group)}: {_products_words(group)} across "
                    f"{len(group.stores)} stores")
     _tiles(slide, gs.summary_tiles(group))
-    for left, head, lines in ((0.5, "What ran", gs.what_ran(group, delivery)),
-                              (6.82, "What it did", gs.what_it_did(group, delivery))):
-        _panel(slide, left, 3.25, 6.01, 3.30)
+    boxes = ((0.5, "What ran", gs.what_ran(group, delivery)),
+             (6.82, "What it did", gs.what_it_did(group, delivery)))
+    # Both boxes are as tall as the longer one's text needs, never taller.
+    size, space = 11.5, 6
+    text_h = max(_lines_height(lines, 5.5, size, space) for _l, _h, lines in boxes)
+    text_h = min(2.65, text_h + 0.05)
+    for left, head, lines in boxes:
+        _panel(slide, left, 3.25, 6.01, 0.55 + text_h + 0.12)
         _header(slide, head, left + 0.25, 3.42, 5.5)
-        _lines(slide, left + 0.25, 3.80, 5.5, 2.65, lines)
+        _lines(slide, left + 0.25, 3.80, 5.5, text_h, lines, size=size, space=space)
     notes = ["Households are counted once across the group."]
     if gs.vehicles(group):
         notes.append(gs.sold_footnote(group))
@@ -449,9 +463,12 @@ def _fill_compare(slide, group, board):
         rws._text(slide, "FindingHead", 7.65, top + 0.1, 5.05, 0.24, head, 11, bold=True,
                   color=rws.NAVY)
         rws._text(slide, "Finding", 7.65, top + 0.36, 5.05, height - 0.44, detail, 10.5, fit=True)
-    if shortened:
-        _footnote(slide, f"Bars for {gs._join(shortened)} are shortened to fit; their labels "
-                         f"show the full rate.")
+    if len(shortened) == 1:
+        _footnote(slide, f"The bar for {shortened[0]} is shortened to fit; its label shows the "
+                         f"full rate.")
+    elif shortened:
+        _footnote(slide, f"The bars for {gs._join(shortened)} are shortened to fit; their "
+                         f"labels show the full rate.")
     _done(proto)
     return []
 
@@ -474,9 +491,10 @@ def _fill_sports(slide, group, facts):
                                        for p in att["by_package"][:2]),
                           "Attributed rate by sport"))
     else:
+        # The sport alone: most impressions carry no game name, so a count of
+        # games would be a count of the few rows that do.
         for p in facts["packages"][:3]:
-            games = f": {p['games']} game{'s' if p['games'] != 1 else ''}" if p["games"] else ""
-            tiles.append((_fmt_int(p["impressions"]), f"{p['package']}{games}"))
+            tiles.append((_fmt_int(p["impressions"]), p["package"]))
     _tiles(slide, tiles)
     warnings = []
     wide = not att
@@ -496,7 +514,7 @@ def _fill_sports(slide, group, facts):
     warnings += _table(slide, proto, "Networks", net_left, 3.52, 4.9 if wide else 3.0,
                        ["Network", "Impressions", "Share"],
                        [[n["network"], _fmt_int(n["impressions"]), _fmt_pct(n["share"], 0)]
-                        for n in facts["networks"]], (1.45, 0.95, 0.6))
+                        for n in facts["networks"]], (1.3, 1.08, 0.62))
     sentences = []
     if att:
         _header(slide, "Where sports viewers went", 9.45, 3.22, 3.4)
@@ -597,7 +615,7 @@ def _campaign_block(slide, proto, facts, left, top, width):
     return warnings
 
 
-def _fill_store(slide, group, facts, takeaway):
+def _fill_store(slide, group, facts, takeaway, lead=gs.LEAD_HOUSEHOLDS):
     products = gs._join(facts["products"])
     subtitle = "  ·  ".join(part for part in (
         f"{facts['market']} market" if facts["market"] else "", month_label(group),
@@ -606,7 +624,7 @@ def _fill_store(slide, group, facts, takeaway):
     v = facts["vehicles"]
     median = (f" (median {_fmt_pct(facts['median_rate'])})" if facts["median_rate"] else "")
     tiles = [(_fmt_int(facts["impressions"]), "Impressions delivered"),
-             (_fmt_int(facts["visitors"]), "Households that visited the site"),
+             gs.visits_tile(facts, lead),
              (_fmt_pct(facts["rate"]), f"Attributed rate{median}")]
     if v:
         tiles.append((_fmt_sold(v), "Viewed vehicles sold"))
@@ -616,14 +634,16 @@ def _fill_store(slide, group, facts, takeaway):
     warnings = _campaign_block(slide, proto, facts, 0.5, 3.52, 3.3)
     if facts["page_rows"]:
         _header(slide, "Where visitors went", 3.95, 3.22, 3.1)
+        rows = [[r["label"], _fmt_int(r["views"]), _fmt_pct(r["share"], 0)]
+                for r in facts["page_rows"]]
+        rows.append([gs.ALL_PAGE_VIEWS, _fmt_int(facts["total_views"]), "100%"])
         warnings += _table(slide, proto, "PageTypes", 3.95, 3.52, 3.15,
-                           ["Page type", "Page views", "Share"],
-                           [[r["label"], _fmt_int(r["views"]), _fmt_pct(r["share"], 0)]
-                            for r in facts["page_rows"]], (1.75, 0.8, 0.6))
+                           ["Page type", "Page views", "Share"], rows, (1.6, 0.92, 0.63),
+                           bold_last=1, row_h=0.28)
     if facts["viewed_models"]:
         _header(slide, "Most-viewed models", 7.25, 3.22, 2.6)
         warnings += _table(slide, proto, "ViewedModels", 7.25, 3.52, 2.65, ["Model", "Page views"],
-                           _model_rows(facts["viewed_models"], ("views",)), (1.85, 0.8))
+                           _model_rows(facts["viewed_models"], ("views",)), (1.7, 0.95))
     if facts["sold_models"]:
         _header(slide, "Top models sold", 10.05, 3.22, 2.8)
         warnings += _table(slide, proto, "SoldModels", 10.05, 3.52, 2.78,
@@ -705,10 +725,14 @@ def _relabel_delivery(slide):
 
 # ---------------------------------------------------------------------------
 def build_group_deck(template_path, group, attribution, delivery, output_path, *,
-                     report_title=None, whats_next=None, takeaways=None, extras=None):
+                     report_title=None, whats_next=None, takeaways=None, extras=None,
+                     lead_with=None):
     """Write the group report deck. `takeaways` is {store_id: text} (a
     missing store gets the code-built sentence); `extras` carries the
-    optional slides' facts ({"sports", "zip_map", "store_zips"}). Returns
+    optional slides' facts ({"sports", "zip_map", "store_zips"});
+    `lead_with` is what each store page's site tile leads with (unique
+    households by default, or total page views). The scoreboard, takeaways
+    and group findings use households whichever is chosen. Returns
     warnings (layout notes for the console, never for the rep)."""
     extras = dict(extras or {})
     takeaways = takeaways or {}
@@ -775,7 +799,7 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
         facts = gs.store_facts(group, row, board["median"]["rate"], places,
                                board["standouts"].get(store.store_id, ""))
         text = takeaways.get(store.store_id) or gs.store_takeaway(facts)
-        warnings += _fill_store(slide, group, facts, text)
+        warnings += _fill_store(slide, group, facts, text, gs.lead_with(lead_with))
     if site_slide is not None:
         warnings += _fill_group_site(site_slide, group, site_facts)
 

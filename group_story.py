@@ -178,41 +178,148 @@ def top_viewed_models(group, sites, limit=5, places=()):
     return [{"model": m, "views": v} for m, v in rows[:limit]]
 
 
-def standouts(group, rows):
-    """{store_id: one line}: what is notable about each store on the
-    scoreboard, computed. "" when nothing is."""
-    metrics = (("rate", "attributed rate"), ("visitor_rate", "visitor rate"),
-               ("sold_pct", "share of viewed vehicles sold"))
-    ranks = {key: _ranks(rows, key) for key, _label in metrics}
+STANDOUT_TYPE_MAX = 2        # no kind of standout appears on more than two rows
+
+
+def _standout_candidates(group, r, ranks, size, sold_count, med, ctr_rank):
+    """A store's possible standout lines as (type, strength, text), each a
+    computed fact about that store alone. Strength orders stores within a
+    type (the two strongest get it)."""
+    sid = r["store"].store_id
+    out = []
+    labels = {"rate": "attributed rate", "visitor_rate": "visitor rate",
+              "sold_pct": "share of viewed vehicles sold"}
+    for key, label in labels.items():
+        rank = ranks[key].get(sid)
+        if rank in (1, 2) and len(ranks[key]) >= 3:
+            out.append((f"rank:{key}", 3 - rank, f"{_ordinal_word(rank)}highest {label}"))
+    if size.get(sid) == 1 and len(size) >= 3:
+        out.append(("rank:size", 1, "largest campaign"))
+    if sold_count.get(sid) == 1 and len(sold_count) >= 3:
+        out.append(("rank:sold", 1, "most viewed vehicles sold"))
+    figures = r["vehicles"] or {}
+    sold_models = [m for m in figures.get("models") or [] if m.get("sold")]
+    if sold_models:
+        top = sold_models[0]
+        name = vehicle_models.short_model(top["model"])
+        out.append(("top_sold", top["sold"], f"{name} led models sold ({top['sold']})"))
+        if len(sold_models) >= 2 and top["sold"] >= 2 * sold_models[1]["sold"] and top["sold"] >= 4:
+            out.append(("sold_clear", top["sold"] / max(1, sold_models[1]["sold"]),
+                        f"{top['sold']} of the {top['viewed']} {name}s viewed have sold"))
+        if len(sold_models) >= 2:
+            second = sold_models[1]
+            pair = vehicle_models.drop_shared_make([top["model"], second["model"]])
+            out.append(("top_two_sold", top["sold"] + second["sold"],
+                        f"{pair[0]} ({top['sold']}) and {pair[1]} ({second['sold']}) led models "
+                        f"sold"))
+    for kind in ("used", "new"):
+        pct, viewed = _sold_pct(figures, kind), figures.get(f"{kind}_viewed", 0)
+        if pct is not None and viewed >= 20:
+            out.append((f"{kind}_sold", pct,
+                        f"{pct * 100:.0f}% of {kind} vehicles viewed have sold"))
+    if ctr_rank.get(sid) == 1 and len(ctr_rank) >= 3:
+        out.append(("rank:ctr", 1, "highest retargeting click rate"))
+    if r["rate"] is not None and med["rate"] and r["rate"] >= 1.5 * med["rate"]:
+        multiple = r["rate"] / med["rate"]
+        out.append(("multiple", multiple, f"attributed rate {multiple:.1f}x the median"))
+    viewed = top_viewed_models(group, r["store"].sites, limit=2)
+    if viewed:
+        name = vehicle_models.short_model(viewed[0]["model"])
+        out.append(("top_viewed", viewed[0]["views"],
+                    f"{name} was the most-viewed model ({_int(viewed[0]['views'])} page views)"))
+        if len(viewed) == 2 and viewed[0]["views"] >= 2 * viewed[1]["views"]:
+            out.append(("viewed_clear", viewed[0]["views"] / max(1, viewed[1]["views"]),
+                        f"{name} drew {viewed[0]['views'] / viewed[1]['views']:.0f}x the page "
+                        f"views of any other model"))
+        if len(viewed) == 2:
+            pair = vehicle_models.drop_shared_make([m["model"] for m in viewed])
+            out.append(("top_two_viewed", viewed[0]["views"] + viewed[1]["views"],
+                        f"{pair[0]} and {pair[1]} were the most-viewed models"))
+    pages, total = page_types(group, r["store"].sites, limit=3)
+    for row in pages[:2]:
+        if total >= 50 and row["category"] != "Homepage":
+            out.append((f"pages:{row['category']}", row["share"],
+                        f"{row['share'] * 100:.0f}% of page views were "
+                        f"{row['label'][:1].lower() + row['label'][1:]}"))
+    rate_rank, visit_rank = ranks["rate"].get(sid), ranks["visitor_rate"].get(sid)
+    if rate_rank and visit_rank and rate_rank - visit_rank >= 3:
+        out.append(("visitors_ahead", rate_rank - visit_rank,
+                    "ranks higher on visitors than on attributed rate"))
+    if len(r["store"].campaigns) > 1:
+        out.append(("campaigns", len(r["store"].campaigns),
+                    f"{_number_word(len(r['store'].campaigns))} campaigns"))
+    if figures.get("viewed"):
+        out.append(("viewed", figures["viewed"], f"{_int(figures['viewed'])} vehicles viewed"))
+    rt = [c.retargeting for c in r["store"].campaigns if c.retargeting]
+    clicks = sum(x["clicks"] for x in rt)
+    if clicks:
+        out.append(("retargeting", clicks, f"{_int(clicks)} retargeting clicks"))
+    if r["central_visitors"] and group.group_sites:
+        out.append(("group_site", r["central_visitors"],
+                    f"{_int(r['central_visitors'])} households also visited "
+                    f"{group.group_sites[0]}"))
+    if r["visitors"]:
+        out.append(("households", r["visitors"],
+                    f"{_int(r['visitors'])} households visited the site"))
+    return out
+
+
+# Which kinds are handed out first: a store's place in the group, then the
+# specific facts (a model and its count), then the broader ones.
+_STANDOUT_ORDER = ("rank:rate", "rank:visitor_rate", "rank:sold_pct", "rank:size", "rank:sold",
+                   "top_sold", "sold_clear", "top_two_sold", "viewed_clear", "rank:ctr",
+                   "used_sold", "new_sold", "top_viewed", "top_two_viewed", "pages:New VDP",
+                   "pages:Used VDP", "pages:Service", "pages:New Car Search",
+                   "pages:Used Car Search", "multiple", "visitors_ahead", "campaigns", "viewed",
+                   "group_site", "retargeting", "households")
+
+
+def standout_parts(group, rows):
+    """{store_id: [(kind, text)]}: what is notable about each store on the
+    scoreboard, computed. No kind of standout is used on more than
+    STANDOUT_TYPE_MAX rows, and a specific fact (a model with its count) is
+    preferred to a general one. [] when nothing is left to say."""
+    ranks = {key: _ranks(rows, key) for key in ("rate", "visitor_rate", "sold_pct")}
     size = _ranks(rows, "impressions")
     sold_count = _ranks([{**r, "sold_n": (r["vehicles"] or {}).get("sold")} for r in rows], "sold_n")
-    med = medians(rows)
-    out = {}
+    ctr = []
     for r in rows:
-        sid = r["store"].store_id
-        parts = []
-        for key, label in metrics:
-            rank = ranks[key].get(sid)
-            if rank in (1, 2) and len(ranks[key]) >= 3:
-                parts.append(f"{_ordinal_word(rank)}highest {label}")
-        if size.get(sid) == 1 and len(size) >= 3:
-            parts.append("largest campaign")
-        if sold_count.get(sid) == 1 and len(sold_count) >= 3:
-            parts.append("most viewed vehicles sold")
-        if not parts:
-            rate_rank, visit_rank = ranks["rate"].get(sid), ranks["visitor_rate"].get(sid)
-            if rate_rank and visit_rank and rate_rank - visit_rank >= 3:
-                parts.append("ranks higher on visitors than on attributed rate")
-            elif (r["sold_pct"] is not None and med["sold_pct"] is not None
-                  and r["sold_pct"] >= med["sold_pct"] and r["rate"] is not None
-                  and med["rate"] and r["rate"] < med["rate"]):
-                parts.append("above the median on viewed vehicles sold")
-            else:
-                top = top_viewed_models(group, r["store"].sites, limit=1)
-                if top:
-                    model = vehicle_models.short_model(top[0]["model"])
-                    parts.append(f"{model} was the most-viewed model")
-        text = " and ".join(parts[:2])
+        rt = [c.retargeting for c in r["store"].campaigns if c.retargeting]
+        shown, clicks = sum(x["impressions"] for x in rt), sum(x["clicks"] for x in rt)
+        ctr.append({**r, "ctr": clicks / shown if shown and clicks else None})
+    ctr_rank = _ranks(ctr, "ctr")
+    med = medians(rows)
+    by_store = {r["store"].store_id: _standout_candidates(group, r, ranks, size, sold_count, med,
+                                                          ctr_rank) for r in rows}
+    used, parts = {}, {sid: [] for sid in by_store}
+    order = {kind: i for i, kind in enumerate(_STANDOUT_ORDER)}
+
+    def hand_out(kinds, limit):
+        pool = sorted(((order.get(kind, len(order)), -strength, sid, kind, text)
+                       for sid, items in by_store.items() for kind, strength, text in items
+                       if kind in kinds), key=lambda item: item[:3])
+        for _o, _s, sid, kind, text in pool:
+            if len(parts[sid]) >= limit or used.get(kind, 0) >= STANDOUT_TYPE_MAX:
+                continue
+            if any(kind == k for k, _t in parts[sid]):
+                continue
+            parts[sid].append((kind, text))
+            used[kind] = used.get(kind, 0) + 1
+
+    rank_kinds = {k for k in _STANDOUT_ORDER if k.startswith("rank:")}
+    hand_out(rank_kinds, 2)                                  # a store's place, up to two
+    for kind in _STANDOUT_ORDER:                             # then one fact for every other store
+        if kind not in rank_kinds:
+            hand_out({kind}, 1)
+    return parts
+
+
+def standouts(group, rows):
+    """{store_id: one line} for the scoreboard's Standout column (see
+    `standout_parts`); "" for a store with nothing left to say."""
+    out = {}
+    for sid, items in standout_parts(group, rows).items():
+        text = " and ".join(text for _kind, text in items[:2])
         out[sid] = text[:1].upper() + text[1:]
     return out
 
@@ -341,10 +448,24 @@ def store_site_list(group):
     return [d for s in group.stores for d in s.sites]
 
 
-def page_types(group, sites, limit=6, rest_label=None):
+LEAD_HOUSEHOLDS, LEAD_PAGE_VIEWS = "households", "page_views"
+LEAD_OPTIONS = {LEAD_HOUSEHOLDS: "Unique households", LEAD_PAGE_VIEWS: "Total page views"}
+OTHER_PAGES, ALL_PAGE_VIEWS = "Other pages", "All page views"
+SHOPPER_PAGE_TYPES = ("New VDP", "Used VDP", "Homepage", "Service")
+
+
+def lead_with(value):
+    """A stored "Lead with" choice, or the default (unique households)."""
+    return value if value in LEAD_OPTIONS else LEAD_HOUSEHOLDS
+
+
+def page_types(group, sites, limit=6, rest_label=None, only=None):
     """([{"label","views","share"}], total) for a set of sites, in a
     client's words. With `rest_label`, the rows past `limit` (and "Other")
-    are folded into one closing row so the table adds up."""
+    are folded into one closing row so the table adds up. `only` names the
+    categories that get a row of their own (each shown when it has views);
+    everything else goes to the closing row. The counts are page views: the
+    export counts households per page, never sessions."""
     tally = {}
     for domain in sites:
         for url, visits in (group.site_pages.get(domain) or {}).items():
@@ -353,9 +474,10 @@ def page_types(group, sites, limit=6, rest_label=None):
     total = sum(tally.values())
     if not total:
         return [], 0
-    ranked = sorted(((c, v) for c, v in tally.items() if c != "Other"),
+    ranked = sorted(((c, v) for c, v in tally.items()
+                     if c != "Other" and (only is None or c in only)),
                     key=lambda kv: (-kv[1], kv[0]))
-    shown = ranked[:limit - 1] if rest_label else ranked[:limit]
+    shown = ranked if only is not None else ranked[:limit - 1] if rest_label else ranked[:limit]
     rows = [{"label": PAGE_LABELS.get(c, c), "views": v, "share": v / total, "category": c}
             for c, v in shown]
     if rest_label:
@@ -385,7 +507,8 @@ def shoppers(group):
     if not total and not figures:
         return None
     new, used = views.get("New VDP", 0), views.get("Used VDP", 0)
-    rows, _total = page_types(group, sites, limit=5, rest_label="Searches, offers and other")
+    rows, _total = page_types(group, sites, rest_label="Searches, offers and other",
+                              only=SHOPPER_PAGE_TYPES)
     sold_models = ([{"model": m["model"], "viewed": m["viewed"], "sold": m["sold"]}
                     for m in figures.get("models") or [] if m["sold"]][:8] if figures else [])
     sentence = ""
@@ -430,6 +553,25 @@ def _sports_words(group):
     return f"live {_join(names)}" if names else "live sports"
 
 
+def creative_line(group):
+    """The "What ran" creative line, from the roster's creative column (None
+    when the roster has none). One creative across the group is named; a
+    dynamic one is described; several are counted."""
+    c = counts(group)
+    named = [str((x.details or {}).get("creative") or "").strip().rstrip(".")
+             for x in group.campaigns]
+    creatives = sorted({n for n in named if n})
+    if not creatives:
+        return None
+    if len(creatives) == 1:
+        if "dynamic" in creatives[0].lower():
+            return (f"One ad, personalized {c['stores']} ways.",
+                    "A dynamic ad that shows each viewer their nearest store.")
+        return ("One ad for every store.", f"{creatives[0]}.")
+    return (f"{_number_word(len(creatives)).capitalize()} ads.",
+            f"{_join(creatives[:3])}{' and others' if len(creatives) > 3 else ''}.")
+
+
 def what_ran(group, delivery=None):
     c = counts(group)
     lines = []
@@ -442,10 +584,9 @@ def what_ran(group, delivery=None):
                  + (" in the ZIP codes around the store" if zips else ""))
     lines.append(("Streaming TV for every store.",
                   f"{c['campaigns']} campaigns across {c['stores']} stores{reach}."))
-    creatives = {(x.details or {}).get("creative") for x in group.campaigns}
-    if len(creatives) == 1 and "dynamic" in str(next(iter(creatives)) or "").lower():
-        lines.append((f"One ad, personalized {c['stores']} ways.",
-                      "A dynamic ad that shows each viewer their nearest store."))
+    creative = creative_line(group)
+    if creative:
+        lines.append(creative)
     t = group.totals
     if c["retargeting_stores"] and t.get("retargeting_impressions"):
         starts = [x.retargeting.get("start") for x in group.campaigns
@@ -633,7 +774,7 @@ def store_facts(group, row, median_rate, places=(), standing=""):
         starts = [r.get("start") for r in retargeting if r.get("start")]
         rt = {"impressions": impressions, "clicks": clicks,
               "ctr": _share(clicks, impressions), "start": min(starts) if starts else None}
-    pages, total = page_types(group, store.sites, limit=6)
+    pages, total = page_types(group, store.sites, limit=6, rest_label=OTHER_PAGES)
     viewed = top_viewed_models(group, store.sites, limit=5, places=places)
     sold = [m for m in (figures or {}).get("models") or [] if m["sold"]][:5]
     products = ["Streaming TV"] + (["video retargeting"] if rt else [])
@@ -654,6 +795,19 @@ def store_facts(group, row, median_rate, places=(), standing=""):
         "page_rows": pages, "total_views": total,
         "viewed_models": viewed, "sold_models": sold, "standing": standing,
     }
+
+
+def visits_tile(facts, lead=LEAD_HOUSEHOLDS):
+    """(value, label) for a store page's site tile. Unique households lead
+    by default; with "Total page views" the page views lead and the
+    households go under them. Page views, never "visits"."""
+    households = facts["visitors"]
+    if lead_with(lead) == LEAD_PAGE_VIEWS and facts["total_views"]:
+        under = (f"Page views, from {_int(households)} households" if households
+                 else "Page views on the site")
+        return _int(facts["total_views"]), under
+    return (_int(households) if households is not None else NO_VALUE,
+            "Households that visited the site")
 
 
 def store_takeaway(facts):
@@ -766,16 +920,13 @@ def sports(delivery, sports_attribution=None):
             entry = days.setdefault(e.day, {"impressions": 0, "packages": {}})
             entry["impressions"] += e.delivered_impressions
             entry["packages"][word] = entry["packages"].get(word, 0) + e.delivered_impressions
-    games = [g for g in block.games() if gr_is_matchup(g.event)]
-    game_counts = {}
-    for g in games:
-        word = _package_word(getattr(g, "package", "")) or "Live sports"
-        game_counts[word] = game_counts.get(word, 0) + 1
+    games = [g for g in block.games() if is_named_game(g.event)
+             and g.delivered_impressions >= NAMED_GAME_MIN_SHARE * total]
     top_days = sorted(days.items(), key=lambda kv: -kv[1]["impressions"])[:6]
     networks = [(n, v) for n, v in (block.by_network or []) if v][:6]
     out = {
         "impressions": total, "vcr": block.vcr or None,
-        "packages": [{"package": p, "impressions": v, "games": game_counts.get(p, 0)}
+        "packages": [{"package": p, "impressions": v}
                      for p, v in sorted(packages.items(), key=lambda kv: -kv[1])],
         "networks": [{"network": n, "impressions": v, "share": v / total} for n, v in networks],
         "days": [{"day": d, "impressions": v["impressions"],
@@ -824,9 +975,28 @@ def sports(delivery, sports_attribution=None):
     return out
 
 
-def gr_is_matchup(event):
+NAMED_GAME_MIN_SHARE = 0.01      # of the live sports impressions, to be named in the sentence
+_SHOW_WORDS = ("field pass", "playbook", "pregame", "pre-game", "pre game", "postgame",
+               "post-game", "post game", "countdown", "kickoff show", "gameday", "game day",
+               "halftime", "preview", "recap", "highlights", "tonight", "studio", "show",
+               "live:", "wrap", "primetime", "draft", "films", "scoreboard", "red zone",
+               "redzone", "encore", "replay", "press conference", "media day")
+
+
+def is_named_game(event):
+    """True for a named matchup ("A at B"), never for a show around one: a
+    pre-game or studio show carries a matchup in its title ("MNF Playbook:
+    A at B") and is not a game."""
     import attribution_import
-    return attribution_import._is_matchup(event)
+    name = str(event or "").strip()
+    if not attribution_import._is_matchup(name):
+        return False
+    lowered = name.lower()
+    return not any(word in lowered for word in _SHOW_WORDS) and ":" not in name
+
+
+def gr_is_matchup(event):
+    return is_named_game(event)
 
 
 def _sports_page(url):

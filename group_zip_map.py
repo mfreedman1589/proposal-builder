@@ -84,9 +84,21 @@ def _legend_png(thresholds, width_px, height_px, stores):
     return buf.getvalue()
 
 
+PANEL_PLACE_LABELS = 5       # per panel: few, and large enough to read on the slide
+PANEL_LABEL_INCHES = 0.13
+
+
 def _markers(store_zips):
     points = geo_resolver._data()["zip_points"]
     return [tuple(points[z]) for z in (str(s).zfill(5) for s in store_zips or ()) if z in points]
+
+
+def _stores_by_area(store_zips):
+    """{market name: [store ZIP]}: each store under the market its ZIP code
+    is in, so a panel shows its own market's stores and no other's."""
+    codes = sorted({str(z).zfill(5) for z in store_zips or () if z})
+    return {name: [r["zip"] for r in rows]
+            for name, rows in _areas([{"zip": z} for z in codes]).items()}
 
 
 def group_map(attribution, store_zips=(), campaign_month=None, width_in=12.33, height_in=3.9,
@@ -106,6 +118,7 @@ def group_map(attribution, store_zips=(), campaign_month=None, width_in=12.33, h
     thresholds = targeting_map.quantile_thresholds([z["rate"] for z in shown])
     low = {r["zip"] for r in rows if r["impressions"] < MIN_IMPRESSIONS}
     low_areas = _areas([r for r in rows if r["zip"] in low]) if low else {}
+    stores = _stores_by_area(store_zips)
     markers = _markers(store_zips)
     dpi = rc.PRINT_DPI
     total_w, total_h = int(width_in * dpi), int(height_in * dpi)
@@ -116,11 +129,14 @@ def group_map(attribution, store_zips=(), campaign_month=None, width_in=12.33, h
     font = rc._font(int(0.15 * dpi))
     drawn = []
     for i, name in enumerate(names):
+        # Framed on this market's own shaded ZIP codes, with this market's
+        # stores only.
         png, _missing = targeting_map.render_choropleth(
             {z["zip"]: z["rate"] for z in areas[name]}, width_px=panel_w,
             height_px=total_h - title_h, thresholds=thresholds,
-            plain_zips=[z["zip"] for z in low_areas.get(name, [])], markers=markers,
-            legend=False)
+            plain_zips=[z["zip"] for z in low_areas.get(name, [])],
+            markers=_markers(stores.get(name, [])), legend=False, frame_plain=False,
+            place_labels={"max": PANEL_PLACE_LABELS, "size": int(PANEL_LABEL_INCHES * dpi)})
         if not png:
             continue
         left = i * (panel_w + gap)
