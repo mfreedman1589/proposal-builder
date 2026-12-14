@@ -966,6 +966,12 @@ def check_story(g):
               and gt.problems(story.store_takeaway(f), f) == [] for f in many.values()),
           [(f["lead"], story.store_takeaway(f), gt.problems(story.store_takeaway(f), f))
            for f in many.values() if gt.problems(story.store_takeaway(f), f)][:2])
+    bare = story.plan_takeaways({f"s{i}": store(i, vehicles=None, sold_models=[],
+                                                service_views=0) for i in range(12)})
+    bare_leads = [f["lead"] for f in bare.values()]
+    check("with households the only fact, the stores past six open on their most-viewed models",
+          bare_leads.count("households") == 6 and bare_leads.count("viewed_models") == 6
+          and len(bare_leads) == 12, {k: bare_leads.count(k) for k in set(bare_leads)})
     service = store(lead="service")
     check("a drafted takeaway that opens on another fact is set aside",
           gt.opening_problem("60 of the 200 vehicles your audience viewed have since sold.",

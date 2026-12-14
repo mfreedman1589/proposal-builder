@@ -888,12 +888,22 @@ def plan_takeaways(facts_by_store):
                 standing = 1 - values.index(c[kind]) / max(1, len(values))
                 scored.append((-standing, kind_order, store_order, sid, kind))
     used, leads = {}, {}
-    for cap in (TAKEAWAY_LEAD_MAX, None):       # the cap first; past it only when unavoidable
-        for _standing, _k, _s, sid, kind in sorted(scored):
-            if sid in leads or (cap is not None and used.get(kind, 0) >= cap):
-                continue
-            leads[sid] = kind
-            used[kind] = used.get(kind, 0) + 1
+
+    def give(sid, kind):
+        leads[sid] = kind
+        used[kind] = used.get(kind, 0) + 1
+
+    for _standing, _k, _s, sid, kind in sorted(scored):
+        if sid not in leads and used.get(kind, 0) < TAKEAWAY_LEAD_MAX:
+            give(sid, kind)
+    # A store whose kinds are all taken opens on its most-viewed models; the
+    # cap is passed only when there is nothing else to open on.
+    for sid, f in facts_by_store.items():
+        if sid not in leads and f.get("viewed_models")                 and used.get("viewed_models", 0) < TAKEAWAY_LEAD_MAX:
+            give(sid, "viewed_models")
+    for _standing, _k, _s, sid, kind in sorted(scored):
+        if sid not in leads:
+            give(sid, kind)
     for sid, f in facts_by_store.items():
         f["lead"] = leads.get(sid) or "viewed_models"
     return facts_by_store
