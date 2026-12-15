@@ -666,28 +666,37 @@ def zip_pages(group, account, attribution, lines, period, factor, store_zips=Non
              "attributed": r.attributed_impressions}
             for r in getattr(attribution, "by_zip", None) or []
             if str(r.label).strip().isdigit() and r.delivered_impressions]
-    out = {}
+    ready = {}
     for store in group.stores:
         zips = store_zips.get(store.store_id)
         starts = [lines[c].start for c in account["store_lines"].get(store.store_id, ())
                   if c in lines and lines[c].start]
         month = store_zip_tiers.campaign_month(min(starts, default=None), period[1])
-        if not zips or month is None or month < store_zip_tiers.PAGE_FROM_MONTH:
+        if not zips:
             continue
         where = (store_points or {}).get(store.store_id) or {}
         home = str(where.get("zip") or "").strip() or None
         center = where.get("point") or (points.get(home.zfill(5)) if home else None)
-        center = tuple(center) if center else None
-        sales = getattr((polk or {}).get(store.store_id), "sales", None)
-        suggested = store_zip_tiers.suggest_new(zips, sales, center, points,
-                                                geo_resolver.haversine_miles)
-        picks = (new_zips or {}).get(store.store_id)
-        facts = store_zip_tiers.zip_page(zips, rows, sales, home,
-                                         suggested if picks is None else picks, factor,
+        ready[store.store_id] = {
+            "zips": zips, "home": home, "center": tuple(center) if center else None,
+            "month": month, "sales": getattr((polk or {}).get(store.store_id), "sales", None),
+            "makes": [m for c in account["store_lines"].get(store.store_id, ())
+                      if c in lines for m in lines[c].makes]}
+    # Suggested across the account's stores together: never a ZIP code a
+    # sister store (the same make) already runs in, and a candidate two
+    # sister stores share goes to the nearer one.
+    suggested = store_zip_tiers.suggest_for_account(ready, points, geo_resolver.haversine_miles)
+    out = {}
+    for sid, s in ready.items():
+        if s["month"] is None or s["month"] < store_zip_tiers.PAGE_FROM_MONTH:
+            continue
+        picks = (new_zips or {}).get(sid)
+        facts = store_zip_tiers.zip_page(s["zips"], rows, s["sales"], s["home"],
+                                         suggested[sid] if picks is None else picks, factor,
                                          report_assembly.zip_place_name)
         if facts:
-            facts.update(center=center, suggested=suggested, month=month)
-            out[store.store_id] = facts
+            facts.update(center=s["center"], suggested=suggested[sid], month=s["month"])
+            out[sid] = facts
     return out
 
 

@@ -233,6 +233,12 @@ def main():
     check("its largest sales ZIP code (40 sales) is outside its list and goes to the A tier",
           c and c["new"][0]["zip"] == "20105" and c["new"][0]["sales"] == 40
           and c["new"][0]["tier"] == "A", c and c["new"][:1])
+    check("a ZIP code on the sister store's list is not suggested: the 34-ZIP store's one new "
+          "ZIP code is 20110",
+          f and [r["zip"] for r in f["new"]] == ["20110"], f and [r["zip"] for r in f["new"]])
+    check("stores of other makes keep their suggestions (six each)",
+          all(len(pages[c]["new"]) == 6 for c in ("2170089", "2170091")),
+          {c: len(pages[c]["new"]) for c in ("2170089", "2170091")})
 
     months = a["months"]
     mo = acc.momentum(months)

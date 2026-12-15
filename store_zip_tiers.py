@@ -17,8 +17,11 @@ Fewer than ten: no tiers, "ZIP codes today" and "ZIP codes to add".
 
 New ZIP codes (needs Polk and where the store is): the store's ZIP codes
 outside its list, within 12 miles, with 1.5% or more of its sales, largest
-first. One among the store's five largest by sales goes to the A tier, the
-others to B. The rep's own picks replace the suggestion. A new ZIP code's
+first. Between sister stores (the same make) a ZIP code already on the
+other's list is never suggested, and one that qualifies for both goes only
+to the nearer (`suggest_for_account`). One among the store's five
+largest by sales goes to the A tier, the others to B. The rep's own picks
+replace the suggestion. A new ZIP code's
 rate is the response to the account's other lines already running there,
 or None when none runs there.
 """
@@ -48,15 +51,16 @@ def _zip(code):
     return str(code or "").strip().zfill(5)
 
 
-def suggest_new(store_zips, sales, center, points, distance, limit=NEW_MAX):
+def suggest_new(store_zips, sales, center, points, distance, limit=NEW_MAX, taken=()):
     """[zip] to suggest adding, largest sales first: outside the list,
     within NEW_MILES of `center` (lat, lon) by ZIP centroid, with
     NEW_MIN_SHARE or more of the store's sales. `points` is {zip: (lat,
-    lon)}; `distance` (a, b) -> miles. [] without sales or a center."""
+    lon)}; `distance` (a, b) -> miles; `taken` are ZIP codes never
+    suggested (another store's). [] without sales or a center."""
     total = sum((sales or {}).values())
     if not total or not center:
         return []
-    mine = {_zip(z) for z in store_zips}
+    mine = {_zip(z) for z in store_zips} | {_zip(z) for z in taken or ()}
     out = []
     for code, count in sorted(sales.items(), key=lambda kv: (-kv[1], kv[0])):
         code = _zip(code)
@@ -65,7 +69,46 @@ def suggest_new(store_zips, sales, center, points, distance, limit=NEW_MAX):
         point = points.get(code)
         if point and distance(center, tuple(point)) <= NEW_MILES:
             out.append(code)
-    return out[:limit]
+    return out[:limit] if limit else out
+
+
+def suggest_for_account(stores, points, distance, limit=NEW_MAX):
+    """{store_id: [zip]} for the stores of one account, so two stores never
+    reach for the same ZIP code. `stores` is {store_id: {"zips", "sales",
+    "center", "makes"}}. Sister stores are the ones that sell a make in
+    common (every other store, for a store whose make is not known): they
+    advertise to the same shoppers. A store of another make in the account
+    is not a sister, so its list does not close a ZIP code to this one.
+
+      * A ZIP code on a sister store's own list is never suggested: that
+        store already runs there.
+      * A ZIP code that qualifies for two sister stores goes only to the
+        nearer.
+
+    Each store's list is then cut to `limit`, largest sales first."""
+    listed = {sid: {_zip(z) for z in s.get("zips") or ()} for sid, s in stores.items()}
+    makes = {sid: {str(m).lower() for m in s.get("makes") or ()} for sid, s in stores.items()}
+
+    def sisters(a, b):
+        return a != b and (not makes[a] or not makes[b] or bool(makes[a] & makes[b]))
+
+    wide = {}
+    for sid, s in stores.items():
+        others = set().union(*[z for other, z in listed.items() if sisters(sid, other)]
+                             or [set()])
+        wide[sid] = suggest_new(s.get("zips") or (), s.get("sales"), s.get("center"), points,
+                                distance, limit=None, taken=others)
+    out = {}
+    for sid, codes in wide.items():
+        keep = []
+        for code in codes:
+            mine = distance(stores[sid]["center"], tuple(points[code]))
+            rivals = [(distance(stores[o]["center"], tuple(points[code])), o)
+                      for o in wide if sisters(sid, o) and code in wide[o]]
+            if all((mine, sid) < rival for rival in rivals):
+                keep.append(code)
+        out[sid] = keep[:limit] if limit else keep
+    return out
 
 
 def _tiers(rows, home_zip):

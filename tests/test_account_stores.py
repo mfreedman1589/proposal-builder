@@ -722,6 +722,27 @@ def check_zip_tiers():
           zt.suggest_new(zips, {}, (38.9, -77.0), points, miles) == []
           and zt.suggest_new(zips, sales, None, points, miles) == [])
 
+    # Sister stores: one account's stores never reach for the same ZIP code.
+    account = {
+        "a": {"zips": zips, "sales": sales, "center": (38.9, -77.0)},
+        "b": {"zips": ["20099"], "sales": {"20099": 5, "20097": 50, "20098": 9, "20001": 3},
+              "center": (38.9, -77.1)}}
+    shared = zt.suggest_for_account(account, points, miles)
+    check("a ZIP code on a sister store's list is never suggested to another store",
+          "20099" not in shared["a"] and "20001" not in shared["b"], shared)
+    check("a ZIP code that qualifies for two stores goes only to the nearer one",
+          shared == {"a": ["20098"], "b": ["20097"]}, shared)
+    check("one store alone gets the same suggestion as before",
+          zt.suggest_for_account({"a": account["a"]}, points, miles)
+          == {"a": ["20099", "20098", "20097"]})
+    account["a"]["makes"], account["b"]["makes"] = ["Ford"], ["Lincoln"]
+    apart = zt.suggest_for_account(account, points, miles)
+    check("stores of different makes are not sisters: each keeps its own suggestion",
+          apart == {"a": ["20099", "20098", "20097"], "b": ["20097", "20098", "20001"]}, apart)
+    account["b"]["makes"] = ["Ford", "Lincoln"]
+    check("a make in common makes them sisters again",
+          zt.suggest_for_account(account, points, miles) == shared)
+
     # The build and the deck.
     import polk_zip_sales as pz
     att = fx.attribution()
@@ -733,7 +754,7 @@ def check_zip_tiers():
     north, south = by_line[fx.NORTH], by_line[fx.SOUTH]
     polk = {north: pz.PolkZipSales(dealer="QA-TEST North", sales={
                 "20001": 30, "20002": 5, "20016": 25, "20017": 4, "20020": 1, "21201": 60}),
-            south: pz.PolkZipSales(dealer="QA-TEST South", sales={"20001": 9, "20016": 6})}
+            south: pz.PolkZipSales(dealer="QA-TEST South", sales={"20001": 9, "20018": 6})}
     g = acc.build_account(att, fx.delivery(), modeled=fx.modeled(),
                           store_zips={north: dc, south: dc[:4]}, polk=polk,
                           store_points={north: {"zip": "20005"}, south: {"zip": "20001"}})

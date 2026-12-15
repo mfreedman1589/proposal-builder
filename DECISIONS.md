@@ -1252,3 +1252,9 @@ Real account check: 243,726 impressions at 8.89% in November against 9.04% for t
 - **A long tier** shows 18 rows and names the rest in one line under the table: PowerPoint draws a 9pt row at about 0.22in, and no report text goes below 9pt.
 
 Real account check: 8.1% and 4.3% (11 ZIP codes) for the 34-ZIP store; 13 ZIP codes at 8.8% and 5.3% for the 22-ZIP store, whose largest sales ZIP code is outside its list and goes to A. The A tier of the first is 21 ZIP codes against the deck's 19, and the B tier of the second 7 against 6. The page has no uploads for the contract, Polk or the store's location yet (commit 9). Guards: `tests/test_account_stores.py` (`check_zip_tiers`), local `tests/test_account_stores_real.py`.
+
+### Store ZIP pages: sister stores never reach for the same ZIP code (2026-12-15, Matt)
+
+Matt's rule after commit 6: a ZIP code already on another store's contract list is never suggested as new, and a candidate that qualifies for two stores goes only to the nearer (`store_zip_tiers.suggest_for_account`). His check: one Ford store was offered a ZIP code that is on the other Ford store's list; it now gets only its one remaining candidate.
+
+**Scoped to stores that sell a make in common** (mine, flagged to Matt). Applied to every store in the account, the rule left the Lincoln store with no ZIP code to add and the Chevrolet store with one, because the larger Ford lists cover their candidates; Matt had approved the Chevrolet page at 37% of sales with six added in the same message. Two Ford stores advertise to the same shoppers and a Chevrolet store does not, so a store of another make is not a sister. A store whose make is not known is treated as everyone's sister. The rep's own picks are never filtered. The three accepted settings are unchanged: 1.5% of the store's sales, at most six, measured from the store's own ZIP code until the geocoder is wired (then the geocoder is the default and "Store ZIP" an optional correction).
