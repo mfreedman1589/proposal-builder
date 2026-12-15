@@ -221,6 +221,10 @@ class Group:
     # or a built-in scan supplies them.
     analyst: dict = None
     scan_date: date = None          # the day the sold-vehicle scan read the sites
+    # Stores inside ONE account (account_stores.build_account): the lines,
+    # each store's rate and its basis, the modeled lift. None for a group of
+    # advertisers.
+    account: dict = None
 
     def campaign_for_rfpid(self, rfpid):
         """THE lookup by RFPID (campaigns, delivery, retargeting, and the

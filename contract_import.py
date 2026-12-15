@@ -4,8 +4,8 @@ A contract lists each geo target in its own "Zip Codes" table (RFPI,
 Geography, GEO Target Name, Included Zip Codes, Excluded Zip Codes). A table
 that breaks across a page continues on the next page without its header. A
 store's ZIP list is the target whose name matches the geo name on the
-store's delivery line. Names drop a suffix mid-flight ("5 Mile Radius 11165
-Main St-Fairfax" becomes "5 Mile Radius 11165 Main St"), so the match is on
+store's delivery line. Names drop a suffix mid-flight ("5 Mile Radius 10100
+Test St-Northtown" becomes "5 Mile Radius 10100 Test St"), so the match is on
 the stem (`geo_stem`).
 
 A list is read or pasted, never estimated: a store with no list has none.

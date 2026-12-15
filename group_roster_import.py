@@ -37,6 +37,8 @@ def _columns(header_row):
             found.setdefault("store", i)
         elif text in ("rfpid", "rfp id", "rfpid #", "rfp"):
             found.setdefault("rfpid", i)
+        elif text in ("campaign id", "campaign ids", "campaign id(s)", "line id", "line ids"):
+            found.setdefault("campaign_id", i)
         elif "homepage" in text or text in ("website", "site", "store url", "url", "store website"):
             found.setdefault("homepage", i)
         elif text in ("campaign", "campaign type", "type"):
@@ -63,7 +65,9 @@ def _columns(header_row):
             found.setdefault("creative", i)
         elif text.startswith("polk"):
             found.setdefault("polk", i)
-    return found if "store" in found and "rfpid" in found else None
+    # A store column with an RFPID column, or (stores inside one account)
+    # with a Campaign ID column.
+    return found if "store" in found and ("rfpid" in found or "campaign_id" in found) else None
 
 
 # An audience as a client reads it.
@@ -170,6 +174,7 @@ def _sheet_rows(ws, wanted, zip_to_market):
                     "creative": _creative(cell("creative"), cell("dynamic")),
                     "preview": _link(cell("preview")),
                     "polk": bool(str(cell("polk") or "").strip()),
+                    "campaign_ids": re.findall(r"\d{5,}", str(cell("campaign_id") or "")),
                     "store_zip": (_ZIP.findall(str(cell("address") or "")) or [""])[-1]})
     if wanted and any(r["month"] == wanted for r in out):
         out = [r for r in out if r["month"] == wanted]

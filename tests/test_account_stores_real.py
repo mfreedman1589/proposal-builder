@@ -138,6 +138,63 @@ def main():
           am.footnote(am.modeled_months_in(modeled))
           == "June and July website response is modeled.")
 
+    print()
+    print("== The account build ==")
+    import account_stores as acc
+    import attribution_import as ai
+    att = ai.parse_attribution_export(str(export))
+    dlv = ai.parse_delivery_export(str(delivery))
+    check("one advertiser with several lines and sites is suggested as stores in one account",
+          acc.looks_like_account(att, dlv))
+    first = acc.build_account(att, dlv, modeled=modeled)
+    zips = {}
+    for store in first.stores:
+        geos = [g for cid in first.account["store_lines"][store.store_id]
+                for g in first.account["lines"][cid].geos]
+        found = ci.match_targets(parsed.targets, geos)
+        if found:
+            zips[store.store_id] = next(iter(found.values())).zips
+    g = acc.build_account(att, dlv, modeled=modeled, store_zips=zips)
+    a = g.account
+    by_line = {cid: sid for sid, ids in a["store_lines"].items() for cid in ids}
+    check("four store lines by Campaign ID: 4,615,810 impressions from May 7 to Nov 30",
+          sorted(by_line) == ["2170087", "2170088", "2170089", "2170091"]
+          and a["stores_total"]["impressions"] == 4615810
+          and (a["stores_total"]["start"], a["stores_total"]["end"])
+          == (date(2026, 5, 7), date(2026, 11, 30)), a["stores_total"])
+    check("the January contract (502,171 impressions) is in the totals, not the store rows",
+          a["other_impressions"] == 502171 and len(a["other_lines"]) == 3
+          and g.totals["impressions"] == 5117981)
+    shown = {cid: g.store(sid).campaigns[0].impressions for cid, sid in by_line.items()}
+    check("each store line's impressions",
+          shown == {"2170088": 1536376, "2170087": 1536398, "2170091": 771315,
+                    "2170089": 771721}, shown)
+    rates = {cid: a["rates"][sid] for cid, sid in by_line.items()}
+    check("the two stores on one audience line share 7.88%; the store alone on its line: 5.50%",
+          f"{rates['2170087']['rate']:.2%}" == f"{rates['2170088']['rate']:.2%}" == "7.88%"
+          and rates["2170087"]["basis"] == "shared"
+          and f"{rates['2170091']['rate']:.2%}" == "5.50%"
+          and rates["2170091"]["basis"] == "line",
+          {c: (r["rate"], r["basis"]) for c, r in rates.items()})
+    check("the audience that also ran in January is footnoted as the audience's rate",
+          rates["2170089"]["basis"] == "audience"
+          and sum(1 for n in acc.rate_footnotes(g) if n.startswith("†")) == 1)
+    check("all four stores 7.21%; campaign to date 7.06%; about 14,500 households",
+          f"{a['stores_total']['rate']:.2%}" == "7.21%" and f"{g.totals['rate']:.2%}" == "7.06%"
+          and g.totals["visitors"] == 14500 and g.totals["visitors_about"])
+    check("the directional rates in ZIP codes only one of the two stores runs in: 5.8% and "
+          "12.4%",
+          f"{a['directional'][by_line['2170088']] * 100:.1f}" == "5.8"
+          and f"{a['directional'][by_line['2170087']] * 100:.1f}" == "12.4", a["directional"])
+    check("households reached in an average full month: 28,200, 26,900, 9,800 and 6,100",
+          {cid: a["households_month"][sid] for cid, sid in by_line.items()}
+          == {"2170088": 28200, "2170087": 26900, "2170091": 9800, "2170089": 6100})
+    views = {cid: sum(g.site_visits[d] for d in g.store(sid).sites)
+             for cid, sid in by_line.items()}
+    check("each store's site is found by domain: 19,856, 22,940, 16,760 and 7,634 page views",
+          views == {"2170088": 19856, "2170087": 22940, "2170091": 16760, "2170089": 7634}
+          and g.totals["store_site_visits"] == 67190 and len(g.unassigned_sites) == 1, views)
+
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:

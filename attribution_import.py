@@ -423,6 +423,10 @@ class AttributionExport:
                                                             # no such tab at all, only Day of Week
     weekly_trend: list = field(default_factory=list)      # [DateSeriesPoint], spans the report period
     monthly_trend: list = field(default_factory=list)     # [DateSeriesPoint]
+    # [(first day of month, attributed rate)] from the rate-only monthly tab,
+    # whatever gaps it has (a campaign off air for months is still one row
+    # per month it ran). Campaign-to-date reports read it; nothing else does.
+    month_rates: list = field(default_factory=list)
     weekly_pauses: list = field(default_factory=list)      # [{"weeks","resumed"}] -- see
                                                             # `_weekly_pauses`; a gap in `weekly_trend`
                                                             # wider than one week (Netmaker real find,
@@ -685,6 +689,21 @@ def _date_series(index, expected_total):
     return out
 
 
+def _month_rates(index):
+    """[(first day of month, attributed rate)] from a rate-only date tab
+    whose every date is the first of a month, in date order; [] otherwise."""
+    for ws in index.get(_DATE_HEADER_RATE_ONLY, []):
+        points = []
+        for row in _sheet_rows(ws):
+            day = row.get("date")
+            day = day.date() if hasattr(day, "date") and callable(day.date) else day
+            if isinstance(day, date):
+                points.append((day, _clean_float(row.get("attributed rate"))))
+        if points and all(day.day == 1 for day, _rate in points):
+            return sorted(points)
+    return []
+
+
 def _weekly_pauses(points):
     """[{"weeks", "resumed"}, ...] -- every gap in an already-classified
     weekly trend series wider than one week, oldest-first. `weeks` is the
@@ -822,6 +841,7 @@ def parse_attribution_export(path, source_name=None, slot="standard", strict=Tru
     result.daily_trend = trend["daily"]
     result.weekly_trend = trend["weekly"]
     result.monthly_trend = trend["monthly"]
+    result.month_rates = _month_rates(index)
     result.weekly_pauses = _weekly_pauses(trend["weekly"])
     # The daily/trailing series reflects whenever the export was PULLED, not
     # the campaign's own flight -- confirmed against two real exports, both
@@ -1045,6 +1065,13 @@ def _as_date(value):
         return date.fromisoformat(str(value).strip()[:10])
     except ValueError:
         return None
+
+
+def _campaign_id(value):
+    """A Campaign ID cell as digits ("2170087"), or "" for TOTAL and blanks."""
+    text = str(value if value is not None else "").strip()
+    text = text[:-2] if text.endswith(".0") else text
+    return text if text.isdigit() else ""
 
 
 def merge_flights(rows):
@@ -1334,6 +1361,12 @@ class DeliveryExport:
                                                         # "PREM TV - BILINGUAL SPANISH"
     segments: list = field(default_factory=list)       # [(segment name, delivered)] --
                                                         # "No Data Targeting", "DEMO Spanish Speakers"
+    # One row per campaign line per flight ("DETAILS BY FLIGHT"), each with its
+    # Campaign ID: [{"campaign_id","name","geo","start","end","impressions",
+    # "uniques","frequency"}]. `line_booked` is the booked/delivered tab's rows
+    # with theirs: [{"campaign_id","geo","start","end","booked","delivered"}].
+    line_flights: list = field(default_factory=list)
+    line_booked: list = field(default_factory=list)
     campaign_lines: list = field(default_factory=list)  # [{"name","segment","impressions",
                                                          #   "households","frequency"}] --
                                                          # DETAILS BY CAMPAIGN, one per line,
@@ -1539,6 +1572,12 @@ def parse_delivery_export(path, source_name=None):
         for row in _sheet_rows(ws):
             key = (_as_date(row.get("flight start date")), _as_date(row.get("flight end date")))
             booked_by_dates[key] = booked_by_dates.get(key, 0) + _clean_int(row.get("booked impressions"))
+            if _campaign_id(row.get("campaign id")):
+                result.line_booked.append({
+                    "campaign_id": _campaign_id(row.get("campaign id")),
+                    "geo": strip_zip_option_prefix(row.get("geo")), "start": key[0], "end": key[1],
+                    "booked": _clean_int(row.get("booked impressions")),
+                    "delivered": _clean_int(row.get("delivered impressions"))})
     flight_rows = []
     ws = _find_one(index, _FLIGHT_DETAIL)
     if ws is not None:
@@ -1549,6 +1588,14 @@ def parse_delivery_export(path, source_name=None):
             flight_rows.append({"start": start, "end": end,
                                 "impressions": _clean_int(row.get("total impressions")),
                                 "uniques": _clean_int(row.get("uniques"))})
+            if _campaign_id(row.get("campaign id")):
+                result.line_flights.append({
+                    "campaign_id": _campaign_id(row.get("campaign id")),
+                    "name": str(row.get("campaign name") or "").strip(),
+                    "geo": strip_zip_option_prefix(row.get("geo")), "start": start, "end": end,
+                    "impressions": _clean_int(row.get("total impressions")),
+                    "uniques": _clean_int(row.get("uniques")),
+                    "frequency": _clean_float(row.get("frequency")) or None})
         # Booked is per (dates, geo) on the untitled tab; give each date pair's
         # booked total to the first row carrying it so the merge sums it once.
         seen = set()
@@ -1610,6 +1657,9 @@ def _parse_campaign_lines(wb, index, result):
         segment = next((s for s in named if s.lower() in name.lower()), None)
         geo = strip_zip_option_prefix(row.get("geo")) if row.get("geo") not in (None, "-") else ""
         lines.append({"name": name, "segment": segment, "impressions": impressions,
+                      "campaign_id": _campaign_id(row.get("campaign id")),
+                      "start": _as_date(row.get("campaign start date")),
+                      "end": _as_date(row.get("campaign end date")),
                       "households": _clean_int(row.get("campaign total uniques")) or None,
                       "frequency": _clean_float(row.get("campaign frequency")) or None,
                       # wrap-up bank review (2026-11-30): the line's own geo and its
