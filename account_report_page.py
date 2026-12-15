@@ -15,10 +15,12 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+import account_service
 import account_stores
 import analyst_csv_import
 import analyst_scan
 import app_shell
+import attribution_import
 import db
 import group_report as gr
 import group_report_page
@@ -41,6 +43,11 @@ def _line_caption(lines):
     parts = [f"{cid} ({', '.join(line.segments) or 'no audience'}, {line.impressions:,} "
              f"impressions)" for cid, line in lines.items()]
     return "Campaign lines in the delivery export: " + "; ".join(parts) + "."
+
+
+@st.cache_data(show_spinner=False)
+def _parse_latest(path, digest):                 # noqa: ARG001 -- the digest is the cache key
+    return attribution_import.parse_attribution_export(path)
 
 
 def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mode_upload,
@@ -96,6 +103,45 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
             "Report title", key=f"account_title_{sig}",
             value=f"{period_end.strftime('%B %Y')} Report" if period_end else "Report")
 
+    # The service spot: only what the rep ticks, never read from a file name.
+    creatives = account_service.creative_names(attribution)
+    spots, latest = [], None
+    if creatives:
+        saved_spots = [c for c in proposed.profile.get("service_spots") or [] if c in creatives]
+        spots = st.multiselect(
+            "Service spot (optional)", creatives, default=saved_spots,
+            key=f"account_service_spot_{sig}",
+            help="Tick the creative that is the service spot. The Service slide then shows its "
+                 "own impressions, attributed rate and retargeting click rate.")
+    if spots:
+        ticked = account_service.spot_facts(attribution, delivery, ott, spots)
+        if ticked:
+            when = account_service.spot_dates(ticked)
+            st.caption(f"Service spot: {', '.join(spots)}. {ticked['impressions']:,} impressions"
+                       + (f", {ticked['rate']:.2%} attributed rate" if ticked["rate"] is not None
+                          else "") + (f", on air {when if ' to ' in when else 'in ' + when}." if when else "."))
+        latest_upload = st.file_uploader(
+            "Attribution export for the spot's latest month (optional)", type=["xlsx"],
+            key=f"account_latest_{sig}",
+            help="The same attribution export, pulled for one month. It sets the service spot "
+                 "beside the other spots for that month and adds that month's service page "
+                 "views by store. Without it the spot's figures stand on their own.")
+        injected = test_mode_upload("account_latest_upload_path")
+        if injected is not None:
+            latest_upload = injected
+        if latest_upload is not None:
+            target, digest = save_upload(latest_upload)
+            try:
+                latest = _parse_latest(str(target), digest)
+            except Exception as exc:                                      # noqa: BLE001
+                print(f"[account_report] latest-month export unreadable: {exc!r}")
+                st.warning("That file couldn't be read as an attribution export, so it isn't "
+                           "used.")
+                latest = None
+            if latest is not None and not account_service.same_advertiser(attribution, latest):
+                st.warning("That export is for a different advertiser, so it isn't used.")
+                latest = None
+
     open_items = len(proposed.questions) + len(proposed.unassigned_sites)
     with st.expander("Stores and sites" + (f": {open_items} to check" if open_items else ""),
                      expanded=bool(open_items)):
@@ -118,6 +164,7 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                          "line.")})
         working = account_stores.apply_store_table(proposed.profile, edited.to_dict("records"),
                                                    name)
+        working["service_spots"] = list(spots)
         if st.button("Save these stores for next time", key=f"account_save_{sig}"):
             ok, error = db.save_group_profile(gr.confirm_profile(working),
                                               updated_by=st.session_state.get("user_name"))
@@ -128,7 +175,8 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                            "one starts from the exports again.")
                 print(f"[account_report] save_group_profile failed: {error}")
 
-    group = account_stores.build_account(attribution, delivery, ott, profile=working)
+    group = account_stores.build_account(attribution, delivery, ott, profile=working,
+                                         latest=latest)
     names = {s.store_id: s.name for s in group.stores}
 
     # Sold vehicles: the Auto-Sales Analyst's Full Analysis file, counted by

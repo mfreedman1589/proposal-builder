@@ -65,7 +65,7 @@ def render_store_bars(labels, values, median, width_emu, height_emu, value_label
     return rc._png(img), shortened
 
 
-def render_month_bars(months, width_emu, height_emu):
+def render_month_bars(months, width_emu, height_emu, decimals=1):
     """The attributed rate for every month of a campaign-to-date period, one
     bar per month with its rate above it. A month off air has no bar: the
     run of such months is bracketed and labelled "Off air", so the gap reads
@@ -94,7 +94,7 @@ def render_month_bars(months, width_emu, height_emu):
             continue
         y = bottom - (bottom - top) * m["rate"] / peak
         draw.rectangle([x0, y, x1, bottom], fill=_LAVENDER if m["modeled"] else _NAVY)
-        draw.text(((x0 + x1) / 2, y - 6), f"{m['rate'] * 100:.1f}%", font=font, fill=_NAVY,
+        draw.text(((x0 + x1) / 2, y - 6), f"{m['rate'] * 100:.{decimals}f}%", font=font, fill=_NAVY,
                   anchor="mb")
     draw.line([(0, bottom), (width_px, bottom)], fill=_GREY, width=2)
     # Each run of months off air: a dashed bracket with one label.

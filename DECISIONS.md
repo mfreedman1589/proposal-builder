@@ -1226,3 +1226,14 @@ Service is counted beside new and used wherever the group and account reports sh
 - **Found while drawing it:** a store page said "shared line" for a store that shares only its audience's rate with another store. It now says "shared line" only when another store is on the same Campaign ID, and "shared audience" otherwise, with the scorecard's own footnote.
 
 Guards: `tests/test_account_stores.py` (`check_service`), local `tests/test_account_stores_real.py`.
+
+### Stores inside one account: the service spot and the retargeting section (2026-12-15, Matt)
+
+- **A creative is a service spot only when the rep ticks it** ("Service spot (optional)" on the page, saved on the profile as `service_spots`). Nothing reads a creative's name to guess.
+- **A spot is compared only over the same period** (`account_service.spot_facts`). With the optional latest-month attribution export, the Service slide sets it beside the other spots in that export and adds that month's service page views by store. Without it, only spots the delivery export shows on air in exactly the spot's own months are a comparison; otherwise the spot's figures stand alone with its dates. It is never set against a campaign-to-date average: a one-month spot and an eleven-month average are different periods (Matt). The model deck's "Campaign average, Jan to Nov" row is left out for that reason.
+- **In retargeting the spot is set beside the ad that launched with it**, read as the same destination address in the retargeting export. The export has no creative-by-month rows, so this is the only same-period comparison it allows.
+- **No creative code reaches the deck.** The ticked spot is "Service spot", the largest other spot "Main campaign spot", the rest together.
+- **Retargeting section** (`report:group_retargeting`, after the delivery recap, accounts with a retargeting export): impressions, clicks, click rate, the click rate by month and the spots. Its sentence names the best month only with three or more months of 25+ clicks.
+- A latest-month export from another advertiser (pixel, else client name) is refused with one warning.
+
+Real account check: 243,726 impressions at 8.89% in November against 9.04% for the main spot; 0.47% retargeting click rate. Guards: `tests/test_account_stores.py` (`check_service_spot`).

@@ -542,17 +542,22 @@ def service(group):
     each store (most service views first)."""
     if not group.account or not group.is_auto:
         return None
+    spot = group.account.get("service_spot")
     total = service_views(group, store_site_list(group))
-    if total["total"] < SERVICE_SLIDE_MIN_VIEWS:
+    if total["total"] < SERVICE_SLIDE_MIN_VIEWS and not spot:
         return None
-    rows = [{"name": s.name, **service_views(group, s.sites)} for s in group.stores if s.sites]
+    latest = group.account.get("service_latest") or {}
+    rows = [{"name": s.name, **service_views(group, s.sites),
+             "latest": (latest.get("by_store") or {}).get(s.store_id)}
+            for s in group.stores if s.sites]
     rows.sort(key=lambda r: (-r["total"], r["name"]))
     sentence = ""
     if total["scheduling"] >= SERVICE_SLIDE_MIN_VIEWS:
         sentence = (f"{_int(total['scheduling'])} of the {_int(total['total'])} service and "
                     f"parts page views were on scheduling pages, where a visitor books a "
                     f"service visit.")
-    return {"total": total, "rows": rows, "sentence": sentence,
+    return {"total": total, "rows": rows, "sentence": sentence, "spot": spot,
+            "latest_label": latest.get("label") or "",
             "kinds": [(k, service_pages.LABELS[k]) for k in service_pages.KINDS]}
 
 

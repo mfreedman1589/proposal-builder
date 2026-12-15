@@ -41,7 +41,9 @@ from dataclasses import dataclass, field
 from datetime import date
 
 import attribution_modeling as am
+import account_service
 import group_report as gr
+import service_pages
 
 PROFILE_KIND = "account"
 HOUSEHOLD_ROUND = 100
@@ -491,11 +493,14 @@ def directional_rates(attribution, store_zips, factor=1.0):
 # The build
 # ---------------------------------------------------------------------------
 def build_account(attribution, delivery, ott=None, profile=None, roster=None, modeled=None,
-                  store_exports=None, store_zips=None, as_of=None):
+                  store_exports=None, store_zips=None, as_of=None, latest=None):
     """A `Group` for stores inside one account. `modeled` is
     {month: attribution_modeling.ModeledMonth} for this advertiser;
     `store_exports` {store_id: attribution export} for a store that has its
-    own; `store_zips` {store_id: [ZIP codes]} (the contract's lists)."""
+    own; `store_zips` {store_id: [ZIP codes]} (the contract's lists);
+    `latest` the optional latest-month attribution export (the service
+    spot's month). The service spot is the profile's `service_spots`: the
+    creatives the rep ticked, never a guess."""
     lines = delivery_lines(delivery)
     site_visits, site_pages = gr._sites(attribution)
     advertiser = (getattr(attribution, "client_name", "")
@@ -619,6 +624,21 @@ def build_account(attribution, delivery, ott=None, profile=None, roster=None, mo
     account["booked"] = sum(line.booked for line in on_stores) or None
     account["idle_pixels"] = [row for row in getattr(attribution, "by_advertiser", None) or []
                               if not row.get("attributed")]
+    spots = list(profile.get("service_spots") or [])
+    account["service_spot"] = account_service.spot_facts(attribution, delivery, ott, spots,
+                                                         latest)
+    account["retargeting"] = account_service.retargeting(ott, spots)
+    account["service_latest"] = None
+    if latest is not None:
+        _visits, latest_pages = gr._sites(latest)
+        label = account_service.month_words(getattr(latest, "flight_start", None),
+                                            getattr(latest, "flight_end", None))
+        if label:
+            account["service_latest"] = {
+                "label": label,
+                "by_store": {s.store_id: sum(
+                    service_pages.breakdown(latest_pages.get(d))["total"] for d in s.sites)
+                    for s in group.stores}}
     group.account = account
     group.checks = account_checks(group)
     return group

@@ -504,6 +504,147 @@ def check_service():
           not any("shared line" in t for t in pages))
 
 
+def _spot_exports():
+    """The four-store fixture with two creatives (a main spot all year, a
+    service spot in November), a November export and a retargeting export."""
+    import account_service as svc  # noqa: F401
+    main_spot, service_spot = "QATESTMAIN0626_30", "QATESTSERVICE1026"
+    att, dlv = fx.attribution(), fx.delivery()
+    att.by_creative = [fx._row(main_spot, 2000000, 130000), fx._row(service_spot, 100000, 8000)]
+    dlv.creative_flights = (
+        [{"name": main_spot, "start": date(2026, m, 1), "end": date(2026, m, 28),
+          "impressions": 200000, "vcr": 0.98} for m in (5, 6, 7, 8, 9, 10, 11)]
+        + [{"name": service_spot, "start": date(2026, 11, 1), "end": date(2026, 11, 30),
+            "impressions": 100000, "vcr": 0.98}])
+    latest = fx.attribution()
+    latest.by_creative = [fx._row(main_spot, 200000, 18000), fx._row(service_spot, 100000, 8000)]
+    latest.flight_start, latest.flight_end = date(2026, 11, 2), date(2026, 11, 30)
+    latest.by_url = {u: 2 for u in fx.pages() if "schedule-service" in u}
+    launch = "https://www.qa-test.test/?utm_campaign=launch_11.4.26"
+    ott = ai.OTTRetargetingExport(
+        source_name="synthetic", impressions=700000, clicks=1700, ctr=1700 / 700000,
+        by_creative=[
+            ai.OTTCreativeRow(main_spot + ".mp4", "https://www.qa-test.test/?utm_campaign=first",
+                              "", 500000, 1000, 0.002),
+            ai.OTTCreativeRow(main_spot, launch, "", 100000, 300, 0.003),
+            ai.OTTCreativeRow(service_spot, launch, "", 100000, 400, 0.004)],
+        daily=[(date(2026, m, 15), 100000, clicks)
+               for m, clicks in ((5, 150), (6, 200), (7, 200), (8, 200), (9, 100), (10, 150),
+                                 (11, 700))])
+    return att, dlv, ott, latest, main_spot, service_spot
+
+
+def check_service_spot():
+    print()
+    print("== The service spot and retargeting ==")
+    import account_service as svc
+    import group_story as story
+    att, dlv, ott, latest, main_spot, service_spot = _spot_exports()
+    check("the creatives a rep can tick are the export's own, most impressions first",
+          svc.creative_names(att) == [main_spot, service_spot])
+    check("no creative is a service spot until one is ticked",
+          svc.spot_facts(att, dlv, ott, []) is None
+          and acc.build_account(att, dlv, ott).account["service_spot"] is None)
+    alone = svc.spot_facts(att, dlv, ott, [service_spot])
+    check("without a latest-month export the spot's figures stand alone, with its dates: "
+          "nothing ran in exactly its months",
+          alone["impressions"] == 100000 and near(alone["rate"], 0.08)
+          and alone["compare"] == [] and (alone["start"], alone["end"])
+          == (date(2026, 11, 1), date(2026, 11, 30)) and not alone["latest"], alone)
+    check("its sentence gives its own rate and no comparison",
+          svc.spot_sentence(alone) == "The service spot ran in November and drew site visits at "
+                                      "an attributed rate of 8.00%.", svc.spot_sentence(alone))
+    both = svc.spot_facts(att, dlv, ott, [service_spot], latest)
+    check("with the latest-month export it is set beside the other spot in that month",
+          [(r["label"], r["impressions"], round(r["rate"], 4)) for r in both["compare"]]
+          == [("Service spot", 100000, 0.08), ("Main campaign spot", 200000, 0.09)]
+          and both["compare_period"] == "November" and both["latest"], both["compare"])
+    check("never against the campaign-to-date rate (6.50% for the main spot all year)",
+          "6.50" not in svc.spot_sentence(both) and "9.00%" in svc.spot_sentence(both),
+          svc.spot_sentence(both))
+    rt = both["retargeting"]
+    check("its retargeting click rate, beside the ad that launched with it",
+          near(rt["ctr"], 0.004) and [(r["label"], r["impressions"]) for r in rt["compare"]]
+          == [("Service spot", 100000), ("Main campaign spot", 100000)], rt)
+    same = svc.spot_facts(att, dlv, ott, [main_spot.lower() + ".mp4"])
+    check("a creative is matched whatever its case or file extension",
+          same is not None and same["impressions"] == 2000000)
+    other = fx.one_line_attribution()
+    check("a latest-month export from another advertiser is not the same advertiser's",
+          svc.same_advertiser(att, latest) and not svc.same_advertiser(att, other))
+
+    facts = svc.retargeting(ott, [service_spot])
+    check("retargeting: impressions, clicks and click rate, by month and by spot",
+          facts["impressions"] == 700000 and facts["clicks"] == 1700
+          and [m["clicks"] for m in facts["months"]] == [150, 200, 200, 200, 100, 150, 700]
+          and [(r["label"], r["impressions"], r["clicks"]) for r in facts["creatives"]]
+          == [("Main campaign spot", 600000, 1300), ("Service spot", 100000, 400)],
+          facts["creatives"])
+    check("its sentence names the best month",
+          facts["sentence"] == "November had the highest click rate of the campaign, 0.70%.",
+          facts["sentence"])
+    check("no retargeting export, no section", svc.retargeting(None) is None)
+
+    first = acc.build_account(att, dlv, ott)
+    profile = dict(first.profile, service_spots=[service_spot])
+    g = acc.build_account(att, dlv, ott, profile=profile, latest=latest)
+    service = story.service(g)
+    check("the build carries the spot, and each store's service views in the latest month",
+          g.account["service_spot"]["latest"] and service["latest_label"] == "November"
+          and [r["latest"] for r in service["rows"]] == [2, 2, 2, 2], service["rows"])
+
+    template = REPO / "REPORT_MASTER_v0_19.pptx"
+    if not template.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    import group_report_slides as slides
+    import package_check
+    import slide_map
+    from pptx import Presentation
+    out = TMP / "account_spot.pptx"
+    slides.build_group_deck(str(template), g, att, dlv, str(out), report_title="Campaign Review",
+                            whats_next=None, lead_with=story.LEAD_PAGE_VIEWS)
+    check("the deck is a sound package", not package_check.check_package(str(out)))
+    prs = Presentation(str(out))
+    keys = [slide_map.notes_key(sl) for sl in prs.slides]
+
+    def text_of(key):
+        parts = []
+        for shape in prs.slides[keys.index(key)].shapes:
+            if shape.has_text_frame:
+                parts.append(shape.text_frame.text)
+            if getattr(shape, "has_table", False) and shape.has_table:
+                parts += [c.text for r in shape.table.rows for c in r.cells]
+        return " | ".join(parts)
+
+    page = text_of(slides.SERVICE_KEY)
+    check("the Service slide gives the spot's impressions, rate and retargeting click rate",
+          all(t in page for t in ("100,000", "8.00%", "0.40%", "Service spot impressions",
+                                  "Service spot retargeting click rate", "In November")),
+          page[:500])
+    check("and the other spot for the same month only",
+          "9.00%" in page and "6.50%" not in page and "Main campaign spot" in page)
+    check("no creative code reaches the deck",
+          not any(code in text_of(k) for code in (main_spot, service_spot)
+                  for k in (slides.SERVICE_KEY, slides.RETARGETING_KEY)))
+    check("the retargeting slide follows the delivery recap",
+          slides.RETARGETING_KEY in keys
+          and keys.index(slides.RETARGETING_KEY) == keys.index("report:delivery_recap") + 1,
+          keys)
+    rt_page = text_of(slides.RETARGETING_KEY)
+    check("it gives impressions, clicks, the click rate and the spots",
+          all(t in rt_page for t in ("700,000", "1,700", "0.24%", "Clicks to the site",
+                                     "Service spot", "November had the highest click rate")),
+          rt_page[:400])
+    plain = TMP / "account_plain.pptx"
+    slides.build_group_deck(str(template), acc.build_account(fx.attribution(), fx.delivery()),
+                            fx.attribution(), fx.delivery(), str(plain),
+                            report_title="Campaign Review", whats_next=None)
+    check("without a retargeting export there is no retargeting slide",
+          slides.RETARGETING_KEY not in [slide_map.notes_key(sl)
+                                         for sl in Presentation(str(plain)).slides])
+
+
 def main():
     check_lines()
     check_build()
@@ -511,6 +652,7 @@ def main():
     check_period()
     check_one_line()
     check_service()
+    check_service_spot()
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:

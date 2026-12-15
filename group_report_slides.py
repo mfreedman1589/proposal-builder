@@ -14,6 +14,7 @@ report_wrapup_slides.py) cleared to its title and subtitle and drawn on.
     6  where the campaign is working        report:group_zip_map      with ZIP data
     7  live sports                          report:group_sports       with a live sports block
     8  delivery recap                       report:delivery_recap     with a delivery export
+       video retargeting                    report:group_retargeting  an account's retargeting
     9  takeaways and what's next            report:takeaways
    10  a page per store                     report:group_store
    11  the group's own site                 report:group_site
@@ -28,6 +29,7 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Emu, Pt
 
+import account_service
 import account_stores
 import assembly
 import group_report as gr
@@ -47,13 +49,15 @@ SHOPPERS_KEY = "report:group_shoppers"
 SCOREBOARD_KEY = "report:group_scoreboard"
 COMPARE_KEY = "report:group_compare"
 SERVICE_KEY = "report:group_service"
+RETARGETING_KEY = "report:group_retargeting"
 ZIP_MAP_KEY = "report:group_zip_map"
 SPORTS_KEY = "report:group_sports"
 STORE_KEY = "report:group_store"
 STORE_ZIP_KEY = "report:group_store_zips"
 SITE_KEY = "report:group_site"
 ORDER = ("report:recap", SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, SERVICE_KEY,
-         ZIP_MAP_KEY, SPORTS_KEY, "report:delivery_recap", "report:takeaways", STORE_KEY, SITE_KEY)
+         ZIP_MAP_KEY, SPORTS_KEY, "report:delivery_recap", RETARGETING_KEY,
+         "report:takeaways", STORE_KEY, SITE_KEY)
 GREY = RGBColor(0x6B, 0x72, 0x80)
 FOOTNOTE_PT = 7
 MIN_PT = 9
@@ -572,27 +576,111 @@ def _fill_compare(slide, group, board):
 
 
 def _fill_service(slide, group, facts):
-    """Service and parts page views for stores inside one account: a tile a
-    kind of page, then the same kinds by store."""
-    total, rows = facts["total"], facts["rows"]
-    proto = _blank(slide, "Service",
-                   f"What the campaign audience viewed on the {gs._number_word(len(rows))} "
-                   f"stores' service and parts pages")
-    _tiles(slide, [(_fmt_int(total["total"]), "Service and parts page views")]
-           + [(_fmt_int(total[k]), service_pages.TILE_LABELS[k])
-              for k, _label in facts["kinds"] if total[k]])
-    _header(slide, f"Service page views by store, {period_label(group)}", 0.5, 3.22, 12.0)
+    """Service for stores inside one account: service and parts page views
+    by kind and by store and, with a service spot ticked, the spot's own
+    figures beside the spots that ran over the same period."""
+    total, rows, spot = facts["total"], facts["rows"], facts["spot"]
+    stores = gs._number_word(len(rows))
+    latest = facts["latest_label"] if any(r["latest"] is not None for r in rows) else ""
     headers = ["Store", "Service and parts", "Scheduling", "Service center", "Specials", "Parts"]
     table_rows = [[r["name"], _fmt_int(r["total"])] + [_fmt_int(r[k]) for k, _l in facts["kinds"]]
-                  for r in rows]
-    table_rows.append([f"All {gs._number_word(len(rows))} stores", _fmt_int(total["total"])]
-                      + [_fmt_int(total[k]) for k, _l in facts["kinds"]])
-    warnings = _table(slide, proto, "ServiceByStore", 0.5, 3.52, 12.33, headers, table_rows,
-                      (4.33, 1.8, 1.55, 1.75, 1.45, 1.45), bold_last=1)
-    if facts["sentence"]:
-        _band(slide, facts["sentence"])
-    _footnote(slide, "Page views count each household once per page. Scheduling pages are the "
-                     "sites' service appointment pages.")
+                  + ([_fmt_int(r["latest"] or 0)] if latest else []) for r in rows]
+    table_rows.append([f"All {stores} stores", _fmt_int(total["total"])]
+                      + [_fmt_int(total[k]) for k, _l in facts["kinds"]]
+                      + ([_fmt_int(sum(r["latest"] or 0 for r in rows))] if latest else []))
+    if latest:
+        headers.append(f"In {latest}")
+    page_note = (f"Service page views cover {period_label(group)} and count each household "
+                 f"once per page.")
+    if not spot:
+        proto = _blank(slide, "Service", f"What the campaign audience viewed on the {stores} "
+                                         f"stores' service and parts pages")
+        _tiles(slide, [(_fmt_int(total["total"]), "Service and parts page views")]
+               + [(_fmt_int(total[k]), service_pages.TILE_LABELS[k])
+                  for k, _label in facts["kinds"] if total[k]])
+        _header(slide, "Service page views by store", 0.5, 3.22, 12.0)
+        widths = (4.33, 1.8, 1.55, 1.75, 1.45, 1.45)
+        if latest:
+            widths = (3.63, 1.7, 1.45, 1.65, 1.3, 1.2, 1.4)
+        warnings = _table(slide, proto, "ServiceByStore", 0.5, 3.52, 12.33, headers, table_rows,
+                          widths, bold_last=1)
+        if facts["sentence"]:
+            _band(slide, facts["sentence"])
+        _footnote(slide, page_note + " Scheduling pages are the sites' service appointment "
+                                     "pages.")
+        _done(proto)
+        return warnings
+    when = account_service.spot_dates(spot)
+    rt = spot["retargeting"]
+    proto = _blank(slide, "Service",
+                   "The service spot" + (f", on air {'in ' + when if ' to ' not in when else when}"
+                                         if when else "")
+                   + (", on TV and in retargeting" if rt else ""))
+    tiles = [(_fmt_int(spot["impressions"]), "Service spot impressions"),
+             (_fmt_pct(spot["rate"]), "Service spot attributed rate")]
+    if rt:
+        tiles.append((_fmt_pct(rt["ctr"]), "Service spot retargeting click rate"))
+    tiles += [(_fmt_int(total["total"]), "Service and parts page views"),
+              (_fmt_int(total["scheduling"]), "Views of service scheduling pages")]
+    _tiles(slide, tiles)
+    _header(slide, "Service page views by store", 0.5, 3.22, 7.6)
+    widths = (2.5, 1.15, 1.05, 1.15, 0.95, 0.8) + ((1.1,) if latest else ())
+    scale = 7.9 / sum(widths)
+    warnings = _table(slide, proto, "ServiceByStore", 0.5, 3.52, 7.9, headers, table_rows,
+                      tuple(w * scale for w in widths), bold_last=1, pt=9.5)
+    y = 3.22
+    period = spot["compare_period"] or when
+    tv_rows = spot["compare"] or [{"label": account_service.SERVICE_LABEL,
+                                   "impressions": spot["impressions"], "rate": spot["rate"]}]
+    _header(slide, "Streaming TV" + (f" in {period}" if period and " to " not in period
+                                     else f", {period}" if period else ""), 8.65, y, 4.2)
+    warnings += _table(slide, proto, "SpotTv", 8.65, y + 0.3, 4.18,
+                       ["Spot", "Impressions", "Attributed rate"],
+                       [[r["label"], _fmt_int(r["impressions"]), _fmt_pct(r["rate"])]
+                        for r in tv_rows], (1.9, 1.14, 1.14), pt=9.5)
+    if rt:
+        y += 0.3 * (len(tv_rows) + 1) + 0.5
+        rt_rows = rt["compare"] or [{"label": account_service.SERVICE_LABEL, **rt}]
+        _header(slide, "Video retargeting" + (", launched together" if rt["compare"] else ""),
+                8.65, y, 4.2)
+        warnings += _table(slide, proto, "SpotRetargeting", 8.65, y + 0.3, 4.18,
+                           ["Spot", "Impressions", "Click rate"],
+                           [[r["label"], _fmt_int(r["impressions"]), _fmt_pct(r["ctr"])]
+                            for r in rt_rows], (1.9, 1.14, 1.14), pt=9.5)
+    _band(slide, account_service.spot_sentence(spot))
+    _footnote(slide, (f"Service spot figures are for {when}. " if when else "") + page_note)
+    _done(proto)
+    return warnings
+
+
+def _fill_retargeting(slide, group, facts):
+    """An account's video retargeting: totals, the click rate by month and
+    the spots."""
+    since = f", from {gs._date(facts['start'])}" if facts["start"] else ""
+    proto = _blank(slide, "Video Retargeting",
+                   f"Ads that followed up online with households the TV campaign "
+                   f"reached{since}")
+    _tiles(slide, [(_fmt_int(facts["impressions"]), "Impressions"),
+                   (_fmt_int(facts["clicks"]), "Clicks to the site"),
+                   (_fmt_pct(facts["ctr"]), "Click rate")])
+    warnings = []
+    months = [{"month": m["month"], "rate": m["ctr"], "modeled": False} for m in facts["months"]]
+    wide = not facts["creatives"]
+    chart_w = 12.33 if wide else 6.9
+    png = group_report_charts.render_month_bars(months, int(chart_w * INCH), int(2.6 * INCH),
+                                                decimals=2)
+    if png:
+        _header(slide, "Click rate by month", 0.5, 3.22, 6.0)
+        rws._picture(slide, png, 0.5, 3.55, chart_w, 2.6)
+    if facts["creatives"]:
+        _header(slide, "By spot", 7.75, 3.22, 5.0)
+        warnings += _table(slide, proto, "RetargetingSpots", 7.75, 3.52, 5.08,
+                           ["Spot", "Impressions", "Clicks", "Click rate"],
+                           [[r["label"], _fmt_int(r["impressions"]), _fmt_int(r["clicks"]),
+                             _fmt_pct(r["ctr"])] for r in facts["creatives"]],
+                           (2.0, 1.2, 0.88, 1.0))
+    _band(slide, facts["sentence"])
+    _footnote(slide, "Click rate: clicks to the site for every 100 retargeting impressions.")
     _done(proto)
     return warnings
 
@@ -917,6 +1005,8 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     compare = clone(COMPARE_KEY) if not group.account or len(rates) >= 3 else None
     service = gs.service(group)
     service_slide = clone(SERVICE_KEY) if service else None
+    retargeting = (group.account or {}).get("retargeting")
+    retargeting_slide = clone(RETARGETING_KEY) if retargeting else None
     zip_slide = clone(ZIP_MAP_KEY) if zip_map else None
     sports_slide = clone(SPORTS_KEY) if sports else None
     store_slides = []
@@ -942,6 +1032,8 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
         warnings += _fill_compare(compare, group, board)
     if service_slide is not None:
         warnings += _fill_service(service_slide, group, service)
+    if retargeting_slide is not None:
+        warnings += _fill_retargeting(retargeting_slide, group, retargeting)
     if zip_slide is not None:
         warnings += _fill_zip_map(zip_slide, group, zip_map)
     if sports_slide is not None:
@@ -970,7 +1062,7 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
         warnings += _fill_group_site(site_slide, group, site_facts)
 
     ours = {SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, SERVICE_KEY, ZIP_MAP_KEY,
-            SPORTS_KEY,
+            SPORTS_KEY, RETARGETING_KEY,
             STORE_KEY, STORE_ZIP_KEY, SITE_KEY}
     for index in sorted((i for i, s in enumerate(prs.slides)
                          if slide_map.notes_key(s) not in keep | ours), reverse=True):
