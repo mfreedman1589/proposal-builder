@@ -15,6 +15,7 @@ ZIP-concentration advice.
 import statistics
 
 import analyst_categories
+import service_pages
 import group_report as gr
 import vehicle_models
 
@@ -29,7 +30,8 @@ PAGE_LABELS = {
     "New VDP": "New vehicle pages", "Used VDP": "Used vehicle pages", "Homepage": "Homepage",
     "New Car Search": "New inventory search", "Used Car Search": "Used inventory search",
     "General Search": "Inventory search", "Incentives/Offers": "Offers and incentives",
-    "Online Conversions": "Forms and tools", "Service": "Service", "Other": "Other pages",
+    "Online Conversions": "Forms and tools", "Service": "Service and parts",
+    "Other": "Other pages",
 }
 
 
@@ -490,7 +492,7 @@ def page_types(group, sites, limit=6, rest_label=None, only=None):
     tally = {}
     for domain in sites:
         for url, visits in (group.site_pages.get(domain) or {}).items():
-            category = analyst_categories.categorize(url) if group.is_auto else gr._section(url)
+            category = service_pages.category(url) if group.is_auto else gr._section(url)
             tally[category] = tally.get(category, 0) + visits
     total = sum(tally.values())
     if not total:
@@ -513,9 +515,45 @@ def _category_views(group, sites):
     out = {}
     for domain in sites:
         for url, visits in (group.site_pages.get(domain) or {}).items():
-            category = analyst_categories.categorize(url)
+            category = service_pages.category(url)
             out[category] = out.get(category, 0) + visits
     return out
+
+
+def service_views(group, sites):
+    """{"total", "scheduling", "center", "specials", "parts"} page views on
+    a set of sites' service and parts pages (service_pages.py). The total is
+    the "Service" row of every page-type table."""
+    out = dict.fromkeys(service_pages.KINDS + ("total",), 0)
+    if not group.is_auto:
+        return out
+    for domain in sites:
+        for key, n in service_pages.breakdown(group.site_pages.get(domain)).items():
+            out[key] += n
+    return out
+
+
+SERVICE_SLIDE_MIN_VIEWS = 25
+
+
+def service(group):
+    """The Service slide's facts for stores inside one account, or None:
+    service and parts page views by kind, for the stores together and for
+    each store (most service views first)."""
+    if not group.account or not group.is_auto:
+        return None
+    total = service_views(group, store_site_list(group))
+    if total["total"] < SERVICE_SLIDE_MIN_VIEWS:
+        return None
+    rows = [{"name": s.name, **service_views(group, s.sites)} for s in group.stores if s.sites]
+    rows.sort(key=lambda r: (-r["total"], r["name"]))
+    sentence = ""
+    if total["scheduling"] >= SERVICE_SLIDE_MIN_VIEWS:
+        sentence = (f"{_int(total['scheduling'])} of the {_int(total['total'])} service and "
+                    f"parts page views were on scheduling pages, where a visitor books a "
+                    f"service visit.")
+    return {"total": total, "rows": rows, "sentence": sentence,
+            "kinds": [(k, service_pages.LABELS[k]) for k in service_pages.KINDS]}
 
 
 def shoppers(group):
@@ -544,7 +582,8 @@ def shoppers(group):
                     f"{lead_pct * 100:.0f}% of the {lead} vehicles viewed have since sold, against "
                     f"{other_pct * 100:.0f}% of the {other}.")
     return {"vehicles": figures, "new_views": new, "used_views": used,
-            "service_views": views.get("Service", 0), "vehicle_views": new + used,
+            "service_views": views.get("Service", 0), "service": service_views(group, sites),
+            "vehicle_views": new + used,
             "page_rows": rows, "total_views": total,
             "viewed_models": top_viewed_models(group, sites, limit=8),
             "sold_models": sold_models, "sentence": sentence,
@@ -830,6 +869,7 @@ def store_facts(group, row, median_rate, places=(), standing=""):
         "viewed_models": viewed, "sold_models": sold, "standing": standing,
         "visitor_rate": row.get("visitor_rate"),
         "service_views": _category_views(group, store.sites).get("Service", 0),
+        "service": service_views(group, store.sites),
         "flagged": store.store_id in response_flagged(group),
     }
 
@@ -994,6 +1034,11 @@ def _fact_sentence(facts, lead):
         return (f"{used} of the used vehicles your audience viewed have since sold, and {new} "
                 f"of the new.")
     if lead == "service":
+        scheduling = (facts.get("service") or {}).get("scheduling", 0)
+        if scheduling >= SERVICE_MIN_VIEWS:
+            return (f"Service and parts pages drew {_int(facts['service_views'])} of your "
+                    f"site's {_int(facts['total_views'])} page views, "
+                    f"{_int(scheduling)} of them on scheduling pages.")
         return (f"Service pages drew {_int(facts['service_views'])} of your site's "
                 f"{_int(facts['total_views'])} page views.")
     if lead == "households":

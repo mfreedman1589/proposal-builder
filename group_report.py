@@ -36,6 +36,7 @@ from datetime import date, timedelta
 from urllib.parse import urlparse
 
 import analyst_categories
+import service_pages
 import analyst_import
 
 PROFILE_VERSION = 1
@@ -1309,7 +1310,7 @@ def page_categories(group, sites, limit=6):
     tally = {}
     for domain in sites:
         for url, visits in (group.site_pages.get(domain) or {}).items():
-            category = (analyst_categories.categorize(url) if group.is_auto
+            category = (service_pages.category(url) if group.is_auto
                         else _section(url))
             tally[category] = tally.get(category, 0) + visits
     total = sum(tally.values())

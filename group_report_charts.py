@@ -7,6 +7,8 @@ import report_charts as rc
 _NAVY = (0, 9, 70, 255)
 _LAVENDER = (153, 153, 255, 255)
 _GREY = (107, 114, 128, 255)
+_GREEN = (0, 150, 94, 255)
+_PALE = (214, 217, 224, 255)
 
 
 def render_store_bars(labels, values, median, width_emu, height_emu, value_labels=None):
@@ -109,4 +111,52 @@ def render_month_bars(months, width_emu, height_emu):
         rc._dashed_line(draw, (x0, y), (x1, y), _GREY, width=2)
         draw.text(((x0 + x1) / 2, y - 6), "Off air", font=small, fill=_GREY, anchor="mb")
         i = j + 1
+    return rc._png(img)
+
+
+def render_page_view_bars(rows, width_emu, height_emu):
+    """Each store's site page views as one stacked bar: new vehicle pages,
+    used vehicle pages, every other page, then service and parts pages in
+    green with their count beside the bar. `rows` is [{"name", "page_views",
+    "new_views", "used_views", "service_views"}]. Returns the png, or None
+    with fewer than two stores or no page views."""
+    rows = [r for r in rows if r["page_views"]]
+    if len(rows) < 2:
+        return None
+    width_px, height_px = rc.region_pixels(width_emu, height_emu)
+    img = Image.new("RGBA", (width_px, height_px), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    n = len(rows)
+    legend_h = int(height_px * 0.16)
+    row_h = (height_px - legend_h) / n
+    font = rc._font(max(13, min(24, int(row_h * 0.46))))
+    names = [rc._truncate_label(draw, rc._txt(r["name"]), font, width_px * 0.30) for r in rows]
+    label_w = max(draw.textlength(name, font=font) for name in names) + 16
+    notes = [f"{r['service_views']:,} service" if r["service_views"] else "" for r in rows]
+    note_w = max(draw.textlength(text, font=font) for text in notes) + 14
+    area = max(20, width_px - label_w - note_w - 8)
+    peak = max(r["page_views"] for r in rows)
+    for i, (r, name, note) in enumerate(zip(rows, names, notes)):
+        y = legend_h + row_h * i + row_h / 2
+        half = row_h * 0.30
+        draw.text((4, y), name, font=font, fill=_NAVY, anchor="lm")
+        other = r["page_views"] - r["new_views"] - r["used_views"] - r["service_views"]
+        x = label_w
+        for value, color in ((r["new_views"], _NAVY), (r["used_views"], _LAVENDER),
+                             (other, _PALE), (r["service_views"], _GREEN)):
+            if value <= 0:
+                continue
+            w = max(4 if color == _GREEN else 1, area * value / peak)
+            draw.rectangle([x, y - half, x + w, y + half], fill=color)
+            x += w
+        if note:
+            draw.text((x + 7, y), note, font=font, fill=_GREEN, anchor="lm")
+    x = label_w
+    for text, color in (("New vehicle pages", _NAVY), ("Used vehicle pages", _LAVENDER),
+                        ("Other pages", _PALE), ("Service and parts pages", _GREEN)):
+        size = int(legend_h * 0.38)
+        top = (legend_h - size) / 2 - 2
+        draw.rectangle([x, top, x + size, top + size], fill=color)
+        draw.text((x + size + 6, top + size / 2), text, font=font, fill=_NAVY, anchor="lm")
+        x += size + 6 + draw.textlength(text, font=font) + 26
     return rc._png(img)

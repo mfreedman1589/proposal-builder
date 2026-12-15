@@ -194,6 +194,17 @@ def main():
     check("each store's site is found by domain: 19,856, 22,940, 16,760 and 7,634 page views",
           views == {"2170088": 19856, "2170087": 22940, "2170091": 16760, "2170089": 7634}
           and g.totals["store_site_visits"] == 67190 and len(g.unassigned_sites) == 1, views)
+    import group_story as story
+    service = {cid: story.service_views(g, g.store(sid).sites) for cid, sid in by_line.items()}
+    check("scheduling page views by store are 287, 292, 92 and 75: 746",
+          {cid: v["scheduling"] for cid, v in service.items()}
+          == {"2170088": 287, "2170087": 292, "2170091": 92, "2170089": 75},
+          {cid: v["scheduling"] for cid, v in service.items()})
+    check("service and parts page views by store: 530, 529, 243 and 135",
+          {cid: v["total"] for cid, v in service.items()}
+          == {"2170088": 530, "2170087": 529, "2170091": 243, "2170089": 135}
+          and story.service(g)["total"]["total"] == 1437,
+          {cid: v["total"] for cid, v in service.items()})
 
     months = a["months"]
     mo = acc.momentum(months)

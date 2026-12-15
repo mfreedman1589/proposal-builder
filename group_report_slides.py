@@ -10,6 +10,7 @@ report_wrapup_slides.py) cleared to its title and subtitle and drawn on.
     3  group summary: shoppers & vehicles   report:group_shoppers
     4  store scoreboard (1..n)              report:group_scoreboard   one row per store
     5  how the stores compare               report:group_compare
+       service                              report:group_service      stores in one account
     6  where the campaign is working        report:group_zip_map      with ZIP data
     7  live sports                          report:group_sports       with a live sports block
     8  delivery recap                       report:delivery_recap     with a delivery export
@@ -35,6 +36,7 @@ import group_story as gs
 import report_assembly as ra
 import report_wrapup as rw
 import report_wrapup_slides as rws
+import service_pages
 import slide_map
 import vehicle_models
 
@@ -44,13 +46,14 @@ SUMMARY_KEY = "report:group_summary"
 SHOPPERS_KEY = "report:group_shoppers"
 SCOREBOARD_KEY = "report:group_scoreboard"
 COMPARE_KEY = "report:group_compare"
+SERVICE_KEY = "report:group_service"
 ZIP_MAP_KEY = "report:group_zip_map"
 SPORTS_KEY = "report:group_sports"
 STORE_KEY = "report:group_store"
 STORE_ZIP_KEY = "report:group_store_zips"
 SITE_KEY = "report:group_site"
-ORDER = ("report:recap", SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, ZIP_MAP_KEY,
-         SPORTS_KEY, "report:delivery_recap", "report:takeaways", STORE_KEY, SITE_KEY)
+ORDER = ("report:recap", SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, SERVICE_KEY,
+         ZIP_MAP_KEY, SPORTS_KEY, "report:delivery_recap", "report:takeaways", STORE_KEY, SITE_KEY)
 GREY = RGBColor(0x6B, 0x72, 0x80)
 FOOTNOTE_PT = 7
 MIN_PT = 9
@@ -119,9 +122,10 @@ def _panel(slide, left, top, width, height):
     return box
 
 
-def _tiles(slide, tiles, top=2.08, height=0.92):
-    """A row of up to five tiles across the slide: a value over its label."""
-    tiles = [t for t in tiles if t][:5]
+def _tiles(slide, tiles, top=2.08, height=0.92, limit=5):
+    """A row of up to five tiles across the slide (six where the caller asks):
+    a value over its label."""
+    tiles = [t for t in tiles if t][:limit]
     if not tiles:
         return
     gap = 0.19
@@ -365,7 +369,9 @@ def _fill_shoppers(slide, group):
             tiles.append((gs.new_used_text(v), "Share of viewed vehicles sold"))
     tiles += [(_fmt_int(s["new_views"]), "New vehicle page views"),
               (_fmt_int(s["used_views"]), "Used vehicle page views"),
-              (_fmt_int(s["service_views"]), "Service page views")]
+              (_fmt_int(s["service_views"]), "Service and parts page views"
+               + (f", {_fmt_int(s['service']['scheduling'])} scheduling"
+                  if s["service"]["scheduling"] else ""))]
     _tiles(slide, tiles)
     warnings = []
     _header(slide, "Where visitors went, all store sites", 0.5, 3.22, 4.4)
@@ -515,6 +521,15 @@ def _fill_account_scorecard(slide, group, board):
                 f"and a {_fmt_pct(t['rate'])} attributed rate for the stores together. The "
                 f"stores share the line, so the rate is reported once and not by store.")
         _band(slide, line, top=y, height=0.6, label="Campaign")
+        y += 0.78
+    # Page views by store: one stacked bar a store, service in green.
+    height = min(0.36 * len(rows) + 0.4, 6.6 - (y + 0.3))
+    if height >= 1.1:
+        png = group_report_charts.render_page_view_bars(
+            rows, int(8.6 * INCH), int(height * INCH))
+        if png:
+            _header(slide, "Page views by store", 0.5, y, 6.0)
+            rws._picture(slide, png, 0.5, y + 0.3, 8.6, height)
     notes = ["Page views count each household once per page."]
     notes += [n.lstrip("*† ") if one_line else n for n in account_stores.rate_footnotes(group)
               if not one_line]
@@ -554,6 +569,32 @@ def _fill_compare(slide, group, board):
                          f"labels show the full rate.")
     _done(proto)
     return []
+
+
+def _fill_service(slide, group, facts):
+    """Service and parts page views for stores inside one account: a tile a
+    kind of page, then the same kinds by store."""
+    total, rows = facts["total"], facts["rows"]
+    proto = _blank(slide, "Service",
+                   f"What the campaign audience viewed on the {gs._number_word(len(rows))} "
+                   f"stores' service and parts pages")
+    _tiles(slide, [(_fmt_int(total["total"]), "Service and parts page views")]
+           + [(_fmt_int(total[k]), service_pages.TILE_LABELS[k])
+              for k, _label in facts["kinds"] if total[k]])
+    _header(slide, f"Service page views by store, {period_label(group)}", 0.5, 3.22, 12.0)
+    headers = ["Store", "Service and parts", "Scheduling", "Service center", "Specials", "Parts"]
+    table_rows = [[r["name"], _fmt_int(r["total"])] + [_fmt_int(r[k]) for k, _l in facts["kinds"]]
+                  for r in rows]
+    table_rows.append([f"All {gs._number_word(len(rows))} stores", _fmt_int(total["total"])]
+                      + [_fmt_int(total[k]) for k, _l in facts["kinds"]])
+    warnings = _table(slide, proto, "ServiceByStore", 0.5, 3.52, 12.33, headers, table_rows,
+                      (4.33, 1.8, 1.55, 1.75, 1.45, 1.45), bold_last=1)
+    if facts["sentence"]:
+        _band(slide, facts["sentence"])
+    _footnote(slide, "Page views count each household once per page. Scheduling pages are the "
+                     "sites' service appointment pages.")
+    _done(proto)
+    return warnings
 
 
 def _fill_sports(slide, group, facts):
@@ -706,15 +747,22 @@ def _fill_store(slide, group, facts, takeaway, lead=gs.LEAD_HOUSEHOLDS):
     proto = _blank(slide, facts["name"], subtitle)
     v = facts["vehicles"]
     median = (f" (median {_fmt_pct(facts['median_rate'])})" if facts["median_rate"] else "")
-    shared = ""
+    shared, rate_notes = "", []
     if group.account:
         # A store inside one account: its line's impressions and rate, never
-        # set against a median. A line it shares is named as shared.
+        # set against a median. A line it shares with another store is named
+        # as shared; a rate it shares through its audience says so.
         lead, median = gs.LEAD_PAGE_VIEWS, ""
-        shared = next((r for r in group.account["rates"].values()
-                       if r.get("basis") == "shared"), None) and next(
-            (", shared line" for s in group.stores if s.name == facts["name"]
-             and (group.account["rates"].get(s.store_id) or {}).get("basis") == "shared"), "")
+        lines = group.account["store_lines"]
+        sid = next((s.store_id for s in group.stores if s.name == facts["name"]), None)
+        mine = set(lines.get(sid) or ())
+        if any(mine & set(ids) for other, ids in lines.items() if other != sid):
+            shared = ", shared line"
+        else:
+            basis = (group.account["rates"].get(sid) or {}).get("basis")
+            median = {"shared": ", shared audience", "audience": ", its audience"}.get(basis, "")
+            rate_notes = [n.lstrip("*† ") for n in account_stores.rate_footnotes(group)
+                          if facts["name"] in n]
     tiles = [(_fmt_int(facts["impressions"]), f"Impressions{shared}" if shared
               else "Impressions delivered"),
              gs.visits_tile(facts, lead),
@@ -723,7 +771,12 @@ def _fill_store(slide, group, facts, takeaway, lead=gs.LEAD_HOUSEHOLDS):
         tiles.append((_fmt_sold(v), "Viewed vehicles sold"))
         if facts["new_used"]:
             tiles.append((facts["new_used"], "Share of viewed vehicles sold"))
-    _tiles(slide, tiles)
+    service = facts.get("service") or {}
+    if group.account and service.get("total", 0) >= gs.SERVICE_MIN_VIEWS:
+        tiles.append((_fmt_int(service["total"]),
+                      "Service views" + (f" · {_fmt_int(service['scheduling'])} scheduling"
+                                         if service["scheduling"] else "")))
+    _tiles(slide, tiles, limit=6)
     warnings = _campaign_block(slide, proto, facts, 0.5, 3.52, 3.3)
     if facts["page_rows"]:
         _header(slide, "Where visitors went", 3.95, 3.22, 3.1)
@@ -750,6 +803,7 @@ def _fill_store(slide, group, facts, takeaway, lead=gs.LEAD_HOUSEHOLDS):
     if shared:
         notes.append("The stores share one campaign line, so impressions and the attributed "
                      "rate are the line's, for the stores together.")
+    notes += rate_notes
     if v:
         notes.append(gs.sold_footnote(group, "the campaign audience viewed on the store's site"))
     if notes:
@@ -861,6 +915,8 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     scoreboards = [clone(SCOREBOARD_KEY) for _ in pages]
     rates = {round(r["rate"], 6) for r in board["rows"] if r["rate"] is not None}
     compare = clone(COMPARE_KEY) if not group.account or len(rates) >= 3 else None
+    service = gs.service(group)
+    service_slide = clone(SERVICE_KEY) if service else None
     zip_slide = clone(ZIP_MAP_KEY) if zip_map else None
     sports_slide = clone(SPORTS_KEY) if sports else None
     store_slides = []
@@ -884,6 +940,8 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
                                      i == len(pages) - 1)
     if compare is not None:
         warnings += _fill_compare(compare, group, board)
+    if service_slide is not None:
+        warnings += _fill_service(service_slide, group, service)
     if zip_slide is not None:
         warnings += _fill_zip_map(zip_slide, group, zip_map)
     if sports_slide is not None:
@@ -911,7 +969,8 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     if site_slide is not None:
         warnings += _fill_group_site(site_slide, group, site_facts)
 
-    ours = {SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, ZIP_MAP_KEY, SPORTS_KEY,
+    ours = {SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, SERVICE_KEY, ZIP_MAP_KEY,
+            SPORTS_KEY,
             STORE_KEY, STORE_ZIP_KEY, SITE_KEY}
     for index in sorted((i for i, s in enumerate(prs.slides)
                          if slide_map.notes_key(s) not in keep | ours), reverse=True):

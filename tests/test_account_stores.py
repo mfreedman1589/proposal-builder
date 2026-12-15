@@ -392,12 +392,125 @@ def check_one_line():
           "shopped" not in whole.lower() and "not sales credited to the campaign" in whole)
 
 
+def check_service():
+    print()
+    print("== Service and parts pages ==")
+    import group_story as story
+    import service_pages as sp
+    site = "https://www.qa-test-store.test"
+    kinds = {
+        "/service/schedule-service.htm": sp.SCHEDULING,
+        "/serviceappmt.aspx": sp.SCHEDULING,
+        "/quicklaneappmt.html": sp.SCHEDULING,
+        "/serviceapptform.html": sp.SCHEDULING,
+        "/service-appointment.htm": sp.SCHEDULING,
+        "/service-parts-specials.html": sp.SPECIALS,
+        "/offerdetails-service--parts-qa-spring-service-special-100": sp.SPECIALS,
+        "/service-and-parts-center.htm": sp.PARTS,
+        "/orderparts.aspx": sp.PARTS,
+        "/service.html": sp.CENTER,
+        "/quick-lane.html": sp.CENTER,
+        "/oil-change-advice.html": sp.CENTER,
+        "/new-tires": sp.CENTER,
+        "/auto-repair-qa-town": sp.CENTER,
+        "/offerdetails-oem-qa-town-mobile-service-200": sp.CENTER,
+        "/ford-accessories.aspx": None,
+        "/blog/category/battery": None,
+        "/entire-inventory/index.htm": None,
+        "/service-appointment-thank-you.htm": None,
+        "/new/Ford/2026-Ford-F-150-service-body-1FTFW1E50NFA00001.htm": None,
+        "/": None,
+    }
+    got = {path: sp.service_kind(site + path) for path in kinds}
+    check("a page's kind is read from its address: scheduling (with the appmt forms), "
+          "specials, parts, service center; never a vehicle, a blog, a thank-you page or "
+          "accessories", got == kinds, {k: v for k, v in got.items() if v != kinds[k]})
+    check("a service special is a service page, not an offer; other pages keep their type",
+          sp.category(site + "/service-parts-specials.html") == "Service"
+          and sp.category(site + "/new-specials.html") == "Incentives/Offers"
+          and sp.category(site + "/") != "Service")
+
+    g = acc.build_account(fx.attribution(), fx.delivery(), modeled=fx.modeled())
+    facts = story.service(g)
+    check("the stores together: 212 service and parts page views, 126 on scheduling pages, "
+          "48 service center, 20 specials, 18 parts",
+          facts and facts["total"] == {"scheduling": 126, "center": 48, "specials": 20,
+                                       "parts": 18, "total": 212}, facts and facts["total"])
+    check("a row a store, most service views first, each adding up to its own total",
+          [r["total"] for r in facts["rows"]] == [56, 54, 52, 50]
+          and all(r["total"] == sum(r[k] for k in sp.KINDS) for r in facts["rows"]),
+          facts["rows"])
+    check("the sentence counts scheduling page views",
+          facts["sentence"].startswith("126 of the 212 service and parts page views were on "
+                                       "scheduling pages"), facts["sentence"])
+    views = story.page_types(g, story.store_site_list(g), rest_label="Other", only=("Service",))
+    check("the page-type table's service row is the same total",
+          views[0][0]["views"] == 212 and views[0][0]["label"] == "Service and parts", views[0])
+    row = next(r for r in story.scoreboard(g)["rows"])
+    store_facts = story.store_facts(g, row, None)
+    check("a store's facts carry its own service views by kind",
+          store_facts["service"]["total"] == store_facts["service_views"]
+          and store_facts["service"]["scheduling"] >= 30, store_facts["service"])
+    plain = acc.build_account(fx.attribution(), fx.delivery())
+    plain.site_pages = {d: {u: v for u, v in pages.items() if "service" not in u
+                            and "parts" not in u} for d, pages in plain.site_pages.items()}
+    check("no service pages, no Service slide", story.service(plain) is None)
+
+    template = REPO / "REPORT_MASTER_v0_19.pptx"
+    if not template.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    import group_report_slides as slides
+    import package_check
+    import slide_map
+    from pptx import Presentation
+    out = TMP / "account_service.pptx"
+    slides.build_group_deck(str(template), g, fx.attribution(), fx.delivery(), str(out),
+                            report_title="Campaign Review", whats_next=None,
+                            lead_with=story.LEAD_PAGE_VIEWS)
+    check("the deck is a sound package", not package_check.check_package(str(out)))
+    prs = Presentation(str(out))
+    keys = [slide_map.notes_key(sl) for sl in prs.slides]
+    check("the Service slide follows the scorecard",
+          slides.SERVICE_KEY in keys
+          and keys.index(slides.SERVICE_KEY) > keys.index(slides.SCOREBOARD_KEY)
+          and keys.index(slides.SERVICE_KEY) < keys.index(slides.STORE_KEY), keys)
+    slide = prs.slides[keys.index(slides.SERVICE_KEY)]
+    table = next(sh.table for sh in slide.shapes if getattr(sh, "has_table", False)
+                 and sh.has_table)
+    cells = [[c.text for c in r.cells] for r in table.rows]
+    check("its table is a row a store by kind of page, then the stores together",
+          cells[0] == ["Store", "Service and parts", "Scheduling", "Service center", "Specials",
+                       "Parts"]
+          and cells[-1] == ["All four stores", "212", "126", "48", "20", "18"]
+          and len(cells) == 6, cells)
+    text = " | ".join(sh.text_frame.text for sh in slide.shapes if sh.has_text_frame)
+    check("its tiles give the total and each kind",
+          all(label in text for label in ("Service and parts page views", "On scheduling pages",
+                                          "On service center and repair pages",
+                                          "On service and parts specials", "On parts pages")),
+          text[:300])
+    card = prs.slides[keys.index(slides.SCOREBOARD_KEY)]
+    card_text = " | ".join(sh.text_frame.text for sh in card.shapes if sh.has_text_frame)
+    check("the scorecard draws page views by store as a chart",
+          "page views by store" in card_text.lower()
+          and any(sh.shape_type == 13 for sh in card.shapes))
+    pages = [" | ".join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame)
+             for sl, k in zip(prs.slides, keys) if k == slides.STORE_KEY]
+    check("each store's page has a service tile with its scheduling count",
+          len(pages) == 4 and all("Service views · 3" in t and "scheduling" in t for t in pages),
+          [t[:200] for t in pages])
+    check("a store on its own line is never labelled as sharing a line",
+          not any("shared line" in t for t in pages))
+
+
 def main():
     check_lines()
     check_build()
     check_roster_and_profile()
     check_period()
     check_one_line()
+    check_service()
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:
