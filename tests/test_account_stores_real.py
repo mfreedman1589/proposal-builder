@@ -210,11 +210,12 @@ def main():
     for f in files:
         if f.total == 1198:
             continue                                   # the combined files are not a store's
-        sid = next((s.store_id for s in g.stores
-                    if all(w in f.dealer.lower() for w in s.name.lower().replace("(", " ")
-                           .replace(")", " ").split())), None)
-        if sid:
-            polk[sid] = f
+        words = {s.store_id: sum(w in f.dealer.lower() for w in s.name.lower()
+                                 .replace("(", " ").replace(")", " ").split())
+                 for s in g.stores}
+        best = max(words.values())
+        if best and list(words.values()).count(best) == 1:
+            polk[max(words, key=words.get)] = f
     homes = {"2170088": "22030", "2170087": "20151", "2170089": "20151", "2170091": "20164"}
     tiered = acc.build_account(att, dlv, modeled=modeled, store_zips=zips, polk=polk,
                                store_points={by_line[c]: {"zip": z} for c, z in homes.items()})
