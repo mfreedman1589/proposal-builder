@@ -210,3 +210,23 @@ def store_page(attribution, store_zip=None, width_in=7.4, height_in=4.6):
             "footnote": (f"Attributed rate: share of ads in a ZIP code followed by a visit to "
                          f"the store's site or the group site. ZIP codes with fewer than "
                          f"{MIN_IMPRESSIONS} impressions are left unshaded and out of the table.")}
+
+
+NEW_ZIP_GREEN = "#12965B"
+
+
+def tier_map(facts, width_in=4.5, height_in=3.1):
+    """A store's ZIP page map (store_zip_tiers.zip_page facts): its ZIP codes
+    shaded by attributed rate, the unrated ones outlined, the store marked,
+    new ZIP codes outlined in dashed green with no shading. None when
+    nothing can be drawn."""
+    dpi = rc.PRINT_DPI
+    center = facts.get("center")
+    png, _missing = targeting_map.render_choropleth(
+        {r["zip"]: r["rate"] for r in facts["rows"]}, width_px=int(width_in * dpi),
+        height_px=int(height_in * dpi), plain_zips=facts.get("unrated") or (),
+        markers=[tuple(center)] if center else None,
+        targeted_zips=[r["zip"] for r in facts["new"]],
+        targeted_style={"color": NEW_ZIP_GREEN, "dashed": True, "label": "New ZIP codes"},
+        legend=False, place_labels={"max": 6, "size": int(PANEL_LABEL_INCHES * dpi)})
+    return png

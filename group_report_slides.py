@@ -35,6 +35,8 @@ import assembly
 import group_report as gr
 import group_report_charts
 import group_story as gs
+import group_zip_map
+import polk_zip_sales
 import report_assembly as ra
 import report_wrapup as rw
 import report_wrapup_slides as rws
@@ -1010,9 +1012,11 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     zip_slide = clone(ZIP_MAP_KEY) if zip_map else None
     sports_slide = clone(SPORTS_KEY) if sports else None
     store_slides = []
+    tier_pages = (group.account or {}).get("zip_pages") or {}
     for row in board["rows"]:
         store_slides.append((row, clone(STORE_KEY)))
-        if (extras.get("store_zips") or {}).get(row["store"].store_id):
+        if (tier_pages.get(row["store"].store_id)
+                or (extras.get("store_zips") or {}).get(row["store"].store_id)):
             store_slides.append((row, clone(STORE_ZIP_KEY)))
     site_slide = clone(SITE_KEY) if site_facts else None
 
@@ -1052,6 +1056,9 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     for row, slide in store_slides:
         store = row["store"]
         if slide_map.notes_key(slide) == STORE_ZIP_KEY:
+            if tier_pages.get(store.store_id):
+                warnings += _fill_store_tiers(slide, group, row, tier_pages[store.store_id])
+                continue
             warnings += _fill_store_zips(slide, group, row,
                                          extras["store_zips"][store.store_id])
             continue
@@ -1097,6 +1104,135 @@ def _fill_store_zips(slide, group, row, facts):
                         _fmt_int(z["impressions"]), _fmt_pct(z["rate"])]
                        for z in facts["rows"]], (2.2, 1.2, 1.2))
     _footnote(slide, facts["footnote"])
+    _done(proto)
+    return warnings
+
+
+TIER_TABLE_ROWS = 18
+
+
+def _tier_tiles(slide, tiles, left=0.5, top=2.08, width=4.4, height=1.0):
+    """The ZIP page's tiles: up to three in the left column, a value over a
+    two-line label."""
+    tiles = [t for t in tiles if t][:3]
+    gap = 0.12
+    w = (width - gap * (len(tiles) - 1)) / len(tiles)
+    for i, (value, first, second) in enumerate(tiles):
+        x = left + i * (w + gap)
+        _panel(slide, x, top, w, height)
+        box = rws._text(slide, "TileValue", x + 0.05, top + 0.06, w - 0.1, 0.42, value, 18,
+                        bold=True, color=rws.NAVY, anchor=MSO_ANCHOR.MIDDLE)
+        box.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+        for j, line in enumerate((first, second)):
+            sub = rws._text(slide, "TileLabel", x + 0.03, top + 0.5 + 0.21 * j, w - 0.06, 0.22,
+                            line, 9, color=rws.BODY)
+            sub.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+            sub.text_frame.word_wrap = False
+
+
+def _zip_table(slide, proto, name, left, width, title, headers, rows, widths, also=""):
+    """One of the ZIP page's two tables, its rows sized to the space under
+    the title. Past TIER_TABLE_ROWS the rows at the foot are named in one
+    line under the table (`also` starts that line), so every ZIP code is
+    still on the page."""
+    _header(slide, title, left, 2.08, width)
+    rest = rows[TIER_TABLE_ROWS:]
+    rows = rows[:TIER_TABLE_ROWS]
+    row_h = max(0.22, min(0.27, 4.2 / (len(rows) + 1)))
+    warnings = _table(slide, proto, name, left, 2.38, width, headers, rows, widths, pt=9,
+                      row_h=row_h, left_cols=(0, 1))
+    if rest:
+        rws._text(slide, name + "Also", left, 2.38 + row_h * (len(rows) + 1) + 0.08, width, 0.4,
+                  f"{also or 'Also'}: {gs._join([r[0] for r in rest])}.", 9, color=rws.BODY)
+    return warnings
+
+
+def _fill_store_tiers(slide, group, row, facts):
+    """A store's ZIP page: its ZIP codes by response and sales, in A and B
+    tiers (ten or more ZIP codes) or as today's list and the ZIP codes to
+    add (store_zip_tiers.zip_page)."""
+    tiers = facts["mode"] == "tiers"
+    sales, new = facts["has_sales"], facts["new"]
+    proto = _blank(slide, f"{row['name']}: " + ("ZIP Code Tiers" if tiers else "ZIP Codes"),
+                   ("The store's ZIP codes by response" + (" and sales" if sales else "")
+                    if tiers else "The store's ZIP codes today")
+                   + (", and where it sells outside them" if new else ""))
+    plural = lambda n, word: f"{n} {word}{'' if n == 1 else 's'}"      # noqa: E731
+    if tiers:
+        tiles = [(_fmt_pct(facts[t]["rate"], 1), f"{t.upper()} tier rate",
+                  plural(facts[t]["count"], "current ZIP code")) for t in ("a", "b")]
+        if new:
+            tiles.append((f"+{len(new)}", "New ZIP code" + ("" if len(new) == 1 else "s"),
+                          f"{_fmt_int(facts['new_sales'])} sales"))
+    else:
+        tiles = [(str(facts["listed"]), "ZIP codes in the", "store's list today")]
+        if sales and facts["sales_today"] is not None:
+            tiles.append((_fmt_pct(facts["sales_today"], 0), "Of new-vehicle", "sales today"))
+            if new:
+                tiles.append((_fmt_pct(facts["sales_with_new"], 0), "Of sales with",
+                              f"{plural(len(new), 'ZIP code')} added"))
+    _tier_tiles(slide, tiles)
+    png = group_zip_map.tier_map(facts, 4.4, 2.6)
+    if png:
+        rws._text(slide, "MapKey", 0.5, 3.16, 4.4, 0.22,
+                  "Darker: higher attributed rate." + (" Green dashed outline: new ZIP codes."
+                                                       if new else ""), 9, color=GREY)
+        rws._picture(slide, png, 0.5, 3.4, 4.4, 2.6)
+
+    def rate(r):
+        return _fmt_pct(r["rate"], 1) if r["rate"] is not None else gr.NO_VALUE
+
+    def current(r):
+        return [r["zip"], r["area"], _fmt_pct(r["share"], 1), rate(r)] + (
+            [_fmt_int(r["sales"] or 0)] if sales else [])
+
+    headers = ["ZIP", "Area", "Share", "Attr. rate"] + (["Sales"] if sales else [])
+    widths = (0.62, 1.38, 0.6, 0.72) + ((0.56,) if sales else ())
+    warnings = []
+    if tiers:
+        for tier, left, width in (("A", 5.1, 3.85), ("B", 9.1, 3.73)):
+            rows = [(-(r["sales"] or 0), i, current(r))
+                    for i, r in enumerate(facts["rows"]) if r["tier"] == tier]
+            rows += [(-r["sales"], -1, [r["zip"], r["area"], "New",
+                                        rate(r) + (" †" if r["rate"] is not None else ""),
+                                        _fmt_int(r["sales"])])
+                     for r in new if r["tier"] == tier]
+            warnings += _zip_table(slide, proto, f"Tier{tier}", left, width,
+                                   f"Proposed {tier} tier", headers,
+                                   [cells for _s, _i, cells in sorted(rows, key=lambda t: t[:2])],
+                                   widths, also=f"Also in the {tier} tier")
+    else:
+        warnings += _zip_table(slide, proto, "ZipsToday", 5.1, 3.6, "ZIP codes today", headers,
+                               [current(r) for r in facts["rows"]], widths)
+        if new:
+            others = (f"Response to other {group.name} stores" if len(group.name) <= 18
+                      else "Response to the other stores")
+            warnings += _zip_table(
+                slide, proto, "ZipsToAdd", 8.85, 3.98, "ZIP codes to add",
+                ["ZIP", "Area", "Sales", "Share of sales", others],
+                [[r["zip"], r["area"], _fmt_int(r["sales"]),
+                  _fmt_pct(r["sales_share"], 1) if r["sales_share"] is not None else gr.NO_VALUE,
+                  rate(r)] for r in new], (0.62, 1.2, 0.56, 0.7, 0.9))
+    notes = []
+    if tiers:
+        notes.append("A tier: ZIP codes at or above the store's median attributed rate, the "
+                     "store's own ZIP code" + (", and ZIP codes with 5% or more of the store's "
+                                               "sales in its list" if sales else "") + "."
+                     + (" A new ZIP code among the store's five largest by sales is also A."
+                        if new else ""))
+        if any(r["rate"] is not None for r in new):
+            notes.append("† The response to the account's other campaigns running there.")
+    elif new:
+        notes.append("Response to the other stores: the attributed rate in that ZIP code from "
+                     "the account's other campaigns; a dash means none runs there.")
+    notes.append("Share is of impressions in the store's ZIP codes; the attributed rate counts "
+                 "every campaign in the account in that ZIP code.")
+    if sales:
+        notes.append(polk_zip_sales.FOOTNOTE)
+    if facts["unrated"]:
+        notes.append(f"{plural(len(facts['unrated']), 'ZIP code')} with fewer than 500 "
+                     f"impressions {'is' if len(facts['unrated']) == 1 else 'are'} not listed.")
+    _footnote(slide, " ".join(notes))
     _done(proto)
     return warnings
 

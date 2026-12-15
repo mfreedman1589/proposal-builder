@@ -1237,3 +1237,18 @@ Guards: `tests/test_account_stores.py` (`check_service`), local `tests/test_acco
 - A latest-month export from another advertiser (pixel, else client name) is refused with one warning.
 
 Real account check: 243,726 impressions at 8.89% in November against 9.04% for the main spot; 0.47% retargeting click rate. Guards: `tests/test_account_stores.py` (`check_service_spot`).
+
+### Stores inside one account: the store ZIP page and its tiers (2026-12-15, Matt)
+
+`store_zip_tiers.py` (pure) builds a store's ZIP page from its contract ZIP list, the account's response by ZIP code and, optionally, the store's Polk sales by ZIP and where the store is. `account_stores.zip_pages` gates it: only a store with a ZIP list, and only from the third month of the store's own line.
+
+- **Response by ZIP code is the whole account's**, never one store's, and the footnote says so. Every rate carries the period's modeled lift, like every other row that cannot be split by month.
+- **Ten or more ZIP codes: A and B tiers.** A is at or above the store's median rate, or the store's own ZIP code, or 5% or more of the store's sales inside its list. No tier is under five: the ZIP codes nearest the other tier by rate move across, rate-only ones first, never the store's own ZIP code and never one that is A for its sales (Matt's answer 7). A tier's rate is its ZIP codes' impressions together.
+- **Fewer than ten: no tiers**, "ZIP codes today" and "ZIP codes to add".
+- **New ZIP codes** need Polk and the store's location: outside the list, within 12 miles by ZIP centroid, 1.5% or more of the store's sales (to a tenth of a percent), at most six, largest first. One among the store's five largest by sales is A. The 1.5% floor and the cap of six are mine: the spec says "top-selling", and those two reproduce the model deck's counts for three of the four stores. The rep's own picks replace the suggestion.
+- **A new ZIP code's rate is the response to the account's other lines there**, a dash when none runs there (under 500 impressions counts as none).
+- **ZIP codes under 500 impressions are left off the tables and counted in the footnote.** The model deck leaves a few more out by hand.
+- **The map** is the report's own ZCTA choropleth; new ZIP codes are outlined in dashed green with no fill (`targeting_map.render_choropleth(targeted_style=...)`, default unchanged).
+- **A long tier** shows 18 rows and names the rest in one line under the table: PowerPoint draws a 9pt row at about 0.22in, and no report text goes below 9pt.
+
+Real account check: 8.1% and 4.3% (11 ZIP codes) for the 34-ZIP store; 13 ZIP codes at 8.8% and 5.3% for the 22-ZIP store, whose largest sales ZIP code is outside its list and goes to A. The A tier of the first is 21 ZIP codes against the deck's 19, and the B tier of the second 7 against 6. The page has no uploads for the contract, Polk or the store's location yet (commit 9). Guards: `tests/test_account_stores.py` (`check_zip_tiers`), local `tests/test_account_stores_real.py`.

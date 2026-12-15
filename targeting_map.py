@@ -785,6 +785,30 @@ def _matching_boundaries(search_box):
     return counties, states
 
 
+def _draw_dashed_rings(draw, project, rings, color, width, dash=9, gap=6):
+    """A ring outline as dashes of `dash` pixels, `gap` apart, carried round
+    the corners so short edges still read as one dashed line."""
+    for ring in rings:
+        pixels = [project(y, x) for x, y in ring]
+        if len(pixels) < 2:
+            continue
+        on, left = True, dash
+        for (x0, y0), (x1, y1) in zip(pixels, pixels[1:] + pixels[:1]):
+            length = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+            done = 0.0
+            while length - done > 1e-6:
+                step = min(left, length - done)
+                if on:
+                    a, b = done / length, (done + step) / length
+                    draw.line([(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a),
+                               (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b)], fill=color, width=width)
+                done += step
+                left -= step
+                if left <= 1e-6:
+                    on = not on
+                    left = dash if on else gap
+
+
 def _draw_rings(draw, project, rings, color, width):
     for ring in rings:
         if len(ring) < 2:
@@ -1732,7 +1756,7 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
                       background=(255, 255, 255), dark=False,
                       legend_title="Attributed rate", value_format=None,
                       targeted_zips=None, thresholds=None, plain_zips=None, markers=None,
-                      legend=True, frame_plain=True, place_labels=None):
+                      legend=True, frame_plain=True, place_labels=None, targeted_style=None):
     """A choropleth PNG of `zip_values` -- {zip: numeric value} -- with each
     zip's real ZCTA AREA shaded by quantile bin.
 
@@ -1793,8 +1817,13 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
     `frame_plain=False` frames the map on the shaded ZIP codes alone (an
     unrated one is drawn where it falls in frame and never widens it).
     `place_labels` is {"max": n, "size": px}: that many place labels at that
-    size, each without its Census type ("city", "town").
+    size, each without its Census type ("city", "town"). `targeted_style` is
+    {"color", "dashed", "label"} for the `targeted_zips` outline and its key
+    (a store's ZIP page outlines new ZIP codes in dashed green).
     """
+    targeted_style = targeted_style or {}
+    targeted_label = targeted_style.get("label") or _TARGETED_LEGEND_LABEL
+    targeted_color = targeted_style.get("color") or TARGETED_OUTLINE_COLOR
     points = geo_resolver._data()["zip_points"]
     plotted = {}
     for code, value in (zip_values or {}).items():
@@ -1872,7 +1901,7 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
                 lats.append(y)
 
     legend_labels = _choropleth_legend_labels(thresholds, value_format)
-    extra_legend_labels = [_TARGETED_LEGEND_LABEL] if targeted_drawn else []
+    extra_legend_labels = [targeted_label] if targeted_drawn else []
     legend_w = LEGEND_SWATCH + 3 * LEGEND_PADDING + max(
         [_text_width(legend_font, legend_title)]
         + [_text_width(legend_font, label) for label in legend_labels]
@@ -1942,8 +1971,12 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
     # BEFORE place labels, so labels stay legible on top rather than
     # getting crossed by an outline.
     if targeted_drawn:
-        outline_rgb = _hex_to_rgb(TARGETED_OUTLINE_COLOR)
+        outline_rgb = _hex_to_rgb(targeted_color)
         for code in targeted_drawn:
+            if targeted_style.get("dashed"):
+                _draw_dashed_rings(draw, project, rings_by_zip[code], outline_rgb,
+                                   width=TARGETED_OUTLINE_WIDTH)
+                continue
             _draw_rings(draw, project, rings_by_zip[code], outline_rgb, width=TARGETED_OUTLINE_WIDTH)
 
     # Place labels LAST and haloed. The light palette carries no halo (on a
@@ -1973,7 +2006,7 @@ def render_choropleth(zip_values, width_px=900, height_px=560,
             draw.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255), outline=(0, 9, 70),
                          width=3)
             draw.ellipse([x - 2, y - 2, x + 2, y + 2], fill=(0, 9, 70))
-    extra_entries = [(_TARGETED_LEGEND_LABEL, TARGETED_OUTLINE_COLOR)] if targeted_drawn else None
+    extra_entries = [(targeted_label, targeted_color)] if targeted_drawn else None
     if legend:
         _draw_choropleth_legend(draw, map_w, legend_labels, legend_title, palette, legend_font,
                                height=height_px,

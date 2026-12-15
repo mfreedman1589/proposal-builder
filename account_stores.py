@@ -44,6 +44,7 @@ import attribution_modeling as am
 import account_service
 import group_report as gr
 import service_pages
+import store_zip_tiers
 
 PROFILE_KIND = "account"
 HOUSEHOLD_ROUND = 100
@@ -493,14 +494,19 @@ def directional_rates(attribution, store_zips, factor=1.0):
 # The build
 # ---------------------------------------------------------------------------
 def build_account(attribution, delivery, ott=None, profile=None, roster=None, modeled=None,
-                  store_exports=None, store_zips=None, as_of=None, latest=None):
+                  store_exports=None, store_zips=None, as_of=None, latest=None,
+                  polk=None, store_points=None, new_zips=None):
     """A `Group` for stores inside one account. `modeled` is
     {month: attribution_modeling.ModeledMonth} for this advertiser;
     `store_exports` {store_id: attribution export} for a store that has its
     own; `store_zips` {store_id: [ZIP codes]} (the contract's lists);
     `latest` the optional latest-month attribution export (the service
     spot's month). The service spot is the profile's `service_spots`: the
-    creatives the rep ticked, never a guess."""
+    creatives the rep ticked, never a guess. For the store ZIP pages:
+    `polk` {store_id: polk_zip_sales.PolkZipSales}, `store_points`
+    {store_id: {"zip": the store's own ZIP code, "point": (lat, lon)}} and
+    `new_zips` {store_id: [ZIP codes]} (the rep's picks; absent, the
+    suggestion)."""
     lines = delivery_lines(delivery)
     site_visits, site_pages = gr._sites(attribution)
     advertiser = (getattr(attribution, "client_name", "")
@@ -639,9 +645,50 @@ def build_account(attribution, delivery, ott=None, profile=None, roster=None, mo
                 "by_store": {s.store_id: sum(
                     service_pages.breakdown(latest_pages.get(d))["total"] for d in s.sites)
                     for s in group.stores}}
+    account["zip_pages"] = zip_pages(group, account, attribution, lines, period, whole,
+                                     store_zips, polk, store_points, new_zips)
     group.account = account
     group.checks = account_checks(group)
     return group
+
+
+def zip_pages(group, account, attribution, lines, period, factor, store_zips=None, polk=None,
+              store_points=None, new_zips=None):
+    """{store_id: store_zip_tiers.zip_page facts} for each store with a ZIP
+    list whose line has been on air into its third month. Response by ZIP
+    code is the whole account's."""
+    if not store_zips:
+        return {}
+    import geo_resolver
+    import report_assembly
+    points = geo_resolver._data()["zip_points"]
+    rows = [{"zip": str(r.label).strip().zfill(5), "impressions": r.delivered_impressions,
+             "attributed": r.attributed_impressions}
+            for r in getattr(attribution, "by_zip", None) or []
+            if str(r.label).strip().isdigit() and r.delivered_impressions]
+    out = {}
+    for store in group.stores:
+        zips = store_zips.get(store.store_id)
+        starts = [lines[c].start for c in account["store_lines"].get(store.store_id, ())
+                  if c in lines and lines[c].start]
+        month = store_zip_tiers.campaign_month(min(starts, default=None), period[1])
+        if not zips or month is None or month < store_zip_tiers.PAGE_FROM_MONTH:
+            continue
+        where = (store_points or {}).get(store.store_id) or {}
+        home = str(where.get("zip") or "").strip() or None
+        center = where.get("point") or (points.get(home.zfill(5)) if home else None)
+        center = tuple(center) if center else None
+        sales = getattr((polk or {}).get(store.store_id), "sales", None)
+        suggested = store_zip_tiers.suggest_new(zips, sales, center, points,
+                                                geo_resolver.haversine_miles)
+        picks = (new_zips or {}).get(store.store_id)
+        facts = store_zip_tiers.zip_page(zips, rows, sales, home,
+                                         suggested if picks is None else picks, factor,
+                                         report_assembly.zip_place_name)
+        if facts:
+            facts.update(center=center, suggested=suggested, month=month)
+            out[store.store_id] = facts
+    return out
 
 
 def rate_footnotes(group):

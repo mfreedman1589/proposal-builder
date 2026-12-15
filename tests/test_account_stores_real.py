@@ -206,6 +206,34 @@ def main():
           and story.service(g)["total"]["total"] == 1437,
           {cid: v["total"] for cid, v in service.items()})
 
+    polk = {}
+    for f in files:
+        if f.total == 1198:
+            continue                                   # the combined files are not a store's
+        sid = next((s.store_id for s in g.stores
+                    if all(w in f.dealer.lower() for w in s.name.lower().replace("(", " ")
+                           .replace(")", " ").split())), None)
+        if sid:
+            polk[sid] = f
+    homes = {"2170088": "22030", "2170087": "20151", "2170089": "20151", "2170091": "20164"}
+    tiered = acc.build_account(att, dlv, modeled=modeled, store_zips=zips, polk=polk,
+                               store_points={by_line[c]: {"zip": z} for c, z in homes.items()})
+    pages = {cid: tiered.account["zip_pages"].get(sid) for cid, sid in by_line.items()}
+    check("every store with a ZIP list has a ZIP page: tiers for the two long lists",
+          {c: p and p["mode"] for c, p in pages.items()}
+          == {"2170088": "tiers", "2170087": "tiers", "2170089": "list", "2170091": "list"},
+          {c: p and p["mode"] for c, p in pages.items()})
+    f, c = pages["2170088"], pages["2170087"]
+    check("the 34-ZIP store: A tier at 8.1% and B tier of 11 ZIP codes at 4.3%",
+          f and f"{f['a']['rate']:.1%}" == "8.1%" and f"{f['b']['rate']:.1%}" == "4.3%"
+          and f["b"]["count"] == 11, f and (f["a"], f["b"]))
+    check("the 22-ZIP store: A tier of 13 ZIP codes at 8.8%, B tier at 5.3%",
+          c and f"{c['a']['rate']:.1%}" == "8.8%" and f"{c['b']['rate']:.1%}" == "5.3%"
+          and c["a"]["count"] == 13, c and (c["a"], c["b"]))
+    check("its largest sales ZIP code (40 sales) is outside its list and goes to the A tier",
+          c and c["new"][0]["zip"] == "20105" and c["new"][0]["sales"] == 40
+          and c["new"][0]["tier"] == "A", c and c["new"][:1])
+
     months = a["months"]
     mo = acc.momentum(months)
     check("eleven months with February to April off air; June and July modeled",

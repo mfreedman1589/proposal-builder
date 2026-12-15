@@ -645,6 +645,176 @@ def check_service_spot():
                                          for sl in Presentation(str(plain)).slides])
 
 
+def check_zip_tiers():
+    print()
+    print("== Store ZIP pages: tiers, short lists, new ZIP codes ==")
+    import store_zip_tiers as zt
+    check("the page starts in the third month of the store's own line",
+          zt.campaign_month(date(2026, 5, 7), date(2026, 6, 30)) == 2
+          and zt.campaign_month(date(2026, 5, 7), date(2026, 7, 31)) == 3
+          and zt.campaign_month(None, date(2026, 7, 31)) is None)
+    # Twelve ZIP codes: rates 1% to 12%; the median is 6.5%.
+    zips = [f"200{n:02d}" for n in range(1, 13)]
+    rows = [{"zip": z, "impressions": 10000, "attributed": 100 * (i + 1)}
+            for i, z in enumerate(zips)]
+    rows.append({"zip": "20099", "impressions": 10000, "attributed": 900})      # another line's
+    rows.append({"zip": "20098", "impressions": 100, "attributed": 50})         # too little
+    sales = {"20001": 10, "20002": 2, "20007": 3, "20012": 5, "20099": 30, "20097": 3,
+             "20050": 40, "20098": 4}
+    facts = zt.zip_page(zips + ["20098"], rows, sales, home_zip="20003",
+                        new_zips=["20099", "20097"])
+    tier = {r["zip"]: (r["tier"], r["why"]) for r in facts["rows"]}
+    check("A tier: at or above the median rate, the store's own ZIP code, or 5% of its "
+          "in-list sales",
+          facts["mode"] == "tiers" and tier["20010"] == ("A", "rate")
+          and tier["20003"] == ("A", "home") and tier["20001"] == ("A", "sales")
+          and tier["20002"] == ("A", "sales") and tier["20004"] == ("B", ""), tier)
+    check("three ZIP codes below the median would be a B tier of three, so the two lowest "
+          "that are A on rate alone join it",
+          tier["20008"] == ("B", "") and tier["20009"] == ("B", "")
+          and facts["a"]["count"] == 7 and facts["b"]["count"] == 5, tier)
+    check("a ZIP code with fewer than 500 impressions is left off and counted",
+          facts["unrated"] == ["20098"] and "20098" not in tier)
+    check("a tier's rate is its ZIP codes' impressions together, not an average of rates",
+          near(facts["b"]["rate"], (400 + 500 + 600 + 800 + 900) / 50000), facts["b"])
+    check("rows run largest sales first",
+          [r["zip"] for r in facts["rows"]][:3] == ["20001", "20012", "20007"])
+    new = {r["zip"]: r for r in facts["new"]}
+    check("a new ZIP code among the store's five largest by sales is A, the others B",
+          new["20099"]["tier"] == "A" and new["20097"]["tier"] == "B", new)
+    check("a new ZIP code's rate is the other lines' response there, or none",
+          near(new["20099"]["rate"], 0.09) and new["20097"]["rate"] is None)
+    check("sales shares are of all the store's sales, today and with the additions",
+          near(facts["sales_today"], 24 / 97) and near(facts["sales_with_new"], 57 / 97),
+          (facts["sales_today"], facts["sales_with_new"]))
+    lifted = zt.zip_page(zips, rows, sales, home_zip="20003", factor=1.1)
+    check("every rate carries the period's modeled lift",
+          near(next(r["rate"] for r in lifted["rows"] if r["zip"] == "20012"), 0.132))
+
+    # No tier under five: the B tier takes the A tier's lowest rate-only ZIP codes.
+    heavy = {z: 10 for z in zips[:4]}                    # four low-rate ZIPs are A on sales
+    short = zt.zip_page(zips, rows, heavy, home_zip="20005")
+    tier = {r["zip"]: (r["tier"], r["why"]) for r in short["rows"]}
+    check("a short B tier takes the lowest-rate ZIP codes that are A on rate alone",
+          short["b"]["count"] == 5 and tier["20006"][0] == "B"
+          and [tier[z][0] for z in ("20007", "20008", "20009", "20010")] == ["B"] * 4
+          and tier["20011"] == ("A", "rate"), tier)
+    check("never the store's own ZIP code, never one that is A for its sales",
+          tier["20005"] == ("A", "home") and all(tier[z] == ("A", "sales") for z in zips[:4]))
+
+    few = zt.zip_page(zips[:5], rows, sales, home_zip="20003", new_zips=["20099"])
+    check("fewer than ten ZIP codes: no tiers, today's list and the ZIP codes to add",
+          few["mode"] == "list" and "a" not in few and few["new"][0]["tier"] == ""
+          and all(r["tier"] == "" for r in few["rows"]))
+    check("a store with no rated ZIP code in its list has no page",
+          zt.zip_page(["20098"], rows, sales) is None)
+
+    points = {"20099": (38.9, -77.0), "20097": (38.9, -77.1), "20050": (40.5, -77.0),
+              "20098": (38.9, -77.0), "20001": (38.9, -77.0)}
+
+    def miles(a, b):
+        return (abs(a[0] - b[0]) + abs(a[1] - b[1])) * 60
+
+    suggested = zt.suggest_new(zips, sales, (38.9, -77.0), points, miles)
+    check("suggested: outside the list, within 12 miles, 1.5% or more of sales, largest first",
+          suggested == ["20099", "20098", "20097"], suggested)
+    check("no suggestion without sales or without where the store is",
+          zt.suggest_new(zips, {}, (38.9, -77.0), points, miles) == []
+          and zt.suggest_new(zips, sales, None, points, miles) == [])
+
+    # The build and the deck.
+    import polk_zip_sales as pz
+    att = fx.attribution()
+    dc = [f"200{n:02d}" for n in (1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 15)]
+    att.by_zip = [fx._row(z, 20000, 600 + 150 * i) for i, z in enumerate(dc)]
+    att.by_zip += [fx._row("20016", 20000, 1800), fx._row("20017", 20000, 1000)]
+    first = acc.build_account(att, fx.delivery(), modeled=fx.modeled())
+    by_line = store_by_line(first)
+    north, south = by_line[fx.NORTH], by_line[fx.SOUTH]
+    polk = {north: pz.PolkZipSales(dealer="QA-TEST North", sales={
+                "20001": 30, "20002": 5, "20016": 25, "20017": 4, "20020": 1, "21201": 60}),
+            south: pz.PolkZipSales(dealer="QA-TEST South", sales={"20001": 9, "20016": 6})}
+    g = acc.build_account(att, fx.delivery(), modeled=fx.modeled(),
+                          store_zips={north: dc, south: dc[:4]}, polk=polk,
+                          store_points={north: {"zip": "20005"}, south: {"zip": "20001"}})
+    pages = g.account["zip_pages"]
+    check("a store with ten or more ZIP codes gets tiers; a short list gets the two tables",
+          pages[north]["mode"] == "tiers" and pages[south]["mode"] == "list",
+          {k: v["mode"] for k, v in pages.items()})
+    check("the suggestion is the store's nearby sales outside its list (a ZIP code far away, "
+          "or with little of its sales, is not suggested)",
+          pages[north]["suggested"] == ["20016", "20017"]
+          and [r["zip"] for r in pages[north]["new"]] == ["20016", "20017"],
+          pages[north]["suggested"])
+    picked = acc.build_account(att, fx.delivery(), modeled=fx.modeled(),
+                               store_zips={north: dc}, polk=polk,
+                               store_points={north: {"zip": "20005"}},
+                               new_zips={north: ["20017"]})
+    check("the rep's own picks replace the suggestion, which is kept beside them",
+          [r["zip"] for r in picked.account["zip_pages"][north]["new"]] == ["20017"]
+          and picked.account["zip_pages"][north]["suggested"] == ["20016", "20017"])
+    check("a store with no ZIP list has no ZIP page",
+          set(pages) == {north, south})
+    early = acc.build_account(fx.one_line_attribution(), fx.one_line_delivery())
+    one = acc.build_account(fx.one_line_attribution(), fx.one_line_delivery(),
+                            store_zips={early.stores[0].store_id: dc})
+    check("no ZIP page in a line's first month", one.account["zip_pages"] == {})
+
+    template = REPO / "REPORT_MASTER_v0_19.pptx"
+    if not template.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    import group_report_slides as slides
+    import group_story as story
+    import package_check
+    import slide_map
+    from pptx import Presentation
+    out = TMP / "account_tiers.pptx"
+    slides.build_group_deck(str(template), g, att, fx.delivery(), str(out),
+                            report_title="Campaign Review", whats_next=None,
+                            lead_with=story.LEAD_PAGE_VIEWS)
+    check("the deck is a sound package", not package_check.check_package(str(out)))
+    prs = Presentation(str(out))
+    keys = [slide_map.notes_key(sl) for sl in prs.slides]
+    names = {s.store_id: s.name for s in g.stores}
+
+    def page_text(store_id):
+        for sl, key in zip(prs.slides, keys):
+            if key != slides.STORE_ZIP_KEY:
+                continue
+            parts = []
+            for shape in sl.shapes:
+                if shape.has_text_frame:
+                    parts.append(shape.text_frame.text)
+                if getattr(shape, "has_table", False) and shape.has_table:
+                    parts += [c.text for r in shape.table.rows for c in r.cells]
+            text = " | ".join(parts)
+            if text.startswith(names[store_id]) or f"{names[store_id]}:" in text:
+                return text, sl
+        return "", None
+
+    text, slide = page_text(north)
+    check("each store's ZIP page follows its own page",
+          keys.count(slides.STORE_ZIP_KEY) == 2
+          and all(keys[i - 1] == slides.STORE_KEY for i, k in enumerate(keys)
+                  if k == slides.STORE_ZIP_KEY), keys)
+    check("the tiers page: A and B tiles, both tables, the new ZIP codes marked",
+          all(t in text for t in ("ZIP Code Tiers", "A tier rate", "B tier rate",
+                                  "PROPOSED A TIER".title().replace("A Tier", "A tier"),
+                                  "New ZIP codes", "New", "†"))
+          or all(t in text for t in ("ZIP Code Tiers", "A tier rate", "B tier rate",
+                                     "New ZIP codes", "†")), text[:500])
+    check("its footnote says the response is the whole account's and the sales are not tied "
+          "to the campaign",
+          "every campaign in the account" in text and "not tied to the campaign" in text)
+    check("the map is drawn", slide is not None
+          and any(sh.shape_type == 13 for sh in slide.shapes))
+    text, _slide = page_text(south)
+    check("the short-list page: today's ZIP codes and the ZIP codes to add, no tiers",
+          "ZIP codes today".lower() in text.lower() and "ZIP codes to add".lower() in text.lower()
+          and "tier" not in text.lower() and "Of new-vehicle" in text, text[:500])
+
+
 def main():
     check_lines()
     check_build()
@@ -653,6 +823,7 @@ def main():
     check_one_line()
     check_service()
     check_service_spot()
+    check_zip_tiers()
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:
