@@ -944,7 +944,10 @@ def _viewed_sentence(facts):
 
 def takeaway_opening(facts):
     """The first sentence of a store's code-built takeaway: its lead fact."""
-    lead = takeaway_lead(facts)
+    return _fact_sentence(facts, takeaway_lead(facts))
+
+
+def _fact_sentence(facts, lead):
     v = facts.get("vehicles") or {}
     if lead == "sold":
         return _sold_sentence(facts)
@@ -971,8 +974,10 @@ def takeaway_opening(facts):
 def takeaway_second(facts):
     """(kind, sentence) for the second sentence of a store's takeaway, or
     None: its sold vehicles when the opening was something else, otherwise
-    its one site-response fact (`takeaway_response`: none for a flagged
-    store, which gets its most-viewed models instead)."""
+    its one site-response fact (`takeaway_response`). A flagged store has
+    none: it gets its new/used mix, else its service page views, else its
+    most-viewed models when the opening named none of them. The second
+    sentence never repeats a model the first one named."""
     lead = takeaway_lead(facts)
     response = takeaway_response(facts)
     sold = _sold_sentence(facts, led=lead != "top_models")
@@ -981,8 +986,18 @@ def takeaway_second(facts):
     if lead in ("sold", "viewed_models"):
         if response:
             return response
-        viewed = _viewed_sentence(facts) if lead == "sold" else ""
-        return ("viewed", viewed) if viewed else None
+        if lead == "viewed_models":
+            return None
+        has = _lead_candidates(facts)
+        for kind in ("new_used", "service"):
+            if kind in has:
+                return (kind, _fact_sentence(facts, kind))
+        viewed = _viewed_sentence(facts)
+        named = {vehicle_models.short_model(m["model"]).lower()
+                 for m in (facts.get("sold_models") or [])[:3]}
+        shown = {vehicle_models.short_model(m["model"]).lower()
+                 for m in (facts.get("viewed_models") or [])[:2]}
+        return ("viewed", viewed) if viewed and not named & shown else None
     if sold:
         return ("sold", sold)
     return response if response and lead != "households" else None

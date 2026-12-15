@@ -45,6 +45,9 @@ _BANNED = (
     (r"\bsales?\b", "says \"sales\""),
     (r"\bvisits? per\b|\btimes each\b", "a visit-count claim"),
     (r"—", "an em dash"),
+    (r"\bserved\b", "says \"served an ad\""),
+    (r"\b(?:most|best|top)[- ]s(?:old|elling)\b|\bbest[- ]?sellers?\b",
+     "reads like the dealer's best sellers"),
     (r"\b(?:both|two|either|each|other|second|first) campaigns?\b|\bcampaigns\b"
      r"|\b(?:spanish|english)(?:-language)?\b",
      "compares the store's campaigns"),
@@ -69,6 +72,9 @@ _THEN = {
     "rank": "that the store's ads drew the strongest response in the group",
     "households": "the households that visited the site",
     "viewed": "the most-viewed models",
+    "new_used": "the share of the used vehicles viewed that have since sold, beside the share "
+                "of the new",
+    "service": "the page views on service pages, out of all page views on the site",
 }
 
 
@@ -103,7 +109,7 @@ def payload(facts):
         out["attributed_rate_vs_median"] = f"{facts['rate_multiple']:.1f}x"
     if "rank" in kinds:
         out["response_standing"] = "the strongest response in the group"
-    if lead == "service":
+    if "service" in kinds:
         out["service_page_views"] = facts["service_views"]
         out["all_page_views"] = facts["total_views"]
     if v:
@@ -142,6 +148,11 @@ def build_prompt(group_name, period, facts_by_store):
         "- Vehicles sold are written as N of M (\"118 of the 380 vehicles your audience viewed "
         "have since sold\"), and models with their counts (\"led by 19 F-150s and 9 "
         "Mustangs\").\n"
+        "- Models that have since sold are written as \"led the models your audience viewed "
+        "that have since sold\" or \"led by 19 F-150s\": they are models the audience "
+        "viewed.\n"
+        "- A household's visit is written \"after seeing an ad\".\n"
+        "- A model named in the first sentence is left out of the second.\n"
         "- Write about the store as a whole.\n"
         "- Describe sold vehicles as vehicles the audience viewed that have since sold. They "
         "show inventory that moved after the audience viewed it.\n"
@@ -198,6 +209,24 @@ def opening_problem(text, facts):
     return "" if ok else f"does not open on the store's lead fact ({lead})"
 
 
+def repeated_models(text, facts):
+    """A model the first sentence names that the second names again, or ""."""
+    parts = _sentences(text)
+    if len(parts) < 2:
+        return ""
+    names = {vehicle_models.short_model(m["model"])
+             for m in (facts.get("sold_models") or []) + (facts.get("viewed_models") or [])}
+    first, rest = parts[0].lower(), " ".join(parts[1:]).lower()
+
+    def named(name, blob):
+        return re.search(rf"(?<![\w-]){re.escape(name.lower())}(?![\w-]*\d)", blob)
+
+    for name in sorted(names, key=len, reverse=True):
+        if name and named(name, first) and named(name, rest):
+            return name
+    return ""
+
+
 def response_problems(text, facts):
     """Response wording a store's takeaway may not carry: any response
     figure for a store the review list flags; a multiple of the median
@@ -235,6 +264,9 @@ def problems(text, facts, number_check=None):
         if re.search(pattern, text, re.I):
             out.append(why)
     out += response_problems(text, facts)
+    repeated = repeated_models(text, facts)
+    if repeated:
+        out.append(f"the second sentence repeats a model from the first ({repeated})")
     opening = opening_problem(text, facts)
     if opening:
         out.append(opening)

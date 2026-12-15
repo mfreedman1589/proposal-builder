@@ -978,6 +978,23 @@ def check_story(g):
                              service)
           and gt.opening_problem("Service pages drew 40 of your site's 1,000 page views.",
                                  service) == "")
+    check("wording a takeaway never uses: served an ad, most-sold",
+          gt.problems("60 of the 200 vehicles your audience viewed have since sold. 300 "
+                      "households visited your site after being served an ad.", mid)
+          and gt.problems("The most-sold models your audience viewed were the F-150 and "
+                          "Mustang.", store(lead="top_models")))
+    check("the second sentence never repeats a model named in the first",
+          gt.repeated_models("60 of the 200 vehicles your audience viewed have since sold, led "
+                             "by 19 F-150s and 9 Mustangs. The most-viewed models were the "
+                             "F-150 and Mustang.", mid) in ("F-150", "Mustang")
+          and gt.repeated_models("60 of the 200 vehicles your audience viewed have since sold, "
+                                 "led by 19 F-150s. 300 households visited your site.", mid) == ""
+          and all(gt.repeated_models(story.store_takeaway(f), f) == "" for f in many.values()))
+    flagged_second = story.takeaway_second(flagged)
+    check("a flagged store's second sentence is its new/used mix, not a response figure or a "
+          "repeat of its models", flagged_second and flagged_second[0] == "new_used"
+          and gt.problems(story.store_takeaway(flagged), flagged) == [],
+          (flagged_second, gt.problems(story.store_takeaway(flagged), flagged)))
     one_store = story.plan_takeaways({"s": store(flagged=True)})["s"]
     check("a flagged store never opens on its households",
           one_store["lead"] != "households", one_store["lead"])
