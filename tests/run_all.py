@@ -210,6 +210,7 @@ LOCAL_ONLY = {
     "test_geo_resolver.py": (NET,),
     "test_group_backward_compat.py": (CLIENT,),
     "test_group_plan_order_invariance.py": (CLIENT,),
+    "test_account_stores_real.py": (CLIENT,),         # one account's contract, Polk and modeling files
     "test_group_report_real.py": (CLIENT, DECK),      # a real group's exports and roster
     "test_group_plan_selection.py": (CLIENT,),
     "test_group_scenarios.py": (CLIENT, NET),

@@ -1,0 +1,150 @@
+"""The account-stores readers against one real account's files (local only:
+tests/fixtures/account_stores/ is gitignored and never committed). Figures
+and counts only; no client, store, dealer or site name appears in this file.
+
+    python tests/test_account_stores_real.py
+"""
+import sys
+from datetime import date
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+import openpyxl  # noqa: E402
+
+import attribution_modeling as am  # noqa: E402
+import contract_import as ci  # noqa: E402
+import polk_zip_sales as pz  # noqa: E402
+
+FIXTURES = REPO / "tests" / "fixtures" / "account_stores"
+failures = []
+
+
+def check(label, condition, detail=""):
+    if condition:
+        print(f"  PASS  {label}")
+    else:
+        failures.append(label)
+        print(f"  FAIL  {label}" + (f"  -- {str(detail)[:300]}" if detail else ""))
+
+
+def sheet(path, title_word):
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    ws = next(w for w in wb.worksheets if title_word.lower() in w.title.lower())
+    return [tuple(r) for r in ws.iter_rows(values_only=True)]
+
+
+def main():
+    contract = FIXTURES / "contract.pdf"
+    export = next(iter(sorted(FIXTURES.glob("*Attribution*(40).xlsx"))), None)
+    delivery = next(iter(sorted(FIXTURES.glob("*OTT*.xlsx"))), None)
+    modeling = next(iter(sorted(FIXTURES.glob("*Modeling*.xlsx"))), None)
+    if not (contract.exists() and export and delivery and modeling):
+        print("  SKIP  tests/fixtures/account_stores/ does not hold the account's files")
+        return
+
+    print("\n== The contract's ZIP lists ==")
+    parsed = ci.parse_contract_pdf(str(contract))
+    check("four geo targets with 34, 22, 5 and 5 ZIP codes",
+          [len(t.zips) for t in parsed.targets] == [34, 22, 5, 5],
+          [len(t.zips) for t in parsed.targets])
+    check("the two five-ZIP lists are the contract's own",
+          parsed.targets[2].zips == ["20120", "20151", "20152", "20171", "22033"]
+          and parsed.targets[3].zips == ["20164", "20165", "20170", "20190", "20194"])
+    check("the contract's RFPID is read", parsed.rfpid == "RFPID-261033", parsed.rfpid)
+    lines = [(str(r[0]), str(r[2])) for r in sheet(delivery, "DETAILS BY CAMPAIGN")[1:]
+             if r and str(r[0]).isdigit()]
+    matched = ci.match_targets(parsed.targets, {geo for _id, geo in lines})
+    by_line = {}
+    for campaign_id, geo in lines:
+        if geo in matched:
+            by_line.setdefault(campaign_id, set()).add(len(matched[geo].zips))
+    check("every store line's geo names, with and without the suffix, reach one ZIP list",
+          by_line == {"2170088": {34}, "2170087": {22}, "2170089": {5}, "2170091": {5}}, by_line)
+    check("the earlier contract's lines have no list here",
+          not any(geo in matched for cid, geo in lines if cid.startswith("2082")))
+
+    print("\n== Polk sales by ZIP ==")
+    files = []
+    for path in sorted(FIXTURES.glob("*.xlsx")):
+        try:
+            files.append(pz.parse_polk_zip_sales(str(path)))
+        except pz.PolkZipParseError:
+            pass
+    dealers = sorted({f.dealer for f in files})
+    check("six files hold four dealers", len(files) == 6 and len(dealers) == 4,
+          (len(files), len(dealers)))
+    stores = {d: d.title() for d in dealers}           # each dealer's own name as its store
+    combined = [f for f in files if f.total == 1198]
+    own = [f for f in files if f.total != 1198]
+    assigned, review = pz.assign_to_stores(own, stores)
+    totals = sorted(f.total for f in assigned.values())
+    check("the four dealers' own files: 409, 439, 789 and 818 sales",
+          totals == [409, 439, 789, 818] and not review, (totals, review))
+    by_total = {f.total: f for f in assigned.values()}
+    check("the stores' largest ZIP codes by sales: 40 in 20105, 44 in 20164",
+          by_total[789].sales.get("20105") == 40 and by_total[439].sales.get("20164") == 44
+          and max(by_total[789].sales, key=by_total[789].sales.get) == "20105")
+    check("the two combined files carry one dealer's name and are the same data",
+          len(combined) == 2 and combined[0].sales == combined[1].sales
+          and combined[0].dealer == by_total[409].dealer)
+    _a, review = pz.assign_to_stores(own + combined, stores)
+    check("uploaded beside that dealer's own file, a combined file is a review line, not data",
+          len(review) == 1 and "409" in review[0] and "1,198" in review[0], review)
+
+    print("\n== Modeled months ==")
+    advertiser = str(sheet(export, "ADVERTISER")[1][0])
+    modeled = am.for_advertiser(am.parse_modeling_sheet(str(modeling)), advertiser)
+    june, july = date(2026, 6, 1), date(2026, 7, 1)
+    check("June and July are modeled: central values 34,006 and 36,354",
+          sorted(modeled) == [june, july] and modeled[june].attributed_modeled == 34006
+          and modeled[july].attributed_modeled == 36354, modeled)
+    # The export's own monthly figures: its monthly rate times the month's
+    # delivered impressions (read here straight from the workbooks).
+    delivered = {}
+    for row in sheet(delivery, "IMPRESSION DELIVERY")[1:]:
+        if row and row[0] is not None:
+            day = row[0]
+            delivered[(day.year, day.month)] = delivered.get((day.year, day.month), 0) + int(row[1])
+    rates = {(r[0].year, r[0].month): float(r[1])
+             for r in sheet(export, "CONVERSIO_4")[1:] if r and r[0] is not None}
+    observed = {date(y, m, 1): rates[(y, m)] * n for (y, m), n in delivered.items()
+                if (y, m) in rates}
+    total_attributed = int(sheet(export, "Untitled Widget")[1][1])
+    total_delivered = sum(delivered.values())
+    check("the delivery export totals 5,117,981 impressions", total_delivered == 5117981,
+          total_delivered)
+    whole = am.lift(total_attributed, modeled, observed_by_month=observed)
+    check("campaign to date with June and July modeled: 7.06%",
+          f"{total_attributed * whole / total_delivered:.2%}" == "7.06%",
+          total_attributed * whole / total_delivered)
+
+    def period_rate(months):
+        seen = sum(observed[date(2026, m, 1)] for m in months)
+        factor = am.lift(seen, modeled, date(2026, months[0], 1), date(2026, months[-1], 28),
+                         observed_by_month=observed)
+        return seen * factor / sum(delivered[(2026, m)] for m in months)
+
+    check("6.01% May to August, 8.82% September to November",
+          f"{period_rate([5, 6, 7, 8]):.2%}" == "6.01%"
+          and f"{period_rate([9, 10, 11]):.2%}" == "8.82%",
+          (period_rate([5, 6, 7, 8]), period_rate([9, 10, 11])))
+    households = int(sheet(export, "Untitled Widget_1")[1][0])
+    check("households: 13,188 scaled by the same lift is about 14,500",
+          households == 13188 and am.about_households(households, whole) == 14500,
+          am.about_households(households, whole))
+    check("the footnote names the two months",
+          am.footnote(am.modeled_months_in(modeled))
+          == "June and July website response is modeled.")
+
+    if failures:
+        print(f"\n{len(failures)} FAILED:")
+        for label in failures:
+            print(f"  - {label}")
+        sys.exit(1)
+    print("\nAll real account-stores checks passed.")
+
+
+if __name__ == "__main__":
+    main()
