@@ -91,6 +91,10 @@ def clean_model(label, places=()):
     for badge in _SUPER_DUTY:
         if re.search(rf"\b{badge}\b", out) and "Super Duty" not in out:
             out = re.sub(rf"\b{badge}\b", f"{badge} Super Duty", out)
+    # A work truck's address runs on into its cab or roof ("f-550-super-cab",
+    # "transit-250-low-roof"): the first word of that is not the model.
+    out = re.sub(r"(?<=\d)(?: Super Duty)? (?:Super|Regular|Crew|LOW|Low|MEDIUM|Medium|HIGH|High)$",
+                 lambda m: " Super Duty" if "Super Duty" in m.group(0) else "", out)
     return out
 
 

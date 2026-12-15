@@ -79,6 +79,16 @@ def counts(group):
     however many delivery lines its RFPID has (group_report._attach_delivery
     already folds a goal repeated on every line)."""
     booked = [c for c in group.campaigns if c.booked]
+    account = getattr(group, "account", None)
+    if account:
+        # Stores inside one account: a campaign is a LINE (one line may serve
+        # several stores), and the goal is the lines', counted once.
+        lines = {cid for ids in account["store_lines"].values() for cid in ids}
+        shown = sum(account["lines"][cid].impressions for cid in lines)
+        return {"stores": len(group.stores), "campaigns": len(lines),
+                "retargeting_campaigns": 0, "retargeting_stores": 0,
+                "booked": account.get("booked"),
+                "delivered_against_booked": shown if account.get("booked") else None}
     return {
         "stores": len(group.stores), "campaigns": len(group.campaigns),
         "retargeting_campaigns": sum(1 for c in group.campaigns if c.retargeting),
@@ -87,6 +97,17 @@ def counts(group):
         "booked": sum(c.booked for c in booked) or None,
         "delivered_against_booked": sum(c.impressions for c in booked) or None,
     }
+
+
+def campaigns_phrase(group):
+    """"14 streaming TV campaigns across 13 stores"; for stores inside one
+    account, its lines ("One streaming TV campaign line serving 3 stores")."""
+    if getattr(group, "account", None):
+        import account_stores
+        return account_stores.line_words(group).replace("campaign line", "streaming TV campaign "
+                                                        "line", 1)
+    c = counts(group)
+    return f"{c['campaigns']} streaming TV campaigns across {c['stores']} stores"
 
 
 def vehicles(group, store=None):
@@ -575,6 +596,19 @@ def creative_line(group):
 def what_ran(group, delivery=None):
     c = counts(group)
     lines = []
+    if getattr(group, "account", None):
+        import account_stores
+        reach = (f", reaching {group.account['audience']}"
+                 if group.account.get("audience") else "")
+        lines.append(("Streaming TV for every store.",
+                      f"{account_stores.line_words(group)}{reach}."))
+        t = group.totals
+        if t.get("retargeting_impressions"):
+            lines.append(("Video retargeting.",
+                          f"Follow-up video to households that saw the TV ad: "
+                          f"{_int(t['retargeting_impressions'])} impressions and "
+                          f"{_int(t['retargeting_clicks'] or 0)} clicks."))
+        return lines
     audiences = {(x.details or {}).get("audience") for x in group.campaigns
                  if not x.spanish and len((group.store(x.store_id) or gr.Store("", "")).campaigns) < 2}
     reach = ""
@@ -692,8 +726,8 @@ def takeaways(group, delivery=None):
               if group.live_sports else "")
     out.append(("Delivered." if not (c["booked"] and c["delivered_against_booked"] / c["booked"]
                                      >= 0.98) else "Delivered in full.",
-                f"{c['campaigns']} streaming TV campaigns across {c['stores']} stores delivered "
-                f"{_int(t['impressions'])} impressions{sports}."))
+                f"{campaigns_phrase(group)} delivered {_int(t['impressions'])} "
+                f"impressions{sports}."))
     s = shoppers(group)
     pages = (f", and {s['vehicle_views'] / s['total_views'] * 100:.0f}% of the page views on "
              f"store sites were vehicle pages" if s and s["vehicle_views"] and s["total_views"]
@@ -710,7 +744,7 @@ def takeaways(group, delivery=None):
                     f"{_int(figures['sold'])} of the {_int(figures['viewed'])} vehicles viewed on "
                     f"store sites have since sold.{tail}"))
     rated = [r for r in rows if r["rate"] is not None]
-    if len(rated) >= 3:
+    if len(rated) >= 3 and len({round(r["rate"], 6) for r in rated}) >= 3:
         out.append(("Every store has its own story.",
                     f"Attributed rates ran from {_pct(rated[-1]['rate'])} to "
                     f"{_pct(rated[0]['rate'])} around a median of {_pct(medians(rows)['rate'])}. "

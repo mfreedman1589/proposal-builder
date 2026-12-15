@@ -69,6 +69,7 @@ from audience_catalog import (CATEGORY_DESCRIPTIONS, all_categories, catalog_war
 import draft_followups  # noqa: E402
 import analyst_scan_page  # noqa: E402 -- the built-in sold-vehicle scan, same flag
 import group_report_page  # noqa: E402 -- group reports, behind the GROUP_REPORTS flag
+import account_report_page  # noqa: E402 -- stores inside one account, same flag
 import sports_lineup  # noqa: E402 -- the sports packages, rates, seasons and rules
 import segment_recommend  # noqa: E402 -- structured draft follow-up items
 import targeting_check  # noqa: E402 -- Targeting text vs a line's segments, post-draft
@@ -21843,10 +21844,19 @@ def render_group_report_mode(attribution):
             str(local_fallback) if local_fallback.exists() else None)
         return path, warning
 
+    signature = _file_digest(st.session_state["attr_attribution_path"])
+    # One advertiser whose stores share the account (account_report_page.py):
+    # offered when the export has one client, a line on air and several sites.
+    if len(group_report_page.gr.advertiser_clients(attribution)) < 2 and account_report_page.render(
+            attribution, delivery, ott, template_path_fn=template_path, save_upload=save_upload,
+            test_mode_upload=test_mode_upload, signature=signature,
+            call_json=lambda prompt: _call_claude_json(prompt, label="group_takeaways"),
+            number_check=_attr_draft_number_violations):
+        return True
     return group_report_page.render(
         attribution, delivery, ott, template_path_fn=template_path, save_upload=save_upload,
         test_mode_upload=test_mode_upload,
-        signature=_file_digest(st.session_state["attr_attribution_path"]),
+        signature=signature,
         analyst=st.session_state.get("attr_parsed_analyst"),
         sports_attribution=(
             _cached_parse_sports_attribution(st.session_state["attr_sports_attribution_path"])

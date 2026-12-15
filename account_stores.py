@@ -78,9 +78,12 @@ class Line:
         taken out ("AUTO Make Lincoln Expanded" -> ["Lincoln"])."""
         out = []
         for segment in self.segments:
-            for word in re.findall(r"[A-Za-z][A-Za-z-]+", segment):
-                if word.lower() not in _SEGMENT_NOISE and word not in out:
-                    out.append(word)
+            for part in segment.split(","):
+                if not part.strip().upper().startswith("AUTO"):
+                    continue            # an income or age layer names no make
+                for word in re.findall(r"[A-Za-z][A-Za-z-]+", part):
+                    if word.lower() not in _SEGMENT_NOISE and word not in out:
+                        out.append(word)
         return out
 
 
@@ -175,21 +178,57 @@ def on_air_at_end(lines, period_end):
 
 
 def looks_like_account(attribution, delivery):
-    """One client on the attribution export, two or more lines on air at the
-    end of the period and two or more sites: worth SUGGESTING stores inside
-    one account. The rep decides."""
+    """One client on the attribution export, a line on air at the end of
+    the period and two or more sites: worth SUGGESTING stores inside one
+    account (several lines, or one line that serves several stores). The rep
+    decides."""
     if len(gr.advertiser_clients(attribution)) > 1:
         return False
     lines = delivery_lines(delivery)
     end = max((line.end for line in lines.values() if line.end), default=None)
     sites, _pages = gr._sites(attribution)
-    return len(on_air_at_end(lines, end)) >= 2 and len(sites) >= 2
+    return len(on_air_at_end(lines, end)) >= 1 and len(sites) >= 2
+
+
+def several_lines(delivery):
+    """Two or more lines on air at the end of the period: stores inside one
+    account is the likely reading (ticked by default). One line serving
+    several sites is offered unticked."""
+    lines = delivery_lines(delivery)
+    end = max((line.end for line in lines.values() if line.end), default=None)
+    return len(on_air_at_end(lines, end)) >= 2
 
 
 def audience_label(line):
-    """A line's audience as a client reads it ("Ford shoppers")."""
+    """A line's audience as a client reads it: "Ford shoppers", or "Honda
+    shoppers in households with income of $75,000 or more" when the line
+    stacks an income layer on the make."""
     makes = line.makes
-    return f"{' and '.join(makes[:2])} shoppers" if makes else "In-market auto shoppers"
+    words = f"{' and '.join(makes[:2])} shoppers" if makes else "In-market auto shoppers"
+    income = next((m.group(1) for s in line.segments
+                   for m in [re.search(r"income\s+(\d+)\s*k\s*plus", s, re.I)] if m), None)
+    return words + (f" in households with income of ${income},000 or more" if income else "")
+
+
+def line_words(group):
+    """How an account's lines and stores read: "One campaign line serving 3
+    stores", "4 campaign lines, one for each store", "3 campaign lines for 4
+    stores"."""
+    account = group.account
+    lines = len({cid for ids in account["store_lines"].values() for cid in ids})
+    stores = len(group.stores)
+    if lines == 1:
+        return f"One campaign line serving {stores} store{'s' if stores != 1 else ''}"
+    if lines == stores:
+        return f"{lines} campaign lines, one for each store"
+    return f"{lines} campaign lines for {stores} stores"
+
+
+def all_on_one_line(group):
+    """True when every store is on the same line(s): the rate is the line's,
+    stated once, and no store is ranked on it."""
+    sets = {tuple(sorted(ids)) for ids in group.account["store_lines"].values()}
+    return len(sets) == 1 and len(group.stores) > 1
 
 
 # ---------------------------------------------------------------------------
@@ -227,8 +266,8 @@ def propose_account_profile(lines, site_visits, advertiser="", existing=None, ro
                      "market": row.get("market") or "", "active": row.get("active", True),
                      "confirmed": True, "campaign_labels": {}, "details": {}}
             profile["stores"].append(store)
-        for cid in ids:
-            if owner(cid) is None:
+        for cid in ids:                 # one line may serve several stores
+            if cid not in store["campaign_ids"]:
                 store["campaign_ids"].append(cid)
         domain = gr.domain_of(row.get("homepage") or "")
         if domain and domain not in profile["sites"]:
@@ -389,12 +428,20 @@ def period_lift(modeled, observed, start=None, end=None):
     return am.lift(seen, modeled, start, end, observed_by_month=observed) if seen else 1.0
 
 
+def _segment_key(label):
+    """An audience name as both exports spell it ("A, B" and "A,B" are one)."""
+    return re.sub(r"\s*,\s*", ",", re.sub(r"\s+", " ", str(label or ""))).strip().lower()
+
+
 def _audience_rows(attribution):
-    return {row.label: row for row in getattr(attribution, "by_audience", None) or []}
+    return {_segment_key(row.label): row
+            for row in getattr(attribution, "by_audience", None) or []}
 
 
-def store_rate(store_ids, lines, store_of_line, attribution, modeled=None, observed=None):
-    """{"rate","basis","shared_with","footnote_lines"} for a store's lines.
+def store_rate(store_ids, lines, store_of_line, attribution, modeled=None, observed=None,
+               stores_lines=None, store_id=None):
+    """{"rate","basis","shared_with"} for a store's lines. `store_of_line`
+    is {campaign id: [store ids]} (a line may serve several stores).
 
     `basis`: "line" (its audiences ran on its lines alone), "shared"
     (another store's line ran on the same audience: `shared_with` lists
@@ -403,15 +450,17 @@ def store_rate(store_ids, lines, store_of_line, attribution, modeled=None, obser
     rows = _audience_rows(attribution)
     mine = [lines[c] for c in store_ids if c in lines]
     segments = [s for line in mine for s in line.segments]
-    found = [rows[s] for s in dict.fromkeys(segments) if s in rows]
+    keys = list(dict.fromkeys(_segment_key(s) for s in segments))
+    found = [rows[k] for k in keys if k in rows]
     delivered = sum(r.delivered_impressions for r in found)
     if not found or not delivered:
         return {"rate": None, "basis": None, "shared_with": [], "raw_rate": None}
-    on_same = [line for line in lines.values() if set(line.segments) & set(segments)]
-    others = [line for line in on_same if line.campaign_id not in store_ids]
-    shared_with = sorted({store_of_line[line.campaign_id] for line in others
-                          if line.campaign_id in store_of_line})
-    outside = [line for line in others if line.campaign_id not in store_of_line]
+    on_same = [line for line in lines.values()
+               if {_segment_key(s) for s in line.segments} & set(keys)]
+    mine_id = store_id
+    shared_with = sorted({sid for line in on_same
+                          for sid in store_of_line.get(line.campaign_id, ())} - {mine_id})
+    outside = [line for line in on_same if not store_of_line.get(line.campaign_id)]
     basis = "audience" if outside else "shared" if shared_with else "line"
     start = min((line.start for line in on_same if line.start), default=None)
     end = max((line.end for line in on_same if line.end), default=None)
@@ -457,8 +506,11 @@ def build_account(attribution, delivery, ott=None, profile=None, roster=None, mo
               max(daily, default=max((l.end for l in lines.values() if l.end), default=None)))
     profile, questions = propose_account_profile(lines, site_visits, advertiser, existing=profile,
                                                  roster=roster, period_end=period[1])
-    store_of_line = {cid: s["id"] for s in profile["stores"] for cid in s["campaign_ids"]
-                     if cid in lines}
+    store_of_line = {}
+    for s in profile["stores"]:
+        for cid in s["campaign_ids"]:
+            if cid in lines:
+                store_of_line.setdefault(cid, []).append(s["id"])
     observed = observed_by_month(attribution, delivery)
     modeled = modeled or {}
     whole = period_lift(modeled, observed, period[0], period[1])
@@ -489,10 +541,12 @@ def build_account(attribution, delivery, ott=None, profile=None, roster=None, mo
             rate = {"rate": raw * period_lift(modeled, observed, start, end), "raw_rate": raw,
                     "basis": "own", "shared_with": []}
         else:
-            rate = store_rate(ids, lines, store_of_line, attribution, modeled, observed)
+            rate = store_rate(ids, lines, store_of_line, attribution, modeled, observed,
+                              store_id=record["id"])
         impressions = sum(l.impressions for l in mine)
         details = dict(record.get("details") or {})
         details.setdefault("audience", audience_label(mine[0]))
+        details["shared_line"] = any(len(store_of_line[cid]) > 1 for cid in ids)
         campaign = gr.Campaign(
             advertiser=store.name, rfpid=" + ".join(dict.fromkeys(l.rfpid for l in mine if l.rfpid)),
             delivered=impressions, delivery_delivered=impressions,
@@ -516,7 +570,7 @@ def build_account(attribution, delivery, ott=None, profile=None, roster=None, mo
     other_rfpids = {lines[c].rfpid for c in account["other_lines"]}
     rows = [r for r in getattr(attribution, "rfpid_breakdown", None) or []
             if gr.clean_rfpid(r.get("rfpid")) in {gr.clean_rfpid(x) for x in store_rfpids}]
-    store_lines = [lines[c] for c in store_of_line]
+    store_lines = [lines[c] for c in store_of_line]         # each line once
     start = min((l.start for l in store_lines if l.start), default=None)
     end = max((l.end for l in store_lines if l.end), default=None)
     shown = sum(r["delivered_impressions"] for r in rows)
@@ -559,6 +613,12 @@ def build_account(attribution, delivery, ott=None, profile=None, roster=None, mo
         group.totals["median_rate"] = (rated[mid] if len(rated) % 2
                                        else (rated[mid - 1] + rated[mid]) / 2)
     group.is_auto = gr._is_auto(site_pages)
+    on_stores = [lines[c] for c in store_of_line]
+    labels = list(dict.fromkeys(audience_label(line) for line in on_stores))
+    account["audience"] = labels[0] if len(labels) == 1 else ""
+    account["booked"] = sum(line.booked for line in on_stores) or None
+    account["idle_pixels"] = [row for row in getattr(attribution, "by_advertiser", None) or []
+                              if not row.get("attributed")]
     group.account = account
     group.checks = account_checks(group)
     return group
@@ -574,7 +634,7 @@ def rate_footnotes(group):
     for store in group.stores:
         rate = account["rates"].get(store.store_id) or {}
         if rate.get("basis") == "shared":
-            key = tuple(sorted([store.store_id] + rate["shared_with"]))
+            key = tuple(sorted({store.store_id, *rate["shared_with"]}))
             if key in told:
                 continue
             told.add(key)
@@ -619,8 +679,61 @@ def account_checks(group):
             checks.append({"kind": "no_site", "subject": store.name, "store_id": store.store_id,
                            "text": f"{store.name} has no site assigned. Assign one in "
                                    f"\"Stores and sites\"."})
+    for domain in group.unassigned_sites:
+        checks.append({"kind": "site_no_store", "subject": domain,
+                       "text": (f"{domain} ({group.site_visits.get(domain, 0):,} page views) is "
+                                f"no store's site. Assign it to a store, or add it as its own "
+                                f"store, in \"Stores and sites\".")})
+    for row in account.get("idle_pixels") or []:
+        checks.append({"kind": "idle_pixel", "subject": row["pixel"] or "no pixel",
+                       "text": (f"The attribution export lists a second row for this advertiser "
+                                f"({row['pixel'] or 'no pixel named'}, {row['delivered']:,}) "
+                                f"with no attributed impressions. Nothing in the deck uses it; "
+                                f"check the pixel setup if a site is missing.")})
     for question in group.questions:
         checks.append({"kind": "guess:" + question["kind"],
                        "subject": question.get("domain") or question.get("campaign_id", ""),
                        "text": "Assumed: " + question["text"]})
     return checks
+
+
+def apply_store_table(profile, rows, name=None):
+    """The rep's "Stores and sites" table laid over a profile: each row is
+    {"_id", "Store", "Sites", "Campaign IDs"}. A row with no id is a new
+    store (a site that is its own store on a line another store already
+    has); a store whose row was removed is dropped. A new store with no
+    Campaign ID takes the account's only line when there is one."""
+    out = gr._copy_profile(profile)
+    out["kind"] = PROFILE_KIND
+    if name is not None:
+        out["name"] = name.strip() or out.get("name") or ""
+    known = {s["id"]: s for s in out["stores"]}
+    every = sorted({cid for s in out["stores"] for cid in s.get("campaign_ids") or []})
+    stores, sites = [], {}
+    for row in rows:
+        store_name = str(row.get("Store") or "").strip()
+        if not store_name:
+            continue
+        sid = row.get("_id") if row.get("_id") in known else None
+        store = dict(known[sid]) if sid else {
+            "id": "", "rfpids": [], "advertisers": [], "market": "", "active": True,
+            "campaign_labels": {}, "details": {}}
+        store["name"] = store_name
+        store["confirmed"] = True
+        ids = re.findall(r"\d{5,}", str(row.get("Campaign IDs") or ""))
+        store["campaign_ids"] = ids or (list(every) if len(every) == 1 else [])
+        domains = [gr.domain_of(part) for part in str(row.get("Sites") or "").split(",")]
+        store["sites"] = [d for d in dict.fromkeys(domains) if d]
+        stores.append(store)
+    used = {s["id"] for s in stores if s["id"]}
+    n = 1
+    for store in stores:
+        if not store["id"]:
+            while f"s{n}" in used:
+                n += 1
+            store["id"] = f"s{n}"
+            used.add(store["id"])
+        for domain in store["sites"]:
+            sites.setdefault(domain, store["id"])
+    out["stores"], out["sites"] = stores, sites
+    return out

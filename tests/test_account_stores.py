@@ -245,11 +245,159 @@ def check_period():
                                  on=date(2026, 10, 5))[0] is True)
 
 
+def one_line_group(**kw):
+    first = acc.build_account(fx.one_line_attribution(), fx.one_line_delivery())
+    rows = [{"_id": first.stores[0].store_id, "Store": "QA-TEST Honda",
+             "Sites": fx.ONE_SITES["QA-TEST Honda"], "Campaign IDs": fx.ONE_LINE},
+            {"Store": "QA-TEST Ford", "Sites": fx.ONE_SITES["QA-TEST Ford"], "Campaign IDs": ""},
+            {"Store": "QA-TEST Ford Commercial",
+             "Sites": "https://www." + fx.ONE_SITES["QA-TEST Ford Commercial"] + "/",
+             "Campaign IDs": ""}]
+    profile = acc.apply_store_table(first.profile, rows, fx.ONE_ADVERTISER)
+    return first, acc.build_account(fx.one_line_attribution(), fx.one_line_delivery(),
+                                    profile=profile, **kw)
+
+
+def check_one_line():
+    print()
+    print("== One line that serves several stores ==")
+    import analyst_csv_import as csv_in
+    import analyst_scan as scan
+    import group_report as gr
+    import group_story as story
+    check("one line and several sites is offered, unticked",
+          acc.looks_like_account(fx.one_line_attribution(), fx.one_line_delivery())
+          and not acc.several_lines(fx.one_line_delivery())
+          and acc.several_lines(fx.delivery()))
+    first, g = one_line_group()
+    check("from the exports alone the line is one store; the other sites are review lines",
+          len(first.stores) == 1 and first.stores[0].sites == [fx.ONE_SITES["QA-TEST Honda"]]
+          and sorted(first.unassigned_sites) == sorted(
+              [fx.ONE_SITES["QA-TEST Ford"], fx.ONE_SITES["QA-TEST Ford Commercial"]])
+          and sum(1 for c in first.checks if c["kind"] == "site_no_store") == 2,
+          (first.stores[0].sites, first.unassigned_sites))
+    check("a make is read from the audience's auto layer only",
+          first.stores[0].name == "Honda"
+          and acc.audience_label(first.account["lines"][fx.ONE_LINE])
+          == "Honda shoppers in households with income of $75,000 or more",
+          first.stores[0].name)
+    check("the second advertiser row with no attributed impressions is a review line only",
+          sum(1 for c in g.checks if c["kind"] == "idle_pixel") == 1
+          and any("145,500" in c["text"] for c in g.checks))
+    a = g.account
+    check("a store added in the table takes the account's only line",
+          len(g.stores) == 3 and all(ids == [fx.ONE_LINE] for ids in a["store_lines"].values())
+          and not g.unassigned_sites, a["store_lines"])
+    rates = [a["rates"][s.store_id] for s in g.stores]
+    check("every store shows the line's rate, shared with the other two; no per-store rate",
+          all(near(r["rate"], 0.03) and r["basis"] == "shared" and len(r["shared_with"]) == 2
+              for r in rates) and len(acc.rate_footnotes(g)) == 1
+          and "share one audience line" in acc.rate_footnotes(g)[0], rates)
+    check("the line's impressions and goal are counted once, however many stores it serves",
+          a["stores_total"]["impressions"] == 150000 and g.totals["impressions"] == 150000
+          and story.counts(g)["campaigns"] == 1 and story.counts(g)["booked"] == 149000
+          and story.counts(g)["delivered_against_booked"] == 150000, story.counts(g))
+    check("the account reads as one line serving three stores",
+          acc.line_words(g) == "One campaign line serving 3 stores" and acc.all_on_one_line(g)
+          and story.campaigns_phrase(g) == "One streaming TV campaign line serving 3 stores")
+    roster = [{"store": name, "rfpid": "", "campaign_ids": [fx.ONE_LINE],
+               "homepage": f"https://www.{site}/", "active": True}
+              for name, site in fx.ONE_SITES.items()]
+    listed = acc.build_account(fx.one_line_attribution(), fx.one_line_delivery(), roster=roster)
+    check("a roster with one Campaign ID on three rows does the same",
+          {s.name: s.sites for s in listed.stores} == {n: [d] for n, d in fx.ONE_SITES.items()}
+          and all(r["basis"] == "shared" for r in listed.account["rates"].values()))
+
+    print()
+    print("== The Analyst's Full Analysis file ==")
+    parsed = csv_in.pages_from_rows(fx.analyst_rows())
+    check("only vehicle rows are read; a row that joined addresses is counted",
+          parsed["rows"] == 8 and parsed["joined"] == 1 and len(parsed["dealers"]) == 4, parsed)
+    names = {s.store_id: s.name for s in g.stores}
+    matched, loose = csv_in.match_dealers(parsed["dealers"], names)
+    check("each dealer is matched to its store by name; one that is no store is left out",
+          {d: names[s] for d, s in matched.items()} == {n: n for n in fx.ONE_SITES}
+          and loose == ["QA-TEST Other Dealer"], (matched, loose))
+    view = scan.vehicle_view(parsed["pages"],
+                             {csv_in.site_key(d): sid for d, sid in matched.items()})
+    by_name = {names[sid]: f for sid, f in view["stores"].items()}
+    check("a joined row is split into its addresses and none is counted as sold",
+          by_name["QA-TEST Ford"]["viewed"] == 5 and by_name["QA-TEST Ford"]["sold"] == 1,
+          by_name["QA-TEST Ford"])
+    check("with no VIN a vehicle is its listing ID: /new and /cpo are one vehicle",
+          by_name["QA-TEST Honda"]["viewed"] == 2 and by_name["QA-TEST Honda"]["sold"] == 1,
+          by_name["QA-TEST Honda"])
+    check("the group line counts a vehicle once across sites, and a vehicle one site still "
+          "lists is not sold",
+          view["group"]["viewed"] == 7 and view["group"]["sold"] == 2
+          and view["store_sum"]["viewed"] == 8, (view["group"], view["store_sum"]))
+    check("the rep's own choice moves a dealer to another store",
+          csv_in.match_dealers(parsed["dealers"], names,
+                               chosen={"QA-TEST Other Dealer": g.stores[0].store_id})[1] == [])
+    check("a listing ID, a VIN and an address with neither",
+          csv_in.vehicle_key("https://x.test/used/2020-kia-soul-99AA11bb22cc/") == "99aa11bb22cc"
+          and csv_in.vehicle_key("https://x.test/a", "1FTFW1E50NFA00001") == "1FTFW1E50NFA00001"
+          and csv_in.vehicle_key("https://x.test/work-truck/2026-ford-f-550-25655462") == "")
+    import vehicle_models
+    check("a work truck's cab or roof word is not its model",
+          vehicle_models.clean_model("Ford F-550 Super Duty Super") == "Ford F-550 Super Duty"
+          and vehicle_models.clean_model("Ford Transit 250 LOW") == "Ford Transit 250"
+          and vehicle_models.clean_model("Ford Transit 350 HD") == "Ford Transit 350 HD")
+
+    print()
+    print("== The deck for one line and three stores ==")
+    template = REPO / "REPORT_MASTER_v0_19.pptx"
+    if not template.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    import group_report_slides as slides
+    import package_check
+    import slide_map
+    from pptx import Presentation
+    gr.attach_vehicles(g, view, date(2026, 12, 15))
+    out = TMP / "account.pptx"
+    slides.build_group_deck(str(template), g, fx.one_line_attribution(), fx.one_line_delivery(),
+                            str(out), report_title="November 2026 Report",
+                            whats_next=None, lead_with=story.LEAD_PAGE_VIEWS)
+    check("the deck is a sound package", not package_check.check_package(str(out)))
+    prs = Presentation(str(out))
+    keys = [slide_map.notes_key(s) for s in prs.slides]
+    texts = []
+    for s in prs.slides:
+        parts = []
+        for shape in s.shapes:
+            if shape.has_text_frame:
+                parts.append(shape.text_frame.text)
+            if getattr(shape, "has_table", False) and shape.has_table:
+                parts += [c.text for r in shape.table.rows for c in r.cells]
+        texts.append(" | ".join(parts))
+    whole = " || ".join(texts)
+    card = texts[keys.index(slides.SCOREBOARD_KEY)]
+    check("the scorecard has no rate, median or rank per store; the line's rate is stated once",
+          "vs. median" not in card and "Standout" not in card and "Attributed rate" not in card
+          and "One campaign line serving 3 stores: 150,000 impressions and a 3.00% attributed "
+              "rate" in card and "Service page views" in card, card[:400])
+    check("stores that share one rate are not ranked against each other",
+          slides.COMPARE_KEY not in keys and "median" not in whole.lower(), keys)
+    pages = [t for k, t in zip(keys, texts) if k == slides.STORE_KEY]
+    check("each store's page names the line as shared and leads with its page views",
+          len(pages) == 3 and all("Impressions, shared line" in t
+                                  and "Attributed rate, shared line" in t
+                                  and "Page views on the site" in t
+                                  and "share one campaign line" in t for t in pages))
+    check("the goal is the line's, never three times it",
+          "149,000 booked" in whole and "447,000" not in whole
+          and "One campaign line serving 3 stores" in texts[0])
+    check("the wording stays inside the report's rules: viewed, never shopped; no credit",
+          "shopped" not in whole.lower() and "not sales credited to the campaign" in whole)
+
+
 def main():
     check_lines()
     check_build()
     check_roster_and_profile()
     check_period()
+    check_one_line()
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:

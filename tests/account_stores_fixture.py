@@ -177,3 +177,98 @@ def roster():
     return [{"store": NAMES[cid], "rfpid": RFPID, "campaign_ids": [cid],
              "homepage": f"https://www.{SITES[cid]}/", "market": "", "active": True}
             for cid in (NORTH, SOUTH, LINCOLN, CHEVY)]
+
+
+# ---------------------------------------------------------------------------
+# One campaign line that serves three stores (each with its own site).
+# ---------------------------------------------------------------------------
+ONE_LINE = "9100416"
+ONE_ADVERTISER = "QA-TEST Auto Group"
+ONE_SEGMENT = "HH Income 75K Plus, AUTO Make Honda Intenders"
+ONE_SITES = {"QA-TEST Honda": "qatesthonda.test", "QA-TEST Ford": "qatestford.test",
+             "QA-TEST Ford Commercial": "qatestford.worktrucks.test"}
+ONE_PERIOD = (date(2026, 11, 16), date(2026, 11, 30))
+
+
+def one_line_pages():
+    out = {}
+    for i, site in enumerate(ONE_SITES.values()):
+        base = f"https://www.{site}"
+        out[f"{base}/"] = 50 + i
+        for n in range(3):
+            out[f"{base}/new/2026-honda-accord-sport-{i}{n}aa11bb22cc"] = 10 + n
+            out[f"{base}/used/2022-ford-f-150-xlt-{i}{n}dd33ee44ff"] = 6 + n
+        out[f"{base}/service/schedule-service.htm"] = 4 + i
+    return out
+
+
+def one_line_delivery():
+    name = f"QATV - {ONE_ADVERTISER} - {ONE_SEGMENT} - PREM OTT/CTV - RFPID - 910111"
+    start, end = ONE_PERIOD
+    return ai.DeliveryExport(
+        source_name="synthetic", delivered_impressions=150000, vcr=0.985, frequency=6.25,
+        uniques=24000, booked_impressions=149000,
+        daily_delivery=[(date(2026, 11, 16 + i), 10000) for i in range(15)],
+        campaign_lines=[{"name": name, "segment": ONE_SEGMENT, "campaign_id": ONE_LINE,
+                         "geo": "ZIP LIST", "impressions": 150000, "households": 24000,
+                         "frequency": 6.25, "start": start, "end": date(2026, 12, 31),
+                         "vcr": 0.985}],
+        line_flights=[{"campaign_id": ONE_LINE, "name": name, "geo": "ZIP LIST", "start": start,
+                       "end": end, "impressions": 150000, "uniques": 24000, "frequency": 6.25}],
+        line_booked=[{"campaign_id": ONE_LINE, "geo": "ZIP LIST", "start": start, "end": end,
+                      "booked": 149000, "delivered": 150000}],
+        top_publishers=[("Channel A", 90000, None), ("Channel B", 60000, None)])
+
+
+def one_line_attribution():
+    return ai.AttributionExport(
+        source_name="synthetic", client_name=ONE_ADVERTISER, rfpid="RFPID-910111",
+        delivered_impressions=150000, attributed_impressions=4500, attributed_rate=0.03,
+        attributed_unique_visitors=640,
+        # The attribution export spells the stacked audience without the space.
+        by_audience=[_row(ONE_SEGMENT.replace(", ", ","), 150000, 4500)],
+        by_url=one_line_pages(),
+        by_advertiser=[{"client": ONE_ADVERTISER, "pixel": f"QATV - {ONE_ADVERTISER} Pixels",
+                        "delivered": 4500, "attributed": 4500, "visitors": 640},
+                       {"client": ONE_ADVERTISER, "pixel": "", "delivered": 145500,
+                        "attributed": 0, "visitors": 0}],
+        rfpid_breakdown=[{"rfpid": "RFPID-910111", "delivered_impressions": 150000,
+                          "attributed_impressions": 4500, "attributed_rate": 0.03,
+                          "conversion_impressions": 0, "conversion_rate": 0.0}],
+        month_rates=[(date(2026, 11, 1), 0.03)], flight_start=ONE_PERIOD[0],
+        flight_end=ONE_PERIOD[1])
+
+
+def analyst_rows():
+    """The Analyst's Full Analysis rows for the three dealers: a vehicle
+    listed under /new and /cpo on one site, the same vehicle on two sites, a
+    VIN, a row that joined three addresses and reads sold, and pages that
+    are not vehicles."""
+    def row(url, dealer, category, status, views=3, vin="N/A", kind="Used", name=""):
+        return {"Page Url": url, "Attributed Unique Visitors": str(views), "Category": category,
+                "Dealer": dealer, "Sold_Status": status, "Is Sold": str(status.startswith("SOLD")),
+                "Vehicle Name": name, "VIN": vin, "Type": kind}
+    honda, ford, work = (f"https://www.{s}" for s in ONE_SITES.values())
+    return [
+        row(f"{honda}/", "QA-TEST Honda", "Homepage", "N/A"),
+        row(f"{honda}/new/2026-honda-accord-sport-00aa11bb22cc", "QA-TEST Honda", "New VDP",
+            "SOLD (404 Error)", 9, kind="New"),
+        row(f"{honda}/cpo/2026-honda-accord-sport-00aa11bb22cc", "QA-TEST Honda", "Used VDP",
+            "SOLD (404 Error)", 2),
+        row(f"{honda}/used/2022-ford-f-150-xlt-00dd33ee44ff", "QA-TEST Honda", "Used VDP",
+            "Available", 5),
+        row(f"{ford}/used/2022-ford-f-150-xlt-00dd33ee44ff", "QA-TEST Ford", "Used VDP",
+            "SOLD (404 Error)", 4),
+        row(f"{ford}/new/2026-ford-f-150-lariat-10aa11bb22cc", "QA-TEST Ford", "New VDP",
+            "SOLD (Out of Stock Overlay)", 7, vin="1FTFW1E50NFA00001", kind="New"),
+        row(f"{ford}/new/2026-ford-f-150-xl-11aa11bb22cc%0Ahttps:/www.qatestford.test/used/"
+            f"2021-ford-escape-se-12aa11bb22cc%0Ahttps:/www.qatestford.test/used/"
+            f"2020-ford-edge-sel-13aa11bb22cc", "QA-TEST Ford", "New VDP", "SOLD (404 Error)", 1,
+            kind="New"),
+        row(f"{work}/work-truck/2026-ford-f-550-super-cab-drw-dump-truck-25655462",
+            "QA-TEST Ford Commercial", "New VDP", "Available", 6, vin="1FDUF5HT5TDA00002",
+            kind="New"),
+        row(f"{work}/service", "QA-TEST Ford Commercial", "Service", "N/A"),
+        row("https://www.qatestother.test/used/2020-kia-soul-99aa11bb22cc", "QA-TEST Other Dealer",
+            "Used VDP", "SOLD (404 Error)", 2),
+    ]

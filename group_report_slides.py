@@ -27,6 +27,7 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Emu, Pt
 
+import account_stores
 import assembly
 import group_report as gr
 import group_report_charts
@@ -269,19 +270,21 @@ def _band(slide, text, top=6.3, height=0.56, label=None, size=11):
 def _fill_cover(slide, group, report_title, attribution, delivery, extras):
     t = group.totals
     c = gs.counts(group)
-    overview = [f"{c['stores']} stores, {c['campaigns']} streaming TV campaigns",
+    overview = [(account_stores.line_words(group) if group.account
+                 else f"{c['stores']} stores, {c['campaigns']} streaming TV campaigns"),
                 gs.products_line(group),
                 f"{_fmt_int(t['impressions'])} streaming TV impressions delivered"]
-    middle = ["store comparison"] + (["ZIP map"] if extras.get("zip_map") else []) + (
+    middle = (["store comparison"] if extras.get("compare", True) else []) + (["ZIP map"] if extras.get("zip_map") else []) + (
         ["live sports"] if extras.get("sports") else []) + (["delivery"] if delivery else [])
-    in_report = ["Group summary and store scoreboard",
+    in_report = ["Campaign summary and store scorecard" if group.account
+                 else "Group summary and store scoreboard",
                  (gs._join(middle)[:1].upper() + gs._join(middle)[1:]),
                  "Takeaways and next steps", "A page for each store"]
     ra._fill_tokens(slide, {"CLIENT_NAME": group.name, "REPORT_TITLE": report_title,
                             "REPORT_PERIOD_LABEL": month_label(group),
                             "FLIGHT_LABEL": f"{c['stores']} stores"})
     marker = rws._by_text(slide, "CAMPAIGN RECAP")
-    rws._set_text(marker, "GROUP REPORT")
+    rws._set_text(marker, "CAMPAIGN REPORT" if group.account else "GROUP REPORT")
     rws._set_text(ra._shape_or_none(slide, "FlightTileLabel"), "Stores in this report")
     markets = group.markets
     if markets:
@@ -318,7 +321,7 @@ def _products_words(group):
 
 
 def _fill_summary(slide, group, delivery):
-    proto = _blank(slide, "Group Summary",
+    proto = _blank(slide, "Campaign Summary" if group.account else "Group Summary",
                    f"{month_label(group)}: {_products_words(group)} across "
                    f"{len(group.stores)} stores")
     _tiles(slide, gs.summary_tiles(group))
@@ -332,7 +335,8 @@ def _fill_summary(slide, group, delivery):
         _panel(slide, left, 3.25, 6.01, 0.55 + text_h + 0.12)
         _header(slide, head, left + 0.25, 3.42, 5.5)
         _lines(slide, left + 0.25, 3.80, 5.5, text_h, lines, size=size, space=space)
-    notes = ["Households are counted once across the group."]
+    notes = ["Households are counted once across the stores." if group.account
+             else "Households are counted once across the group."]
     if gs.vehicles(group):
         notes.append(gs.sold_footnote(group))
     _footnote(slide, " ".join(notes))
@@ -348,7 +352,8 @@ def _model_rows(rows, value_keys):
 
 def _fill_shoppers(slide, group):
     s = gs.shoppers(group)
-    proto = _blank(slide, "Group Summary: Shoppers and Vehicles",
+    proto = _blank(slide, ("Shoppers and Vehicles" if group.account
+                           else "Group Summary: Shoppers and Vehicles"),
                    f"What the campaign audience did on the {s['stores']} store sites, and what "
                    f"happened to the vehicles they viewed")
     v = s["vehicles"]
@@ -441,6 +446,84 @@ def _fill_scoreboard(slide, group, board, rows, page, pages, last):
         notes.append("Viewed vehicles sold: inventory the audience viewed that has since moved, "
                      "not sales credited to the campaign; a vehicle viewed at two stores is "
                      "counted at each.")
+    _footnote(slide, " ".join(notes))
+    _done(proto)
+    return warnings
+
+
+def account_scorecard(group):
+    """The Store Scorecard's rows for stores inside one account: each
+    store's site response (page views by type, most-viewed model, viewed
+    vehicles sold), largest site first, then the stores together. A store's
+    impressions and rate are its line's: shown per store only when the
+    stores are on different lines."""
+    rows = []
+    for row in gs.store_rows(group):
+        store = row["store"]
+        views = gs._category_views(group, store.sites)
+        top = gs.top_viewed_models(group, store.sites, limit=1)
+        rate = group.account["rates"].get(store.store_id) or {}
+        rows.append({**row, "page_views": sum(views.values()), "new_views": views.get("New VDP", 0),
+                     "used_views": views.get("Used VDP", 0),
+                     "service_views": views.get("Service", 0),
+                     "top_model": top[0]["model"] if top else "",
+                     "mark": {"shared": " *", "audience": " †"}.get(rate.get("basis"), "")})
+    rows.sort(key=lambda r: (-r["page_views"], r["name"]))
+    return rows
+
+
+def _fill_account_scorecard(slide, group, board):
+    one_line = account_stores.all_on_one_line(group)
+    rows = account_scorecard(group)
+    t = group.totals
+    subtitle = ("Each store's site, and what the campaign audience viewed on it" if one_line
+                else "Each store's campaign, the response to it and what shoppers viewed on "
+                     "its site")
+    proto = _blank(slide, "Store Scorecard", subtitle)
+    vehicles = bool(group.analyst)
+    headers = ["Store"] + ([] if one_line else ["Impressions", "Attributed rate"]) + [
+        "Site page views", "New vehicle page views", "Used vehicle page views",
+        "Service page views"] + (["Viewed vehicles sold", "% sold"] if vehicles else []) + [
+        "Most-viewed model"]
+    widths = [2.6] + ([] if one_line else [1.0, 0.95]) + [0.95, 1.05, 1.05, 0.95] + (
+        [1.15, 0.6] if vehicles else []) + [2.2]
+    table_rows = []
+    for r in rows:
+        row = [r["name"]]
+        if not one_line:
+            row += [_fmt_int(r["impressions"]), _fmt_pct(r["rate"]) + r["mark"]]
+        row += [_fmt_int(r["page_views"]), _fmt_int(r["new_views"]), _fmt_int(r["used_views"]),
+                _fmt_int(r["service_views"])]
+        if vehicles:
+            row += [_fmt_sold(r["vehicles"]), _fmt_pct(r["sold_pct"], 0)]
+        table_rows.append(row + [r["top_model"]])
+    figures = gs.vehicles(group)
+    total = [f"All {gs._number_word(len(rows))} stores" if len(rows) > 1 else "Total"]
+    if not one_line:
+        st = group.account["stores_total"]
+        total += [_fmt_int(st["impressions"]), _fmt_pct(st["rate"])]
+    total += [_fmt_int(sum(r[k] for r in rows)) for k in ("page_views", "new_views",
+                                                         "used_views", "service_views")]
+    if vehicles:
+        total += [_fmt_sold(figures), _fmt_pct(gs._sold_pct(figures), 0)]
+    table_rows.append(total + [""])
+    warnings = _table(slide, proto, "Scoreboard", 0.5, 2.08, 12.33, headers, table_rows, widths,
+                      bold_last=1, left_cols=(0, len(headers) - 1))
+    y = 2.08 + 0.3 * (len(table_rows) + 1) + 0.25
+    if one_line:
+        line = (f"{account_stores.line_words(group)}: {_fmt_int(t['impressions'])} impressions "
+                f"and a {_fmt_pct(t['rate'])} attributed rate for the stores together. The "
+                f"stores share the line, so the rate is reported once and not by store.")
+        _band(slide, line, top=y, height=0.6, label="Campaign")
+    notes = ["Page views count each household once per page."]
+    notes += [n.lstrip("*† ") if one_line else n for n in account_stores.rate_footnotes(group)
+              if not one_line]
+    if vehicles:
+        notes.append("Viewed vehicles sold: inventory the audience viewed that has since moved, "
+                     "not sales credited to the campaign; a vehicle viewed at two stores is "
+                     "counted at each.")
+        if figures and sum((r["vehicles"] or {}).get("viewed", 0) for r in rows) > figures["viewed"]:
+            notes.append("The stores together count each vehicle once.")
     _footnote(slide, " ".join(notes))
     _done(proto)
     return warnings
@@ -623,9 +706,19 @@ def _fill_store(slide, group, facts, takeaway, lead=gs.LEAD_HOUSEHOLDS):
     proto = _blank(slide, facts["name"], subtitle)
     v = facts["vehicles"]
     median = (f" (median {_fmt_pct(facts['median_rate'])})" if facts["median_rate"] else "")
-    tiles = [(_fmt_int(facts["impressions"]), "Impressions delivered"),
+    shared = ""
+    if group.account:
+        # A store inside one account: its line's impressions and rate, never
+        # set against a median. A line it shares is named as shared.
+        lead, median = gs.LEAD_PAGE_VIEWS, ""
+        shared = next((r for r in group.account["rates"].values()
+                       if r.get("basis") == "shared"), None) and next(
+            (", shared line" for s in group.stores if s.name == facts["name"]
+             and (group.account["rates"].get(s.store_id) or {}).get("basis") == "shared"), "")
+    tiles = [(_fmt_int(facts["impressions"]), f"Impressions{shared}" if shared
+              else "Impressions delivered"),
              gs.visits_tile(facts, lead),
-             (_fmt_pct(facts["rate"]), f"Attributed rate{median}")]
+             (_fmt_pct(facts["rate"]), f"Attributed rate{shared or median}")]
     if v:
         tiles.append((_fmt_sold(v), "Viewed vehicles sold"))
         if facts["new_used"]:
@@ -654,6 +747,9 @@ def _fill_store(slide, group, facts, takeaway, lead=gs.LEAD_HOUSEHOLDS):
     notes = []
     if facts["rate"] is None:
         notes.append("A dash: the store's site pixel is not connected to this campaign.")
+    if shared:
+        notes.append("The stores share one campaign line, so impressions and the attributed "
+                     "rate are the line's, for the stores together.")
     if v:
         notes.append(gs.sold_footnote(group, "the campaign audience viewed on the store's site"))
     if notes:
@@ -708,12 +804,16 @@ def _fill_takeaways(slide, group, delivery, whats_next):
 
 def delivery_narrative(group, delivery):
     c = gs.counts(group)
-    text = (f"{c['campaigns']} campaigns across {c['stores']} stores delivered "
+    who = (account_stores.line_words(group) if group.account
+           else f"{c['campaigns']} campaigns across {c['stores']} stores")
+    text = (f"{who} delivered "
             f"{_fmt_int(delivery.delivered_impressions)} streaming TV impressions at a "
             f"{delivery.vcr * 100:.1f}% completion rate")
     if c["booked"]:
         text += (f", {c['delivered_against_booked'] / c['booked'] * 100:.0f}% of the "
                  f"{_fmt_int(c['booked'])} booked for the period")
+    if group.account:
+        return text + "."
     return text + ". Households are counted for each store campaign that reached them."
 
 
@@ -756,8 +856,11 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     # Clones first, while the source slide is still unfilled.
     summary = clone(SUMMARY_KEY)
     shoppers = clone(SHOPPERS_KEY) if has_shoppers else None
+    if group.account:
+        pages = pages[:1]           # the scorecard is one table
     scoreboards = [clone(SCOREBOARD_KEY) for _ in pages]
-    compare = clone(COMPARE_KEY)
+    rates = {round(r["rate"], 6) for r in board["rows"] if r["rate"] is not None}
+    compare = clone(COMPARE_KEY) if not group.account or len(rates) >= 3 else None
     zip_slide = clone(ZIP_MAP_KEY) if zip_map else None
     sports_slide = clone(SPORTS_KEY) if sports else None
     store_slides = []
@@ -767,15 +870,20 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
             store_slides.append((row, clone(STORE_ZIP_KEY)))
     site_slide = clone(SITE_KEY) if site_facts else None
 
+    extras["compare"] = compare is not None
     _fill_cover(prs.slides[keys["report:recap"]], group, report_title or "Group Report",
                 attribution, delivery, extras)
     warnings += _fill_summary(summary, group, delivery)
     if shoppers is not None:
         warnings += _fill_shoppers(shoppers, group)
     for i, (slide, page_rows) in enumerate(zip(scoreboards, pages)):
+        if group.account:
+            warnings += _fill_account_scorecard(slide, group, board)
+            continue
         warnings += _fill_scoreboard(slide, group, board, page_rows, i + 1, len(pages),
                                      i == len(pages) - 1)
-    warnings += _fill_compare(compare, group, board)
+    if compare is not None:
+        warnings += _fill_compare(compare, group, board)
     if zip_slide is not None:
         warnings += _fill_zip_map(zip_slide, group, zip_map)
     if sports_slide is not None:
@@ -785,7 +893,8 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
         recap = prs.slides[keys["report:delivery_recap"]]
         warnings += ra._fill_delivery_recap(recap, delivery,
                                             narrative_override=delivery_narrative(group, delivery))
-        _relabel_delivery(recap)
+        if not group.account:
+            _relabel_delivery(recap)
     else:
         keep.discard("report:delivery_recap")
     _fill_takeaways(prs.slides[keys["report:takeaways"]], group, delivery, whats_next)

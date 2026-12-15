@@ -1,0 +1,299 @@
+"""The "stores inside one account" section of the Attribution reports page.
+
+One advertiser under one pixel whose stores are campaign lines (or several
+stores on one line): suggested when the export has one client, a line on air
+and two or more sites. Behind the group-reports flag. The rep names the
+stores and their sites in one table; everything else is optional. The deck
+is the group deck, drawn from account_stores.build_account.
+"""
+import hashlib
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+import account_stores
+import analyst_csv_import
+import analyst_scan
+import app_shell
+import db
+import group_report as gr
+import group_report_page
+import group_report_slides
+import group_roster_import
+import group_story as gs
+import group_takeaways
+
+PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def _stores_frame(group, lines):
+    rows = [{"Store": s.name, "Sites": ", ".join(s.sites),
+             "Campaign IDs": ", ".join(group.account["store_lines"].get(s.store_id, [])),
+             "_id": s.store_id} for s in group.stores]
+    return pd.DataFrame(rows, columns=["Store", "Sites", "Campaign IDs", "_id"])
+
+
+def _line_caption(lines):
+    parts = [f"{cid} ({', '.join(line.segments) or 'no audience'}, {line.impressions:,} "
+             f"impressions)" for cid, line in lines.items()]
+    return "Campaign lines in the delivery export: " + "; ".join(parts) + "."
+
+
+def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mode_upload,
+           signature, call_json=None, number_check=None, **_unused):
+    """Render the section. Returns True when it owns the rest of the page
+    (the caller stops), False when the normal report carries on."""
+    if not group_report_page.group_reports_enabled() or attribution is None or delivery is None:
+        return False
+    if not account_stores.looks_like_account(attribution, delivery):
+        return False
+    sig = signature[:12]
+    lines = account_stores.delivery_lines(delivery)
+    sites, _pages = gr._sites(attribution)
+    st.divider()
+    on = st.checkbox(
+        "Report each store separately", value=account_stores.several_lines(delivery),
+        key=f"account_mode_{sig}",
+        help="For one advertiser whose stores share this account: a store scorecard and a page "
+             "for each store. Untick it for the usual single-advertiser report.")
+    st.caption(f"This export covers one advertiser with {len(lines)} campaign "
+               f"line{'s' if len(lines) != 1 else ''} and {len(sites)} sites.")
+    if not on:
+        return False
+
+    st.subheader("Stores in one account")
+    saved, _saved_warning = db.fetch_group_profiles()
+    existing = gr.match_profile(saved, gr.upload_signals(attribution, delivery, ott))
+    if existing and existing.get("kind") != account_stores.PROFILE_KIND:
+        existing = None
+
+    roster_upload = st.file_uploader(
+        "Store roster (optional)", type=["xlsx"], key=f"account_roster_{sig}",
+        help="A workbook with a Store column and a Campaign ID column and, if it has it, each "
+             "store's homepage. It pre-fills the stores below. The report never needs it.")
+    injected = test_mode_upload("account_roster_upload_path")
+    if injected is not None:
+        roster_upload = injected
+    roster = None
+    if roster_upload is not None:
+        target, _sig = save_upload(roster_upload)
+        roster, note = group_roster_import.parse_roster(str(target))
+        if note:
+            st.warning(note)
+
+    proposed = account_stores.build_account(attribution, delivery, ott, profile=existing,
+                                            roster=roster)
+    name_col, title_col = st.columns(2)
+    with name_col:
+        name = st.text_input("Account name", value=proposed.name, key=f"account_name_{sig}")
+    period_end = proposed.period[1] or attribution.flight_end
+    with title_col:
+        report_title = st.text_input(
+            "Report title", key=f"account_title_{sig}",
+            value=f"{period_end.strftime('%B %Y')} Report" if period_end else "Report")
+
+    open_items = len(proposed.questions) + len(proposed.unassigned_sites)
+    with st.expander("Stores and sites" + (f": {open_items} to check" if open_items else ""),
+                     expanded=bool(open_items)):
+        st.caption("One row per store: its name, its website and the campaign line it runs on. "
+                   "Add a row for a store that shares a line with another store.")
+        st.caption(_line_caption(lines))
+        if proposed.unassigned_sites:
+            st.caption("Sites with no store yet: " + ", ".join(
+                f"{d} ({sites.get(d, 0):,} page views)" for d in proposed.unassigned_sites) + ".")
+        edited = st.data_editor(
+            _stores_frame(proposed, lines), key=f"account_stores_{sig}", hide_index=True,
+            use_container_width=True, num_rows="dynamic",
+            column_config={
+                "_id": None,
+                "Store": st.column_config.TextColumn(width="medium"),
+                "Sites": st.column_config.TextColumn(
+                    width="large", help="The store's website(s), separated by commas."),
+                "Campaign IDs": st.column_config.TextColumn(
+                    help="The line(s) this store runs on. Leave blank when the account has one "
+                         "line.")})
+        working = account_stores.apply_store_table(proposed.profile, edited.to_dict("records"),
+                                                   name)
+        if st.button("Save these stores for next time", key=f"account_save_{sig}"):
+            ok, error = db.save_group_profile(gr.confirm_profile(working),
+                                              updated_by=st.session_state.get("user_name"))
+            if ok:
+                st.success("Saved. Later reports for this account start from these stores.")
+            else:
+                st.warning("The stores couldn't be saved, so this report uses them but the next "
+                           "one starts from the exports again.")
+                print(f"[account_report] save_group_profile failed: {error}")
+
+    group = account_stores.build_account(attribution, delivery, ott, profile=working)
+    names = {s.store_id: s.name for s in group.stores}
+
+    # Sold vehicles: the Auto-Sales Analyst's Full Analysis file, counted by
+    # the report's own rules.
+    st.divider()
+    st.subheader("Sold vehicles")
+    offered, reason = analyst_scan.scan_availability(group.period[0], group.period[1])
+    analyst_upload = st.file_uploader(
+        "Auto-Sales Analyst file (optional)", type=["csv"], key=f"account_analyst_{sig}",
+        help="The Analyst's Full Analysis CSV for these sites. Its rows are matched to the "
+             "stores by the file's Dealer column.")
+    injected = test_mode_upload("account_analyst_upload_path")
+    if injected is not None:
+        analyst_upload = injected
+    if analyst_upload is None and not offered:
+        st.caption(reason)
+    if analyst_upload is not None:
+        target, _sig = save_upload(analyst_upload)
+        try:
+            parsed = analyst_csv_import.parse_full_analysis(str(target))
+        except analyst_csv_import.AnalystCsvError as exc:
+            st.warning(str(exc))
+            parsed = None
+        if parsed:
+            chosen = {}
+            matched, loose = analyst_csv_import.match_dealers(parsed["dealers"], names)
+            with st.expander("Dealers in the Analyst file" + (
+                    f": {len(loose)} to assign" if loose else ""), expanded=bool(loose)):
+                options = [""] + list(names)
+                for dealer in parsed["dealers"]:
+                    default = matched.get(dealer, "")
+                    pick = st.selectbox(
+                        dealer, options, index=options.index(default),
+                        format_func=lambda sid: names.get(sid, "Not in this report"),
+                        key=f"account_dealer_{sig}_{dealer}")
+                    if pick:
+                        chosen[dealer] = pick
+            view = analyst_scan.vehicle_view(
+                parsed["pages"],
+                {analyst_csv_import.site_key(d): sid for d, sid in chosen.items()})
+            run_on = st.date_input("Date the Analyst file was run", value=analyst_scan.today(),
+                                   key=f"account_analyst_date_{sig}")
+            gr.attach_vehicles(group, view, run_on)
+            g = view["group"]
+            st.markdown(f"Of the {g['viewed']:,} vehicles viewed on store sites (each vehicle "
+                        f"counted once), {g['sold']:,} have since sold.")
+            st.dataframe(pd.DataFrame([
+                {"Store": names.get(sid, sid), "Viewed": f["viewed"], "Sold": f["sold"],
+                 "New viewed": f["new_viewed"], "New sold": f["new_sold"],
+                 "Used viewed": f["used_viewed"], "Used sold": f["used_sold"]}
+                for sid, f in view["stores"].items()]), hide_index=True,
+                use_container_width=True)
+            extra = view["store_sum"]["viewed"] - g["viewed"]
+            notes = []
+            if extra > 0:
+                notes.append(f"Store rows add up to {extra:,} more than the first line: a "
+                             f"vehicle viewed on two stores' sites is counted at each.")
+            if parsed["joined"]:
+                notes.append(f"{parsed['joined']} row{'s' if parsed['joined'] != 1 else ''} in "
+                             f"the file joined several addresses; each was split and none is "
+                             f"counted as sold.")
+            if notes:
+                st.caption(" ".join(notes))
+            for dealer in parsed["dealers"]:
+                if dealer not in chosen:
+                    group.checks.append({
+                        "kind": "dealer_no_store", "subject": dealer,
+                        "text": f"The Analyst file's dealer \"{dealer}\" is not matched to a "
+                                f"store, so its vehicles are not counted."})
+
+    st.markdown(f"**{account_stores.line_words(group)}.** "
+                f"{group.totals['impressions']:,} impressions, "
+                f"{group.totals['rate']:.2%} attributed rate.")
+    with st.expander(f"Review before sending ({len(group.checks)})", expanded=bool(group.checks)):
+        if not group.checks:
+            st.caption("Nothing to review.")
+        for check in group.checks:
+            st.markdown(app_shell.md_dollars(f"- {check['text']}"))
+
+    month_col, _spacer = st.columns([1, 2])
+    with month_col:
+        first = min((line.start for line in lines.values() if line.start), default=None)
+        default_month = (max(1, (period_end.year - first.year) * 12 + period_end.month
+                             - first.month + 1) if first and period_end else 1)
+        campaign_month = st.number_input("Month of the campaign", min_value=1, step=1,
+                                         value=default_month, key=f"account_month_{sig}")
+    whats_next = st.text_area("Next steps (optional)", key=f"account_next_{sig}", height=90,
+                              help="One line per next step. Left blank, the deck closes on the "
+                                   "takeaways and any standing lines.")
+
+    facts_by_store = group_report_slides.store_facts_for(group)
+    take_key = f"account_takeaways_{sig}"
+    stamp = hashlib.sha1(json.dumps(
+        {sid: group_takeaways.payload(f) for sid, f in facts_by_store.items()},
+        sort_keys=True, default=str).encode()).hexdigest()
+    live = call_json is not None and (
+        not app_shell.test_mode_active()
+        or os.environ.get(group_report_page.TAKEAWAYS_LIVE_ENV) == "1")
+
+    def draft_now():
+        texts, rejected, error = group_takeaways.draft(
+            group.name, group_report_slides.month_label(group), facts_by_store,
+            call_json=call_json if live else None, number_check=number_check)
+        for sid, why in rejected.items():
+            print(f"[account_report] takeaway for {names.get(sid)} set aside: {'; '.join(why)}")
+        if error:
+            print(f"[account_report] takeaway draft failed: {error}")
+        st.session_state[take_key] = {"stamp": stamp, "texts": texts}
+        return texts
+
+    stored = st.session_state.get(take_key)
+    current = stored["texts"] if stored and stored.get("stamp") == stamp else None
+    with st.expander("Store takeaways (optional)", expanded=False):
+        st.caption("One or two sentences close each store's page. They are written when you "
+                   "generate the report; write them now to read or edit them first.")
+        if st.button("Write the store takeaways" if current is None else "Write them again",
+                     key=f"account_take_go_{sig}"):
+            draft_now()
+            st.rerun()
+        if current is not None:
+            columns = st.columns(2)
+            edits = {}
+            for i, sid in enumerate(facts_by_store):
+                edits[sid] = columns[i % 2].text_area(
+                    names[sid], value=current.get(sid, ""), height=110,
+                    key=f"account_take_edit_{sig}_{stamp[:8]}_{sid}")
+            current = {sid: str(text or "").strip() for sid, text in edits.items()}
+
+    state_key = "account_generated"
+    if st.button("Generate report", type="primary", key=f"account_generate_{sig}"):
+        template_path, template_warning = template_path_fn()
+        if template_warning:
+            print(f"[account_report] {template_warning}")
+        if not template_path:
+            st.error("The report template isn't available right now. Try again in a moment.")
+        else:
+            safe = "".join(ch if ch.isalnum() else "_" for ch in (group.name or "account"))[:40]
+            out_path = Path(db.scratch_dir("group_reports")) / (
+                f"{safe}_report_{datetime.now():%Y%m%d_%H%M%S}.pptx")
+            try:
+                takeaways = current if current is not None else draft_now()
+                next_lines = gs.whats_next((whats_next or "").splitlines(), polk_planned=False,
+                                           campaign_month=int(campaign_month))
+                if account_stores.all_on_one_line(group):
+                    # Stores on one line share one ZIP list: no per-store tiers ahead.
+                    next_lines = [line for line in next_lines if line != gs.ZIP_TIER_NEXT]
+                warnings = group_report_slides.build_group_deck(
+                    template_path, group, attribution, delivery, str(out_path),
+                    report_title=report_title,
+                    whats_next=next_lines,
+                    takeaways={sid: text for sid, text in takeaways.items() if text},
+                    extras={"sports": None}, lead_with=gs.LEAD_PAGE_VIEWS)
+            except Exception as exc:                                      # noqa: BLE001
+                st.error("The report couldn't be built. Use \"Report an issue\" so it can be "
+                         "looked at.")
+                st.session_state["last_group_report_failure"] = repr(exc)
+                print(f"[account_report] build failed: {exc!r}")
+            else:
+                for warning in warnings:
+                    print(f"[account_report] {warning}")
+                st.session_state[state_key] = {"path": str(out_path), "signature": signature}
+    generated = st.session_state.get(state_key)
+    if generated and generated.get("signature") == signature and Path(generated["path"]).exists():
+        with open(generated["path"], "rb") as handle:
+            st.download_button("⬇ Download report .pptx", data=handle.read(),
+                               file_name=Path(generated["path"]).name, mime=PPTX_MIME,
+                               key="account_download")
+    return True

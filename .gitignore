@@ -159,3 +159,9 @@ tests/fixtures/wrap_bank/
 # Group report fixtures: a real grouped advertiser's attribution, delivery and
 # Audience Marketplace exports plus a roster workbook (2026-12). Local only.
 tests/fixtures/group_report/
+
+# Stores-inside-one-account report fixtures: real accounts' exports, contract,
+# Polk files, modeling workbook and Analyst file (2026-12). Local only; CI uses
+# tests/account_stores_fixture.py.
+tests/fixtures/account_stores/
+tests/fixtures/account_shared_line/
