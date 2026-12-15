@@ -307,6 +307,76 @@ def observed_by_month(attribution, delivery):
             if month in delivered and rate is not None}
 
 
+def monthly_series(attribution, delivery, modeled=None, period=(None, None)):
+    """Every calendar month of the period, on air or not:
+    [{"month","impressions","attributed","rate","modeled","on_air"}]. A
+    modeled month's attributed figure is its central value; an off-air month
+    has no rate (the chart shows the gap)."""
+    delivered = {}
+    for day, n in getattr(delivery, "daily_delivery", None) or []:
+        day = gr._as_date(day)
+        if day:
+            key = date(day.year, day.month, 1)
+            delivered[key] = delivered.get(key, 0) + int(n or 0)
+    rates = dict(getattr(attribution, "month_rates", None) or [])
+    keys = sorted(set(delivered) | set(rates))
+    start = period[0] or (keys[0] if keys else None)
+    end = period[1] or (keys[-1] if keys else None)
+    if not (start and end):
+        return []
+    out, month = [], date(start.year, start.month, 1)
+    while month <= end:
+        shown = delivered.get(month, 0)
+        row = (modeled or {}).get(month)
+        attributed = None
+        if shown and row is not None:
+            attributed = float(row.attributed_modeled)
+        elif shown and rates.get(month) is not None:
+            attributed = rates[month] * shown
+        out.append({"month": month, "impressions": shown, "attributed": attributed,
+                    "rate": attributed / shown if shown and attributed is not None else None,
+                    "modeled": bool(shown and row is not None), "on_air": bool(shown)})
+        month = date(month.year + month.month // 12, month.month % 12 + 1, 1)
+    return out
+
+
+def span_rate(months, first, last):
+    """The attributed rate over the months from `first` to `last` (first
+    days of months), or None when none of them has a rate."""
+    rows = [m for m in months if first <= m["month"] <= last and m["rate"] is not None]
+    shown = sum(m["impressions"] for m in rows)
+    return sum(m["attributed"] for m in rows) / shown if shown else None
+
+
+MOMENTUM_LATE_MONTHS = 3
+MOMENTUM_MIN_RUN = 4
+
+
+def momentum(months):
+    """The latest unbroken run on air, split into its last three months and
+    the months before them: {"early": (first, last, rate), "late": (...),
+    "strongest": the late months are the campaign's three best}. None when
+    the run is shorter than four months."""
+    run = []
+    for m in months:
+        if m["rate"] is None:
+            run = []
+        else:
+            run.append(m)
+    if len(run) < MOMENTUM_MIN_RUN:
+        return None
+    early, late = run[:-MOMENTUM_LATE_MONTHS], run[-MOMENTUM_LATE_MONTHS:]
+    best = sorted((m for m in months if m["rate"] is not None), key=lambda m: -m["rate"])
+    return {
+        "early": (early[0]["month"], early[-1]["month"],
+                  span_rate(months, early[0]["month"], early[-1]["month"])),
+        "late": (late[0]["month"], late[-1]["month"],
+                 span_rate(months, late[0]["month"], late[-1]["month"])),
+        "strongest": ({m["month"] for m in best[:MOMENTUM_LATE_MONTHS]}
+                      == {m["month"] for m in late}),
+    }
+
+
 def period_lift(modeled, observed, start=None, end=None):
     """The lift of a period: its months' observed attributed impressions,
     with the modeled months' central values in place, over the observed."""
@@ -400,7 +470,8 @@ def build_account(attribution, delivery, ott=None, profile=None, roster=None, mo
     account = {"advertiser": advertiser, "lines": lines, "store_lines": {}, "rates": {},
                "households_month": {}, "frequency": {}, "lift": whole,
                "modeled_months": am.modeled_months_in(modeled, period[0], period[1]),
-               "other_lines": [cid for cid in lines if cid not in store_of_line]}
+               "other_lines": [cid for cid in lines if cid not in store_of_line],
+               "months": monthly_series(attribution, delivery, modeled, period)}
     for record in profile["stores"]:
         ids = [cid for cid in record["campaign_ids"] if cid in lines]
         store = gr.Store(store_id=record["id"], name=record.get("name") or "",

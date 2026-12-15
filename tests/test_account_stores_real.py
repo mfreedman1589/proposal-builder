@@ -195,6 +195,20 @@ def main():
           views == {"2170088": 19856, "2170087": 22940, "2170091": 16760, "2170089": 7634}
           and g.totals["store_site_visits"] == 67190 and len(g.unassigned_sites) == 1, views)
 
+    months = a["months"]
+    mo = acc.momentum(months)
+    check("eleven months with February to April off air; June and July modeled",
+          len(months) == 11 and [m["month"].month for m in months if not m["on_air"]] == [2, 3, 4]
+          and [m["month"].month for m in months if m["modeled"]] == [6, 7])
+    check("momentum: 6.01% May to August against 8.82% September to November, the three "
+          "strongest months",
+          f"{mo['early'][2]:.2%}" == "6.01%" and f"{mo['late'][2]:.2%}" == "8.82%"
+          and (mo["early"][0].month, mo["early"][1].month, mo["late"][0].month,
+               mo["late"][1].month) == (5, 8, 9, 11) and mo["strongest"], mo)
+    import analyst_scan as scan
+    check("no sold-vehicle scan is offered for this campaign-to-date period",
+          scan.scan_availability(*g.period, on=date(2026, 12, 15))[0] is False)
+
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:

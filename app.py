@@ -22720,9 +22720,14 @@ def _render_attribution_report_builder():
             _scan_end = date.fromisoformat(str(attribution_dict.get("flight_end"))[:10])
         except ValueError:
             _scan_end = None
+        try:
+            _scan_start = date.fromisoformat(str(attribution_dict.get("flight_start"))[:10])
+        except ValueError:
+            _scan_start = None
         analyst_dict = analyst_scan_page.render(
             getattr(_cached_parse_attribution(_attr_main_path()), "by_url", None), _scan_end,
-            report_id=str(attribution_dict.get("client") or "Report"))
+            report_id=str(attribution_dict.get("client") or "Report"),
+            period_start=_scan_start)
         analyst_from_scan = bool(analyst_dict)
     if analyst_dict and analyst_from_scan and analyst_import.unusable_reason(analyst_dict):
         analyst_dict = None      # every site blocked the scan; the panel says so

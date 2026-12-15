@@ -297,7 +297,8 @@ def _group_table(view, group, result):
         st.caption(" ".join(notes))
 
 
-def render(by_url, period_end, *, uploaded=None, report_id="Report", group=None):
+def render(by_url, period_end, *, uploaded=None, report_id="Report", group=None,
+           period_start=None):
     """Render the panel and return the scan's parsed facts (the dict an
     uploaded Analyst file parses to), or None when there is no finished
     scan or an uploaded file is in use.
@@ -332,6 +333,17 @@ def render(by_url, period_end, *, uploaded=None, report_id="Report", group=None)
     status = (state or {}).get("status")
     result = (state or {}).get("result") or None
     pages, sites = scan.scan_size(rows)
+
+    # No scan for a campaign-to-date report or a period that ended more than
+    # 30 days ago: no button, one line saying why. A scan that finished while
+    # the period was current is still shown.
+    offered, reason = scan.scan_availability(period_start, period_end)
+    if not offered and (period_start and (period_end - period_start).days
+                        > scan.SCAN_MAX_PERIOD_DAYS or status not in ("done", "running")):
+        st.divider()
+        st.subheader("Sold vehicles")
+        st.caption(reason)
+        return None
 
     st.divider()
     st.subheader("Sold vehicles")

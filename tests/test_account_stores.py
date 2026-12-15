@@ -197,10 +197,59 @@ def check_roster_and_profile():
           listed.account["store_lines"])
 
 
+def check_period():
+    print()
+    print("== Campaign to date: months, the off-air gap, no scan ==")
+    import analyst_scan as scan
+    import group_report_charts as charts
+    from pptx.util import Inches
+    g = acc.build_account(fx.attribution(), fx.delivery(), modeled=fx.modeled())
+    months = g.account["months"]
+    check("every calendar month of the period is there, on air or not",
+          [m["month"].month for m in months] == list(range(1, 10))
+          and [m["on_air"] for m in months] == [True, False, False, False] + [True] * 5,
+          [(m["month"].month, m["on_air"]) for m in months])
+    check("a month off air has no rate (a gap, never a zero)",
+          all(m["rate"] is None and m["impressions"] == 0 for m in months[1:4]))
+    check("a modeled month's rate is its central value over its impressions",
+          months[5]["modeled"] and near(months[5]["rate"], 32400 / 480000)
+          and months[6]["modeled"] and near(months[6]["rate"], 28800 / 480000)
+          and not months[4]["modeled"] and near(months[4]["rate"], 0.07))
+    check("the months add up to the modeled total",
+          near(sum(m["attributed"] or 0 for m in months), 165700, 1e-3))
+    check("a span's rate is over its own months",
+          near(acc.span_rate(months, date(2026, 5, 1), date(2026, 6, 1)), 45000 / 660000)
+          and acc.span_rate(months, date(2026, 2, 1), date(2026, 4, 1)) is None)
+    mo = acc.momentum(months)
+    check("momentum sets the run's last three months against the months before them",
+          mo["early"][:2] == (date(2026, 5, 1), date(2026, 6, 1))
+          and near(mo["early"][2], 45000 / 660000)
+          and mo["late"][:2] == (date(2026, 7, 1), date(2026, 9, 1))
+          and near(mo["late"][2], 115200 / 1440000) and mo["strongest"] is False, mo)
+    check("a run shorter than four months has no momentum split",
+          acc.momentum(months[:7]) is None)
+    png = charts.render_month_bars(months, Inches(7.4), Inches(3.2))
+    check("the monthly chart is drawn, and not for a single month",
+          png is not None and charts.render_month_bars(months[:1], Inches(7), Inches(3)) is None)
+    start, end = g.period
+    check("no sold-vehicle scan for a campaign-to-date report, with one line saying why",
+          scan.scan_availability(start, end, on=date(2026, 10, 5))[0] is False
+          and "campaign-to-date" in scan.scan_availability(start, end, on=date(2026, 10, 5))[1])
+    month = (date(2026, 9, 1), date(2026, 9, 30))
+    check("one month's report is offered the scan for 30 days after the period ends",
+          scan.scan_availability(*month, on=date(2026, 10, 30)) == (True, "")
+          and scan.scan_availability(*month, on=date(2026, 10, 31))[0] is False
+          and "30 days" in scan.scan_availability(*month, on=date(2026, 10, 31))[1])
+    check("a month that starts a few days early is still one month's report",
+          scan.scan_availability(date(2026, 8, 28), date(2026, 9, 30),
+                                 on=date(2026, 10, 5))[0] is True)
+
+
 def main():
     check_lines()
     check_build()
     check_roster_and_profile()
+    check_period()
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:

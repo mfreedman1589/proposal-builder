@@ -262,7 +262,7 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
     period_end = group.period[1] or attribution.flight_end
     scanned = analyst_scan_page.render(
         getattr(attribution, "by_url", None), period_end, uploaded=analyst,
-        report_id=group.name or "Group report",
+        report_id=group.name or "Group report", period_start=group.period[0],
         group={"store_sites": {d: s.store_id for s in group.stores for d in s.sites},
                "group_sites": list(group.group_sites),
                "names": {s.store_id: s.name for s in group.stores}})

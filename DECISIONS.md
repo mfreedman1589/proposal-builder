@@ -1194,3 +1194,11 @@ Commit 2 of 9. `account_stores.build_account` returns a `Group` (so the group de
 - **A store's rate is its audience's row on the attribution export**, with a `basis`: "line" (alone on its audience), "shared" (two stores on one audience line: the rate is shown for both with a footnote, and the directional rate from ZIP codes only one of them runs in goes in that footnote, never a column), "audience" (a non-store line also ran on it: the audience's rate with a footnote, unless a store-line-dates export is uploaded), "own" (the store's own export, used instead).
 - **Modeled months are applied once, here.** The export's own attributed figure for a modeled month is its monthly rate times that month's delivered impressions (`observed_by_month`; the attribution parser now keeps the rate-only monthly tab as `month_rates`). A rate that can't be split by month is scaled by the lift of the period its lines cover.
 - **Households reached per month** is the average over a line's FULL months, to the nearest hundred: the part month a line launched in would pull it down.
+
+### Stores inside one account: the campaign-to-date period (2026-12-15, Matt)
+
+Commit 3 of 9.
+
+- **A campaign-to-date period can have months off air, and the chart shows the gap.** `account_stores.monthly_series` has a row for every calendar month of the period; a month off air has no rate (never 0%) and the monthly chart (`group_report_charts.render_month_bars`) brackets the run of such months as "Off air". A modeled month is drawn lighter; the one footnote says which months are modeled.
+- **Momentum** sets the latest unbroken run's last three months against the months before them, and says "the three strongest months" only when they are.
+- **No sold-vehicle scan for a campaign-to-date report, or for any period that ended more than 30 days ago** (`analyst_scan.scan_availability`). The scan reads each site as it is on the day it runs, so its "have since sold" figure means something only close to one month's period. The button is not shown and one line says why. A period longer than 45 days is not one month's report (a month that starts a few days early still is). A scan that finished while its period was current is still shown. This applies to single reports and group reports too.

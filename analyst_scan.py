@@ -543,6 +543,37 @@ def _is_vin(value):
     return bool(_VIN_RE.match(str(value or "").upper()))
 
 
+SCAN_MAX_PERIOD_DAYS = 45      # longer than this is not one month's report
+SCAN_MAX_AGE_DAYS = 30         # days since the period ended
+
+
+def today():
+    """Today; `PROPOSAL_BUILDER_TODAY` (YYYY-MM-DD, OS environment only)
+    pins it for the tests, as app.today does."""
+    import os
+    pinned = os.environ.get("PROPOSAL_BUILDER_TODAY")
+    try:
+        return datetime.strptime(pinned, "%Y-%m-%d").date() if pinned else datetime.now().date()
+    except ValueError:
+        return datetime.now().date()
+
+
+def scan_availability(period_start, period_end, on=None):
+    """(offered, reason). The scan reads each site as it is on the day it
+    runs, so it is offered only for one month's report whose period ended
+    within the last 30 days: never for a campaign-to-date report, and never
+    for an older period. `reason` is one plain line for the rep, "" when the
+    scan is offered."""
+    on = on or today()
+    if period_start and period_end and (period_end - period_start).days > SCAN_MAX_PERIOD_DAYS:
+        return False, ("No sold-vehicle scan for a campaign-to-date report: the scan reads each "
+                       "site as it is today, so it only fits one month.")
+    if period_end and (on - period_end).days > SCAN_MAX_AGE_DAYS:
+        return False, ("No sold-vehicle scan for this period: it ended more than 30 days ago, "
+                       "and the scan reads each site as it is today.")
+    return True, ""
+
+
 def _page_state(status):
     text = str(status or "")
     return "S" if text.startswith("SOLD") else "A" if text.startswith("Available") else "E"

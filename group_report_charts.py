@@ -61,3 +61,52 @@ def render_store_bars(labels, values, median, width_emu, height_emu, value_label
         draw.text((x + 6, header_h / 2), f"Median {median * 100:.2f}%", font=font, fill=_GREY,
                   anchor="lm")
     return rc._png(img), shortened
+
+
+def render_month_bars(months, width_emu, height_emu):
+    """The attributed rate for every month of a campaign-to-date period, one
+    bar per month with its rate above it. A month off air has no bar: the
+    run of such months is bracketed and labelled "Off air", so the gap reads
+    as a gap and never as a zero. A modeled month is drawn lighter. `months`
+    is account_stores.monthly_series. Returns the png, or None with fewer
+    than two months on air."""
+    on_air = [m for m in months if m["rate"] is not None]
+    if len(on_air) < 2:
+        return None
+    width_px, height_px = rc.region_pixels(width_emu, height_emu)
+    img = Image.new("RGBA", (width_px, height_px), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    n = len(months)
+    slot = width_px / n
+    font = rc._font(max(13, min(26, int(slot * 0.26))))
+    small = rc._font(max(12, min(22, int(slot * 0.22))))
+    top, bottom = int(height_px * 0.12), int(height_px * 0.84)
+    peak = max(m["rate"] for m in on_air) or 1
+    years = {m["month"].year for m in months}
+    for i, m in enumerate(months):
+        x0, x1 = slot * i + slot * 0.16, slot * (i + 1) - slot * 0.16
+        label = m["month"].strftime("%b") + (f" '{m['month']:%y}" if len(years) > 1 else "")
+        draw.text(((x0 + x1) / 2, bottom + 8), label, font=small,
+                  fill=_NAVY if m["rate"] is not None else _GREY, anchor="ma")
+        if m["rate"] is None:
+            continue
+        y = bottom - (bottom - top) * m["rate"] / peak
+        draw.rectangle([x0, y, x1, bottom], fill=_LAVENDER if m["modeled"] else _NAVY)
+        draw.text(((x0 + x1) / 2, y - 6), f"{m['rate'] * 100:.1f}%", font=font, fill=_NAVY,
+                  anchor="mb")
+    draw.line([(0, bottom), (width_px, bottom)], fill=_GREY, width=2)
+    # Each run of months off air: a dashed bracket with one label.
+    i = 0
+    while i < n:
+        if months[i]["rate"] is not None:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and months[j + 1]["rate"] is None:
+            j += 1
+        x0, x1 = slot * i + slot * 0.2, slot * (j + 1) - slot * 0.2
+        y = bottom - (bottom - top) * 0.22
+        rc._dashed_line(draw, (x0, y), (x1, y), _GREY, width=2)
+        draw.text(((x0 + x1) / 2, y - 6), "Off air", font=small, fill=_GREY, anchor="mb")
+        i = j + 1
+    return rc._png(img)
