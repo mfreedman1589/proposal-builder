@@ -104,6 +104,40 @@ def check_page_rules():
           and scan.scan_key(fx.by_url(), fx.MONTH) != scan.scan_key(fx.by_url(), (2026, 12)))
 
 
+def check_listing_id_vehicles():
+    """A page with no VIN is keyed on its listing ID (the engine's rule), so
+    one car is one vehicle across /used and /cpo and across sister stores."""
+    print("\nListing-ID vehicles")
+    one, two = "qa-test-one.test", "qa-test-two.test"
+    vin = "1HGTESTVH00000001"
+    urls = [f"https://www.{one}/used/2023-make-model-0a1b2c3d4e5f",
+            f"https://www.{one}/cpo/2023-make-model-0a1b2c3d4e5f",
+            f"https://www.{two}/used/2023-make-model-0a1b2c3d4e5f",
+            f"https://www.{two}/used/2022-make-model-bbbbbbbbbbbb",
+            f"https://www.{two}/inventory/used-2022-make-model/123/",
+            f"https://www.{one}/used/make-model-cccccccccccc",
+            f"https://www.{one}/new/2025-make-model-dddddddddddd"]
+    statuses = ["SOLD (404 Error)"] * 6 + ["Available"]
+    pages = scan.vehicle_pages(urls, [5, 2, 3, 1, 1, 1, 4], statuses, [""] * 6 + [vin])
+    keys = [p[1] for p in pages]
+    check("a listing-ID page with no VIN is keyed on its listing ID",
+          keys[:4] == ["LID:0a1b2c3d4e5f"] * 3 + ["LID:bbbbbbbbbbbb"], keys)
+    check("any other link keeps no key, and a VIN always wins",
+          keys[4:] == ["", "", vin], keys)
+    view = scan.vehicle_view(pages, {one: "one", two: "two"})
+    check("the group counts the car once", (view["group"]["viewed"], view["group"]["sold"]) == (5, 4),
+          view["group"])
+    check("each store counts the car on its own site, once across /used and /cpo",
+          (view["stores"]["one"]["viewed"], view["stores"]["one"]["sold"]) == (3, 2)
+          and (view["stores"]["two"]["viewed"], view["stores"]["two"]["sold"]) == (3, 3),
+          view["stores"])
+    check("store rows above the group are flagged",
+          view["stores_exceed_group"] is True and view["store_sum"] == {"viewed": 6, "sold": 5},
+          view["store_sum"])
+    check("a listing-ID vehicle is still counted as having no VIN", view["group"]["no_vin"] == 4,
+          view["group"]["no_vin"])
+
+
 def check_scan_and_rerun():
     print("\nA scan, then the same input again")
     storage, store, market = fx.Storage(), eng.InMemoryStore(), fx.MarketCheck()
@@ -326,6 +360,7 @@ def check_budget_stop():
 if __name__ == "__main__":
     check_settings()
     check_page_rules()
+    check_listing_id_vehicles()
     state = check_scan_and_rerun()
     check_stop_and_resume()
     check_estimate_and_lookup(*state)

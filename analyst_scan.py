@@ -579,17 +579,31 @@ def _page_state(status):
     return "S" if text.startswith("SOLD") else "A" if text.startswith("Available") else "E"
 
 
+def vehicle_keys(urls, vins):
+    """One key per vehicle page, the engine's own (`vehicle_keys`): the VIN,
+    else the listing ID of a listing-ID page, else "" (its own vehicle)."""
+    urls = [str(u) for u in urls]
+    vins = [str(v or "").upper() for v in vins]
+    eng = engine()
+    if eng is None or not hasattr(eng, "vehicle_keys"):
+        return [v if _is_vin(v) else "" for v in vins]
+    import pandas as pd
+    keys = eng.vehicle_keys(pd.DataFrame({"Page Url": urls, "VIN": vins}))
+    return [k if isinstance(k, str) else "" for k in keys]
+
+
 def vehicle_pages(urls, visits, statuses, vins):
-    """The scan's vehicle pages as compact rows, [domain, vin, state, type,
-    model, visits]: state "S" sold, "A" still listed, "E" not read; vin ""
-    when the page showed none. What `vehicle_view` reads, and what a finished
+    """The scan's vehicle pages as compact rows, [domain, key, state, type,
+    model, visits]: state "S" sold, "A" still listed, "E" not read; key the
+    VIN, or "LID:<listing id>" for a listing-ID page that showed none, or ""
+    when the page has neither. What `vehicle_view` reads, and what a finished
     scan stores so its figures never drift from the pages it read."""
     import analyst_categories
     import vehicle_models
+    urls = list(urls)
     rows = []
-    for url, n, status, vin in zip(urls, visits, statuses, vins):
-        vin = str(vin or "").upper()
-        rows.append([_domain(url), vin if _is_vin(vin) else "", _page_state(status),
+    for url, n, status, key in zip(urls, visits, statuses, vehicle_keys(urls, vins)):
+        rows.append([_domain(url), key, _page_state(status),
                      "N" if analyst_categories.extract_type(url) == "New" else "U",
                      vehicle_models.model_from_url(url), int(n or 0)])
     return rows
@@ -630,89 +644,31 @@ def pages_from_cache(rows, load_pages=None):
                          [cached[u].get("vin") or extract(u) for u in urls])
 
 
-def _figures(vehicles):
-    """{"viewed","sold","new_viewed","new_sold","used_viewed","used_sold",
-    "no_vin","unread","models"} for a list of (type, model, sold, has_vin,
-    read) vehicles."""
-    out = {"viewed": len(vehicles), "sold": 0, "new_viewed": 0, "new_sold": 0,
-           "used_viewed": 0, "used_sold": 0, "no_vin": 0, "unread": 0}
-    import vehicle_models
-    models = {}
-    for kind, model, sold, has_vin, read in vehicles:
-        word = "new" if kind == "N" else "used"
-        out[f"{word}_viewed"] += 1
-        out["no_vin"] += 0 if has_vin else 1
-        out["unread"] += 0 if read else 1
-        if sold:
-            out["sold"] += 1
-            out[f"{word}_sold"] += 1
-        if model and not vehicle_models.is_placeholder(model):
-            entry = models.setdefault(model, [0, 0])
-            entry[0] += 1
-            entry[1] += int(sold)
-    out["models"] = [{"model": m, "viewed": v, "sold": sd} for m, (v, sd) in
-                     sorted(models.items(), key=lambda kv: (-kv[1][1], -kv[1][0], kv[0]))]
-    return out
-
-
 def vehicle_view(pages, store_sites, group_sites=()):
-    """The report's sold-vehicle figures from a scan's vehicle pages.
+    """The report's sold-vehicle figures from a scan's vehicle pages: the
+    engine's `count_vehicles`, the one counting function every app shares.
 
     `store_sites` is {domain: store key}; `group_sites` the group's own
     site(s). A site in neither is not counted anywhere.
 
-      * A vehicle is a VIN; a page that showed no VIN is its own vehicle.
-      * A VIN is sold only when no site still lists it.
-      * The group line counts each VIN once, across STORE sites only.
-      * A store counts every VIN viewed on its own site(s), so store lines
-        can add up to more than the group line.
+      * A vehicle is its key (VIN, or listing ID); a page with no key is its
+        own vehicle.
+      * A vehicle is sold only when no site still lists it.
+      * The group line counts each vehicle once, across STORE sites only.
+      * A store counts every vehicle viewed on its own site(s), so store lines
+        can add up to more than the group line (`stores_exceed_group`).
       * A group site shows vehicles viewed and never a sold figure.
       * A site where every vehicle page reads sold failed its check: no sold
         figure, out of the group line, named in `failed`.
 
     Returns {"group": figures, "stores": {key: figures}, "group_sites":
     {domain: {"viewed", "models"}}, "failed": [domain], "store_sum":
-    {"viewed", "sold"}}."""
-    pages = [list(p) for p in pages or []]
-    group_sites = set(group_sites or ())
-    by_domain = {}
-    for page in pages:
-        by_domain.setdefault(page[0], []).append(page)
-    failed = sorted(d for d, rows in by_domain.items()
-                    if len(rows) >= FAILED_CHECK_MIN_PAGES and all(r[2] == "S" for r in rows))
-    trusted = [p for p in pages if p[0] not in failed]
-    listed = {p[1] for p in trusted if p[1] and p[2] == "A"}
-    read = {p[1] for p in trusted if p[1] and p[2] != "E"}
-
-    def vehicles(rows):
-        seen, out = set(), []
-        for _domain_, vin, state, kind, model, _n in sorted(rows, key=lambda r: -r[5]):
-            if vin:
-                if vin in seen:
-                    continue
-                seen.add(vin)
-                out.append((kind, model, vin in read and vin not in listed, True, vin in read))
-            else:
-                out.append((kind, model, state == "S", False, state != "E"))
-        return out
-
-    stores = {}
-    for domain, key in (store_sites or {}).items():
-        if domain in by_domain and domain not in failed and domain not in group_sites:
-            stores.setdefault(key, []).extend(by_domain[domain])
-    store_figures = {key: _figures(vehicles(rows)) for key, rows in stores.items()}
-    group = _figures(vehicles([p for rows in stores.values() for p in rows]))
-    sites = {}
-    for domain in group_sites:
-        if domain in by_domain:
-            figures = _figures(vehicles(by_domain[domain]))
-            sites[domain] = {"viewed": figures["viewed"],
-                             "models": [{"model": m["model"], "viewed": m["viewed"]}
-                                        for m in sorted(figures["models"],
-                                                        key=lambda m: -m["viewed"])]}
-    return {"group": group, "stores": store_figures, "group_sites": sites, "failed": failed,
-            "store_sum": {"viewed": sum(f["viewed"] for f in store_figures.values()),
-                          "sold": sum(f["sold"] for f in store_figures.values())}}
+    {"viewed", "sold"}, "stores_exceed_group": bool}."""
+    import auto_analyst_engine
+    import vehicle_models
+    return auto_analyst_engine.count_vehicles(
+        pages, store_sites, group_sites, failed_min_pages=FAILED_CHECK_MIN_PAGES,
+        skip_model=vehicle_models.is_placeholder)
 
 
 def result_pages(result, rows=None, load_pages=None):
