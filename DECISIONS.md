@@ -1268,3 +1268,7 @@ Matt's rule after commit 6: a ZIP code already on another store's contract list 
 - **Widen nudge.** A store whose households see the ad more than five times a month in an average full month gets one line on its page and is named in one What's Next line: "Widen the geography and audiences". The frequency is never printed (Matt). The delivery recap's own "Average frequency" tile is the report template's and is unchanged.
 
 Guards: `tests/test_account_stores.py` (`check_audiences_and_widen`).
+
+### Stores inside one account: the optional Dynamic Video Ads slide (2026-12-16, Matt)
+
+A tick on the page ("Add the Dynamic Video Ads slide after What's Next", off by default) copies the proposal master deck's own Dynamic Video Ad slide into the report, straight after What's Next (`group_report_slides.add_dynamic_ad`). Matt chose the master's slide over a Slide vault entry so it stays in step when the master changes: it is found by its slide key (`dynamic_creative`) in whichever master the app is serving, copied with the same cross-deck copy case studies use, and nothing is stored or redrawn. The vault is untouched. A master with no such slide adds nothing (console line; on the page, one caption that the report was built without it). Guard: `tests/test_account_stores.py` (`check_dynamic_ad`).

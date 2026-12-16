@@ -51,7 +51,7 @@ def _parse_latest(path, digest):                 # noqa: ARG001 -- the digest is
 
 
 def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mode_upload,
-           signature, call_json=None, number_check=None, **_unused):
+           signature, call_json=None, number_check=None, master_path_fn=None, **_unused):
     """Render the section. Returns True when it owns the rest of the page
     (the caller stops), False when the normal report carries on."""
     if not group_report_page.group_reports_enabled() or attribution is None or delivery is None:
@@ -267,6 +267,13 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                               help="One line per next step. Left blank, the deck closes on the "
                                    "takeaways and any standing lines.")
 
+    dynamic_ad = False
+    if master_path_fn is not None:
+        dynamic_ad = st.checkbox(
+            "Add the Dynamic Video Ads slide after What's Next", value=False,
+            key=f"account_dynamic_{sig}",
+            help="The Dynamic Video Ad slide from the proposal deck, as it stands today.")
+
     facts_by_store = group_report_slides.store_facts_for(group)
     take_key = f"account_takeaways_{sig}"
     stamp = hashlib.sha1(json.dumps(
@@ -317,6 +324,14 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
             out_path = Path(db.scratch_dir("group_reports")) / (
                 f"{safe}_report_{datetime.now():%Y%m%d_%H%M%S}.pptx")
             try:
+                master_path = None
+                if dynamic_ad:
+                    master_path, master_warning = master_path_fn()
+                    if master_warning or not master_path:
+                        print(f"[account_report] dynamic ad slide left out: {master_warning}")
+                        st.caption("The Dynamic Video Ads slide couldn't be loaded, so the report "
+                                   "was built without it.")
+                        master_path = None
                 takeaways = current if current is not None else draft_now()
                 next_lines = gs.whats_next(
                     (whats_next or "").splitlines(), polk_planned=False,
@@ -330,7 +345,8 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                     report_title=report_title,
                     whats_next=next_lines,
                     takeaways={sid: text for sid, text in takeaways.items() if text},
-                    extras={"sports": None}, lead_with=gs.LEAD_PAGE_VIEWS)
+                    extras={"sports": None}, lead_with=gs.LEAD_PAGE_VIEWS,
+                    dynamic_ad_from=master_path)
             except Exception as exc:                                      # noqa: BLE001
                 st.error("The report couldn't be built. Use \"Report an issue\" so it can be "
                          "looked at.")

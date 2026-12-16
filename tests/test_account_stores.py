@@ -960,6 +960,48 @@ def check_audiences_and_widen():
           and "per household" not in ours)
 
 
+def check_dynamic_ad():
+    print()
+    print("== The optional Dynamic Video Ads slide ==")
+    import assembly
+    import group_report_slides as slides
+    import group_story as story
+    import package_check
+    import slide_map
+    from pptx import Presentation
+    template = REPO / "REPORT_MASTER_v0_19.pptx"
+    master = REPO / assembly.MASTER_DECK_PATH
+    if not (template.exists() and master.exists()):
+        print("  SKIP  the report template or the master deck is not present")
+        return
+    g = acc.build_account(fx.attribution(), fx.delivery(), modeled=fx.modeled())
+
+    def build(name, **kw):
+        out = TMP / name
+        warnings = slides.build_group_deck(str(template), g, fx.attribution(), fx.delivery(),
+                                           str(out), report_title="Campaign Review",
+                                           whats_next=None, lead_with=story.LEAD_PAGE_VIEWS, **kw)
+        prs = Presentation(str(out))
+        return out, warnings, prs, [slide_map.notes_key(sl) for sl in prs.slides]
+
+    _out, _w, _prs, plain = build("account_no_dynamic.pptx")
+    out, warnings, prs, keys = build("account_dynamic.pptx", dynamic_ad_from=str(master))
+    at = keys.index("report:takeaways") + 1
+    text = " ".join(sh.text_frame.text for sh in prs.slides[at].shapes if sh.has_text_frame)
+    check("ticked, the master deck's Dynamic Video Ad slide follows What's Next",
+          len(keys) == len(plain) + 1 and "Dynamic Video Ad" in text
+          and keys[at + 1] == slides.STORE_KEY, (keys, text[:120]))
+    check("the deck is still a sound package, with no warning",
+          not package_check.check_package(str(out)) and not warnings, warnings)
+    check("unticked, the deck is unchanged", "Dynamic Video Ad" not in " ".join(
+        sh.text_frame.text for sl in _prs.slides for sh in sl.shapes if sh.has_text_frame))
+    _out, warnings, _prs2, without = build("account_dynamic_missing.pptx",
+                                           dynamic_ad_from=str(template))
+    check("a master with no such slide adds nothing and says so on the console",
+          len(without) == len(plain) and any("no dynamic_creative slide" in w for w in warnings),
+          warnings)
+
+
 def main():
     check_lines()
     check_build()
@@ -970,6 +1012,7 @@ def main():
     check_service_spot()
     check_zip_tiers()
     check_audiences_and_widen()
+    check_dynamic_ad()
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:

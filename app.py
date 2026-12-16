@@ -21844,6 +21844,10 @@ def render_group_report_mode(attribution):
             str(local_fallback) if local_fallback.exists() else None)
         return path, warning
 
+    def proposal_master_path():
+        path, _version_id, warning = db.master_deck(LOCAL_MASTER_DECK_PATH)
+        return path, warning
+
     signature = _file_digest(st.session_state["attr_attribution_path"])
     # One advertiser whose stores share the account (account_report_page.py):
     # offered when the export has one client, a line on air and several sites.
@@ -21851,7 +21855,7 @@ def render_group_report_mode(attribution):
             attribution, delivery, ott, template_path_fn=template_path, save_upload=save_upload,
             test_mode_upload=test_mode_upload, signature=signature,
             call_json=lambda prompt: _call_claude_json(prompt, label="group_takeaways"),
-            number_check=_attr_draft_number_violations):
+            number_check=_attr_draft_number_violations, master_path_fn=proposal_master_path):
         return True
     return group_report_page.render(
         attribution, delivery, ott, template_path_fn=template_path, save_upload=save_upload,

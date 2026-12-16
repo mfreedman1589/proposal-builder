@@ -16,6 +16,7 @@ report_wrapup_slides.py) cleared to its title and subtitle and drawn on.
     8  delivery recap                       report:delivery_recap     with a delivery export
        video retargeting                    report:group_retargeting  an account's retargeting
     9  takeaways and what's next            report:takeaways
+       dynamic video ads (optional)         the proposal master's own slide
    10  a page per store                     report:group_store
    11  the group's own site                 report:group_site
 
@@ -970,16 +971,38 @@ def _relabel_delivery(slide):
 
 
 # ---------------------------------------------------------------------------
+MASTER_DYNAMIC_AD_KEY = "dynamic_creative"
+
+
+def add_dynamic_ad(prs, master_path, after_key="report:takeaways"):
+    """Copy the proposal master deck's own "Dynamic Video Ad" slide into the
+    report, straight after What's Next. It is read from the master by its
+    slide key each time, so it changes when the master does; nothing is
+    kept in the vault or redrawn here. Returns a warning for the console
+    when the master has no such slide, else None."""
+    source = Presentation(master_path)
+    keys = slide_map.build_slide_map_from_prs(source)
+    number = next((n for n, key in sorted(keys.items()) if key == MASTER_DYNAMIC_AD_KEY), None)
+    if number is None:
+        return f"the master deck has no {MASTER_DYNAMIC_AD_KEY} slide; none was added"
+    ours = [slide_map.notes_key(s) for s in prs.slides]
+    position = ours.index(after_key) + 1 if after_key in ours else len(ours)
+    assembly.copy_slide_into(master_path, number - 1, prs, position=position)
+    return None
+
+
 def build_group_deck(template_path, group, attribution, delivery, output_path, *,
                      report_title=None, whats_next=None, takeaways=None, extras=None,
-                     lead_with=None):
+                     lead_with=None, dynamic_ad_from=None):
     """Write the group report deck. `takeaways` is {store_id: text} (a
     missing store gets the code-built sentence); `extras` carries the
     optional slides' facts ({"sports", "zip_map", "store_zips"});
     `lead_with` is what each store page's site tile leads with (unique
     households by default, or total page views). The scoreboard, takeaways
-    and group findings use households whichever is chosen. Returns
-    warnings (layout notes for the console, never for the rep)."""
+    and group findings use households whichever is chosen.
+    `dynamic_ad_from` is the proposal master deck's path: its Dynamic Video
+    Ad slide is added after What's Next. Returns warnings (layout notes for
+    the console, never for the rep)."""
     extras = dict(extras or {})
     takeaways = takeaways or {}
     prs = Presentation(template_path)
@@ -1091,6 +1114,8 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     for entry in ordered:
         lst.append(entry)
     ra.sweep_em_dashes(prs)
+    if dynamic_ad_from:
+        warnings.append(add_dynamic_ad(prs, dynamic_ad_from))
     prs.save(output_path)
     return [w for w in warnings if w]
 
