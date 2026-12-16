@@ -7,6 +7,7 @@ report_wrapup_slides.py) cleared to its title and subtitle and drawn on.
 
     1  cover                                report:recap
     2  group summary                        report:group_summary
+       momentum                             report:group_momentum     an account, 3+ months on air
     3  group summary: shoppers & vehicles   report:group_shoppers
     4  store scoreboard (1..n)              report:group_scoreboard   one row per store
     5  how the stores compare               report:group_compare
@@ -48,6 +49,7 @@ import vehicle_models
 INCH = 914400
 KEEP = ("report:recap", "report:delivery_recap", "report:takeaways")
 SUMMARY_KEY = "report:group_summary"
+MOMENTUM_KEY = "report:group_momentum"
 SHOPPERS_KEY = "report:group_shoppers"
 SCOREBOARD_KEY = "report:group_scoreboard"
 COMPARE_KEY = "report:group_compare"
@@ -58,7 +60,7 @@ SPORTS_KEY = "report:group_sports"
 STORE_KEY = "report:group_store"
 STORE_ZIP_KEY = "report:group_store_zips"
 SITE_KEY = "report:group_site"
-ORDER = ("report:recap", SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, SERVICE_KEY,
+ORDER = ("report:recap", SUMMARY_KEY, MOMENTUM_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, SERVICE_KEY,
          ZIP_MAP_KEY, SPORTS_KEY, "report:delivery_recap", RETARGETING_KEY,
          "report:takeaways", STORE_KEY, SITE_KEY)
 GREY = RGBColor(0x6B, 0x72, 0x80)
@@ -350,6 +352,34 @@ def _fill_summary(slide, group, delivery):
              else "Households are counted once across the group."]
     if gs.vehicles(group):
         notes.append(gs.sold_footnote(group))
+    if group.account:
+        notes.append(account_stores.modeled_note(group))
+    _footnote(slide, " ".join(n for n in notes if n))
+    _done(proto)
+    return []
+
+
+def _fill_momentum(slide, group, facts):
+    """An account's campaign to date, month by month: a bar a month with the
+    off-air months bracketed, and the latest three months against the
+    months before them."""
+    proto = _blank(slide, "Momentum", f"The attributed rate by month, {period_label(group)}")
+    tiles = [(_fmt_pct(facts["rate"]), "Attributed rate, campaign to date")]
+    for words, rate in facts["spans"] or ():
+        tiles.append((_fmt_pct(rate), words))
+    _tiles(slide, tiles)
+    png = group_report_charts.render_month_bars(facts["months"], int(12.33 * INCH),
+                                                int(2.75 * INCH))
+    if png:
+        _header(slide, "Attributed rate by month", 0.5, 3.22, 8.0)
+        rws._picture(slide, png, 0.5, 3.5, 12.33, 2.75)
+    _band(slide, facts["sentence"], top=6.35, height=0.5)
+    notes = ["Attributed rate: the share of ads followed by a visit to one of the stores' "
+             "sites."]
+    if facts["off_air"]:
+        notes.append("Off air: months with no impressions.")
+    if facts["modeled"]:
+        notes.append("Lighter bars: " + account_stores.modeled_note(group))
     _footnote(slide, " ".join(notes))
     _done(proto)
     return []
@@ -540,6 +570,8 @@ def _fill_account_scorecard(slide, group, board):
     notes = ["Page views count each household once per page."]
     notes += [n.lstrip("*† ") if one_line else n for n in account_stores.rate_footnotes(group)
               if not one_line]
+    notes.append(account_stores.modeled_note(group))
+    notes = [n for n in notes if n]
     if vehicles:
         notes.append("Viewed vehicles sold: inventory the audience viewed that has since moved, "
                      "not sales credited to the campaign; a vehicle viewed at two stores is "
@@ -897,6 +929,8 @@ def _fill_store(slide, group, facts, takeaway, lead=gs.LEAD_HOUSEHOLDS):
         notes.append("The stores share one campaign line, so impressions and the attributed "
                      "rate are the line's, for the stores together.")
     notes += rate_notes
+    if group.account and account_stores.modeled_note(group):
+        notes.append(account_stores.modeled_note(group))
     if v:
         notes.append(gs.sold_footnote(group, "the campaign audience viewed on the store's site"))
     if notes:
@@ -1024,6 +1058,8 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
 
     # Clones first, while the source slide is still unfilled.
     summary = clone(SUMMARY_KEY)
+    momentum = account_stores.momentum_facts(group) if group.account else None
+    momentum_slide = clone(MOMENTUM_KEY) if momentum else None
     shoppers = clone(SHOPPERS_KEY) if has_shoppers else None
     if group.account:
         pages = pages[:1]           # the scorecard is one table
@@ -1049,6 +1085,8 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     _fill_cover(prs.slides[keys["report:recap"]], group, report_title or "Group Report",
                 attribution, delivery, extras)
     warnings += _fill_summary(summary, group, delivery)
+    if momentum_slide is not None:
+        warnings += _fill_momentum(momentum_slide, group, momentum)
     if shoppers is not None:
         warnings += _fill_shoppers(shoppers, group)
     for i, (slide, page_rows) in enumerate(zip(scoreboards, pages)):
@@ -1093,7 +1131,7 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     if site_slide is not None:
         warnings += _fill_group_site(site_slide, group, site_facts)
 
-    ours = {SUMMARY_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, SERVICE_KEY, ZIP_MAP_KEY,
+    ours = {SUMMARY_KEY, MOMENTUM_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, SERVICE_KEY, ZIP_MAP_KEY,
             SPORTS_KEY, RETARGETING_KEY,
             STORE_KEY, STORE_ZIP_KEY, SITE_KEY}
     for index in sorted((i for i, s in enumerate(prs.slides)
@@ -1272,6 +1310,8 @@ def _fill_store_tiers(slide, group, row, facts):
     if facts["unrated"]:
         notes.append(f"{plural(len(facts['unrated']), 'ZIP code')} with fewer than 500 "
                      f"impressions {'is' if len(facts['unrated']) == 1 else 'are'} not listed.")
+    notes.append(account_stores.modeled_note(group))
+    notes = [n for n in notes if n]
     _footnote(slide, " ".join(notes))
     _done(proto)
     return warnings

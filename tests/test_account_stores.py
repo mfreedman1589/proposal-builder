@@ -1002,6 +1002,59 @@ def check_dynamic_ad():
           warnings)
 
 
+def check_momentum():
+    print()
+    print("== Momentum, and the modeled footnote ==")
+    g = acc.build_account(fx.attribution(), fx.delivery(), modeled=fx.modeled())
+    facts = acc.momentum_facts(g)
+    months = g.account["months"]
+    check("a campaign to date with three or more months on air has a Momentum slide",
+          facts is not None and facts["months"] == months and facts["off_air"]
+          and facts["modeled"])
+    split = acc.momentum(months)
+    check("its tiles and sentence are the last three months against the months before them",
+          facts["spans"] and near(facts["spans"][1][1], split["late"][2])
+          and f"{split['late'][2] * 100:.1f}%" in facts["sentence"]
+          and f"{split['early'][2] * 100:.1f}%" in facts["sentence"], facts["sentence"])
+    check("the modeled footnote names the months and nothing else",
+          acc.modeled_note(g) and acc.modeled_note(g).endswith("website response is modeled.")
+          and acc.modeled_note(acc.build_account(fx.attribution(), fx.delivery())) == "",
+          acc.modeled_note(g))
+    one = acc.build_account(fx.one_line_attribution(), fx.one_line_delivery())
+    check("a one-month report has no Momentum slide", acc.momentum_facts(one) is None)
+
+    template = REPO / "REPORT_MASTER_v0_19.pptx"
+    if not template.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    import group_report_slides as slides
+    import group_story as story
+    import slide_map
+    from pptx import Presentation
+    out = TMP / "account_momentum.pptx"
+    slides.build_group_deck(str(template), g, fx.attribution(), fx.delivery(), str(out),
+                            report_title="Campaign Review", whats_next=None,
+                            lead_with=story.LEAD_PAGE_VIEWS)
+    prs = Presentation(str(out))
+    keys = [slide_map.notes_key(sl) for sl in prs.slides]
+    texts = [" | ".join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame)
+             for sl in prs.slides]
+    check("Momentum follows the campaign summary, with its chart",
+          slides.MOMENTUM_KEY in keys
+          and keys.index(slides.MOMENTUM_KEY) == keys.index(slides.SUMMARY_KEY) + 1
+          and any(sh.shape_type == 13 for sh in prs.slides[keys.index(slides.MOMENTUM_KEY)].shapes),
+          keys)
+    note = acc.modeled_note(g)
+    check("the modeled footnote is on the summary, Momentum, the scorecard and every store page",
+          all(note in texts[keys.index(k)] for k in (slides.SUMMARY_KEY, slides.MOMENTUM_KEY,
+                                                    slides.SCOREBOARD_KEY))
+          and all(note in t for k, t in zip(keys, texts) if k == slides.STORE_KEY),
+          [k for k, t in zip(keys, texts) if note not in t])
+    whole = " || ".join(texts).lower()
+    check("nothing else calls out the scaling", "scaled" not in whole and "lift" not in whole
+          and "estimat" not in whole)
+
+
 def main():
     check_lines()
     check_build()
@@ -1013,6 +1066,7 @@ def main():
     check_zip_tiers()
     check_audiences_and_widen()
     check_dynamic_ad()
+    check_momentum()
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:

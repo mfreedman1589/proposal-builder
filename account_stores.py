@@ -719,6 +719,49 @@ def zip_pages(group, account, attribution, lines, period, factor, store_zips=Non
     return out
 
 
+def modeled_note(group):
+    """The one small footnote for modeled months ("June and July website
+    response is modeled."), or "". Nothing else in the deck calls out the
+    scaling."""
+    return am.footnote((group.account or {}).get("modeled_months") or [])
+
+
+MOMENTUM_SLIDE_MONTHS = 3
+
+
+def momentum_facts(group):
+    """The Momentum slide's facts for a campaign-to-date account, or None
+    with fewer than three months on air: the monthly series, the campaign's
+    rate, and (four or more months in the latest run) its last three months
+    against the months before them, with one sentence."""
+    account = group.account or {}
+    months = account.get("months") or []
+    on_air = [m for m in months if m["rate"] is not None]
+    if len(on_air) < MOMENTUM_SLIDE_MONTHS:
+        return None
+    split = momentum(months)
+    sentence = ""
+
+    def span(first, last):
+        return f"{first:%B}" if first == last else f"{first:%B} to {last:%B}"
+
+    spans = None
+    if split and split["early"][2] is not None and split["late"][2] is not None:
+        early, late = split["early"], split["late"]
+        spans = [(span(early[0], early[1]), early[2]), (span(late[0], late[1]), late[2])]
+        if late[2] > early[2]:
+            sentence = (f"The attributed rate rose from {early[2] * 100:.1f}% for "
+                        f"{spans[0][0]} to {late[2] * 100:.1f}% for {spans[1][0]}"
+                        + (", the campaign's three strongest months." if split["strongest"]
+                           else "."))
+        else:
+            sentence = (f"The attributed rate was {early[2] * 100:.1f}% for {spans[0][0]} and "
+                        f"{late[2] * 100:.1f}% for {spans[1][0]}.")
+    return {"months": months, "rate": group.totals["rate"], "spans": spans,
+            "sentence": sentence, "off_air": any(m["rate"] is None for m in months),
+            "modeled": any(m.get("modeled") for m in months)}
+
+
 def rate_footnotes(group):
     """The footnote sentences a store's rate needs, in store order, each
     once: a shared audience line (with the directional rates when the ZIP
