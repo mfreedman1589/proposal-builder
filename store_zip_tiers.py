@@ -51,6 +51,29 @@ def _zip(code):
     return str(code or "").strip().zfill(5)
 
 
+HOME_ZIP_MILES = 5.0
+
+
+def nearest_zip(point, points, distance, within=HOME_ZIP_MILES):
+    """The ZIP code whose centroid is nearest `point` (lat, lon), or None
+    when none is within `within` miles. The default for a store's own ZIP
+    code when its address was geocoded; the rep's "Store ZIP" corrects it."""
+    if not point:
+        return None
+    best = min(((distance(tuple(point), tuple(p)), z) for z, p in points.items()),
+               default=None)
+    return best[1] if best and best[0] <= within else None
+
+
+def candidates(store_zips, sales, limit=20):
+    """[zip] the rep may pick as new: the store's largest sales ZIP codes
+    outside its list."""
+    mine = {_zip(z) for z in store_zips or ()}
+    ranked = sorted(((n, _zip(z)) for z, n in (sales or {}).items() if _zip(z) not in mine),
+                    key=lambda t: (-t[0], t[1]))
+    return [z for _n, z in ranked[:limit]]
+
+
 def suggest_new(store_zips, sales, center, points, distance, limit=NEW_MAX, taken=()):
     """[zip] to suggest adding, largest sales first: outside the list,
     within NEW_MILES of `center` (lat, lon) by ZIP centroid, with

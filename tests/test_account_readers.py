@@ -144,6 +144,18 @@ def check_polk():
           and "6 and 36" in review[0], review)
     again, review = pz.assign_to_stores([lincoln, lincoln], stores)
     check("the same file twice is not a review line", again["l"] is lincoln and not review)
+    plain = {"n": "Ford (Northtown)", "s": "Ford (Southtown)", "l": "Lincoln (Southtown)"}
+    group_files = [pz.sales_from_rows([("Sale Zip Code", "Dealer"), ("20001", 3)],
+                                      dealer=name, source=name)
+                   for name in ("QA-TEST GROUP NORTHTOWN FORD", "QA-TEST GROUP SOUTHTOWN FORD",
+                                "QA-TEST GROUP SOUTHTOWN LINCOLN")]
+    assigned, review = pz.assign_to_stores(group_files, plain)
+    check("the words every dealer name shares are not needed in a store's name",
+          {sid: f.dealer.split()[-2:] for sid, f in assigned.items()}
+          == {"n": ["NORTHTOWN", "FORD"], "s": ["SOUTHTOWN", "FORD"],
+              "l": ["SOUTHTOWN", "LINCOLN"]} and not review, (assigned, review))
+    alone, review = pz.assign_to_stores(group_files[:1], plain)
+    check("one file alone still needs its whole dealer name", not alone and len(review) == 1)
     stray = pz.sales_from_rows([("Sale Zip Code", "Dealer"), ("20001", 3)],
                                dealer="QA-TEST OTHER DEALER", source="stray")
     assigned, review = pz.assign_to_stores([stray], stores)

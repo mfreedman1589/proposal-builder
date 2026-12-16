@@ -21,6 +21,9 @@ import analyst_csv_import
 import analyst_scan
 import app_shell
 import attribution_import
+import attribution_modeling
+import audience_tests
+import contract_import
 import db
 import group_report as gr
 import group_report_page
@@ -28,6 +31,8 @@ import group_report_slides
 import group_roster_import
 import group_story as gs
 import group_takeaways
+import polk_zip_sales
+import store_zip_tiers
 
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
@@ -48,6 +53,169 @@ def _line_caption(lines):
 @st.cache_data(show_spinner=False)
 def _parse_latest(path, digest):                 # noqa: ARG001 -- the digest is the cache key
     return attribution_import.parse_attribution_export(path)
+
+
+@st.cache_data(show_spinner=False)
+def _parse_modeling(path, digest):               # noqa: ARG001
+    return attribution_modeling.parse_modeling_sheet(path)
+
+
+@st.cache_data(show_spinner=False)
+def _parse_contract(path, digest):               # noqa: ARG001
+    return contract_import.parse_contract_pdf(path)
+
+
+@st.cache_data(show_spinner=False)
+def _parse_polk(path, digest, name):             # noqa: ARG001
+    return polk_zip_sales.parse_polk_zip_sales(path, source_name=name)
+
+
+@st.cache_data(show_spinner=False, ttl=86400)
+def _geocode(address):
+    """(lat, lon) or None. Never called in test mode: the geocoder is a
+    network service."""
+    import geo_resolver
+    return geo_resolver.geocode_address(address)
+
+
+def _zip_state(zips):
+    import report_assembly
+    states = [(report_assembly._zip_cities().get(str(z).zfill(5)) or ["", ""])[1] for z in zips]
+    states = [s for s in states if s]
+    return max(set(states), key=states.count) if states else ""
+
+
+def _campaign_inputs(group, attribution, sig, save_upload, test_mode_upload):
+    """The optional campaign-to-date inputs: modeled months, each store's
+    ZIP list, Polk sales by ZIP, where each store is, the new ZIP codes and
+    the audiences to test. Returns the keyword arguments for
+    account_stores.build_account, the stores' own audience lists, and
+    review lines."""
+    import geo_resolver
+    names = {s.store_id: s.name for s in group.stores}
+    lines = group.account["lines"]
+    out = {"modeled": None, "store_zips": {}, "polk": {}, "store_points": {}, "new_zips": {}}
+    audiences, review = {}, []
+    with st.expander("Campaign to date: modeled months, ZIP codes and sales (optional)",
+                     expanded=False):
+        def upload(label, kinds, key, help_text, env, many=False):
+            got = st.file_uploader(label, type=kinds, key=f"{key}_{sig}", help=help_text,
+                                   accept_multiple_files=many)
+            injected = test_mode_upload(env)
+            if injected is not None:
+                got = [injected] if many else injected
+            return got
+
+        # Modeled months.
+        modeling = upload("Attribution modeling workbook", ["xlsx"], "account_modeling",
+                          "The modeling request list. Months modeled for this advertiser are "
+                          "applied to the report's response figures, with one footnote.",
+                          "account_modeling_upload_path")
+        if modeling is not None:
+            target, digest = save_upload(modeling)
+            try:
+                rows = _parse_modeling(str(target), digest)
+            except attribution_modeling.ModelingParseError as exc:
+                st.warning(str(exc))
+                rows = []
+            mine = attribution_modeling.for_advertiser(
+                rows, getattr(attribution, "client_name", "") or group.name)
+            months = attribution_modeling.modeled_months_in(mine, group.period[0],
+                                                            group.period[1])
+            if months:
+                out["modeled"] = mine
+                st.caption(attribution_modeling.footnote(months))
+            elif rows:
+                st.caption("That workbook has no modeled month for this advertiser in the "
+                           "report's period, so nothing changes.")
+
+        # Each store's ZIP list: the contract's, or pasted.
+        contract = upload("Premion contract PDF", ["pdf"], "account_contract",
+                          "The contract lists each store's ZIP codes. A store with no list "
+                          "gets no ZIP page.", "account_contract_upload_path")
+        targets = []
+        if contract is not None:
+            target, digest = save_upload(contract)
+            try:
+                targets = _parse_contract(str(target), digest).targets
+            except contract_import.ContractParseError as exc:
+                st.warning(str(exc))
+        geo_of = {}
+        for store in group.stores:
+            geos = [g for cid in group.account["store_lines"].get(store.store_id, ())
+                    if cid in lines for g in lines[cid].geos]
+            found = contract_import.match_targets(targets, geos)
+            if found:
+                geo, hit = next(iter(found.items()))
+                out["store_zips"][store.store_id] = list(hit.zips)
+                geo_of[store.store_id] = geo
+            elif geos:
+                geo_of[store.store_id] = geos[0]
+        polk_files = upload("Polk sales by ZIP (one file per store)", ["xlsx"], "account_polk",
+                            "The Polk dashboard export of a dealer's new-vehicle sales by buyer "
+                            "ZIP code. Files are matched to stores by the dealer name inside "
+                            "them.", "account_polk_upload_path", many=True)
+        parsed = []
+        for item in polk_files or []:
+            target, digest = save_upload(item)
+            try:
+                parsed.append(_parse_polk(str(target), digest, getattr(item, "name", str(target))))
+            except polk_zip_sales.PolkZipParseError as exc:
+                st.warning(f"{getattr(item, 'name', 'That file')}: {exc}")
+        chosen = {}
+        if parsed:
+            auto, _review = polk_zip_sales.assign_to_stores(parsed, names)
+            auto_of = {f.source: sid for sid, f in auto.items()}
+            options = [""] + list(names)
+            for f in parsed:
+                default = auto_of.get(f.source, "")
+                pick = st.selectbox(
+                    f"{f.dealer or f.source} ({f.total:,} sales)", options,
+                    index=options.index(default),
+                    format_func=lambda sid: names.get(sid, "Not used"),
+                    key=f"account_polk_store_{sig}_{f.source}")
+                chosen[f.source] = pick or None
+            used = [f for f in parsed if chosen.get(f.source)]
+            out["polk"], review = polk_zip_sales.assign_to_stores(
+                used, names, {f.source: chosen[f.source] for f in used})
+            review += [f"The Polk file for \"{f.dealer or f.source}\" is not matched to a "
+                       f"store, so its sales are not used." for f in parsed
+                       if not chosen.get(f.source)]
+
+        # Per store: its ZIP list (pasted when the contract has none) and where it is.
+        points = geo_resolver._data()["zip_points"]
+        for store in group.stores:
+            sid = store.store_id
+            st.markdown(f"**{store.name}**")
+            zip_col, home_col = st.columns([3, 1])
+            have = out["store_zips"].get(sid)
+            with zip_col:
+                pasted = st.text_input(
+                    "ZIP codes" + (f" ({len(have)} from the contract)" if have else ""),
+                    key=f"account_zips_{sig}_{sid}",
+                    placeholder="Paste the store's ZIP codes to replace the contract's"
+                    if have else "Paste the store's ZIP codes",
+                    help="Leave blank to use the contract's list.")
+            typed = contract_import.parse_zip_paste(pasted)
+            if typed:
+                out["store_zips"][sid] = typed
+            zips = out["store_zips"].get(sid)
+            with home_col:
+                home = st.text_input(
+                    "Store ZIP", key=f"account_home_{sig}_{sid}", max_chars=5,
+                    help="Optional. The store's own ZIP code, when the address the contract "
+                         "names can't be found or is wrong.")
+            home = home.strip() if home and home.strip().isdigit() else ""
+            point = None
+            if zips and not home and not app_shell.test_mode_active():
+                address = contract_import.radius_address(geo_of.get(sid, ""), _zip_state(zips))
+                point = _geocode(address) if address else None
+                home = store_zip_tiers.nearest_zip(point, points,
+                                                   geo_resolver.haversine_miles) or ""
+            if zips:
+                out["store_points"][sid] = {"zip": home or None, "point": point}
+
+    return out, audiences, review
 
 
 def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mode_upload,
@@ -175,9 +343,60 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                            "one starts from the exports again.")
                 print(f"[account_report] save_group_profile failed: {error}")
 
-    group = account_stores.build_account(attribution, delivery, ott, profile=working,
+    first = account_stores.build_account(attribution, delivery, ott, profile=working,
                                          latest=latest)
+    inputs, _audiences, input_review = _campaign_inputs(first, attribution, sig, save_upload,
+                                                        test_mode_upload)
+    group = account_stores.build_account(attribution, delivery, ott, profile=working,
+                                         latest=latest, **inputs)
     names = {s.store_id: s.name for s in group.stores}
+
+    # What the ZIP pages will say, for the rep to change: the new ZIP codes
+    # and the audiences to test. The suggestion is the default for both.
+    pages = group.account.get("zip_pages") or {}
+    own_audiences, picks = {}, {}
+    if pages:
+        import report_assembly
+        with st.expander(f"Store ZIP pages ({len(pages)})", expanded=False):
+            st.caption("Each store with a ZIP list gets a ZIP page from its third month. "
+                       "Change the ZIP codes to add and the audiences to test here.")
+            for sid, facts in pages.items():
+                sales = getattr(inputs["polk"].get(sid), "sales", None) or {}
+                st.markdown(f"**{names[sid]}**")
+                if sales and not facts.get("center"):
+                    st.caption("Add the store's ZIP code above to suggest new ZIP codes.")
+                if sales:
+                    options = list(dict.fromkeys(
+                        facts["suggested"] + store_zip_tiers.candidates(
+                            inputs["store_zips"].get(sid), sales)))
+                    stamp = hashlib.sha1(",".join(facts["suggested"]).encode()).hexdigest()[:8]
+                    chosen = st.multiselect(
+                        "ZIP codes to add (with the store's sales there)", options,
+                        default=facts["suggested"],
+                        format_func=lambda z, sales=sales: (
+                            f"{z} {report_assembly.zip_place_name(z) or ''}"
+                            f" · {sales.get(z, 0)}"),
+                        key=f"account_newzips_{sig}_{sid}_{stamp}")
+                    if chosen != facts["suggested"]:
+                        picks[sid] = chosen
+                default = ", ".join(group.account["audience_tests"].get(sid) or [])
+                stamp = hashlib.sha1(default.encode()).hexdigest()[:8]
+                typed = st.text_input(
+                    "Audiences to test", value=default,
+                    key=f"account_audiences_{sig}_{sid}_{stamp}",
+                    help="Up to three, separated by commas. Clear the box to leave them off "
+                         "the page.")
+                if typed.strip() != default:
+                    own_audiences[sid] = audience_tests.clean(typed.split(","))
+    if picks or own_audiences:
+        if own_audiences:
+            working = dict(working, audience_tests={**(working.get("audience_tests") or {}),
+                                                    **own_audiences})
+        group = account_stores.build_account(
+            attribution, delivery, ott, profile=working, latest=latest,
+            **{**inputs, "new_zips": picks})
+    for line in input_review:
+        group.checks.append({"kind": "polk_file", "subject": "", "text": line})
 
     # Sold vehicles: the Auto-Sales Analyst's Full Analysis file, counted by
     # the report's own rules.

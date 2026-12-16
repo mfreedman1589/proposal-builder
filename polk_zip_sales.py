@@ -109,10 +109,20 @@ def _same(a, b):
     return a == b or (len(short) >= 4 and long_.startswith(short))
 
 
-def match_score(dealer, store_name):
+def shared_words(dealers):
+    """The words every one of two or more different dealer names has (a
+    group's own name): they tell no store from another, so a store's name
+    need not carry them."""
+    sets = [set(_tokens(d)) for d in dict.fromkeys(dealers) if _tokens(d)]
+    return set.intersection(*sets) if len(sets) >= 2 else set()
+
+
+def match_score(dealer, store_name, ignore=()):
     """How many of the dealer name's words the store's name has, or 0 unless
-    every one of them is there."""
+    every one of them is there. `ignore` are words left out of the dealer's
+    name first (`shared_words`)."""
     dealer_tokens, store_tokens = _tokens(dealer), _tokens(store_name)
+    dealer_tokens = [t for t in dealer_tokens if t not in ignore] or dealer_tokens
     if not dealer_tokens:
         return 0
     hits = sum(1 for d in dealer_tokens if any(_same(d, s) for s in store_tokens))
@@ -124,15 +134,17 @@ def assign_to_stores(files, stores, chosen=None):
 
     `stores` is {store_id: store name}; `chosen` is the rep's own
     {source: store_id} and wins. A file goes to the one store that has every
-    word of its dealer name. Two files for one dealer: the first is used and
+    word of its dealer name, leaving out the words all the uploaded dealers
+    share (the group's name). Two files for one dealer: the first is used and
     a review line names both. A file that fits no store, or more than one,
     is left unassigned with a review line."""
     chosen = chosen or {}
     assigned, review, seen_dealer = {}, [], {}
+    common = shared_words([f.dealer for f in files])
     for f in files:
         store_id = chosen.get(f.source)
         if store_id is None:
-            scores = {sid: match_score(f.dealer, name) for sid, name in stores.items()}
+            scores = {sid: match_score(f.dealer, name, common) for sid, name in stores.items()}
             best = max(scores.values(), default=0)
             winners = [sid for sid, score in scores.items() if score == best and best]
             if len(winners) != 1:

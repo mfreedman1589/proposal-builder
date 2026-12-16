@@ -69,6 +69,21 @@ def geo_stem(name):
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
 
+def radius_address(name, state=""):
+    """The street address a radius geo is drawn round, for the geocoder:
+    "Zip Option - 5 Mile Radius 100 Main St-Anytown" -> "100 Main St,
+    Anytown" (with `state` added when given). "" for a name that is not a
+    radius round an address."""
+    match = re.search(r"mile radius\s+(\d.*)$", _text(name), flags=re.I)
+    if not match:
+        return ""
+    street, _dash, place = match.group(1).strip().rpartition("-")
+    if not street or not re.fullmatch(r"[A-Za-z][A-Za-z .']*", place.strip()):
+        street, place = match.group(1).strip(), ""
+    parts = [street.strip(), place.strip(), str(state or "").strip()]
+    return ", ".join(part for part in parts if part)
+
+
 def targets_from_tables(tables):
     """[GeoTarget] from a document's tables in reading order (each a list of
     rows of cells, as pdfplumber returns them). A target named twice has its

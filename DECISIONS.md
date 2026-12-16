@@ -1276,3 +1276,15 @@ A tick on the page ("Add the Dynamic Video Ads slide after What's Next", off by 
 ### Stores inside one account: Momentum, and where the modeled footnote shows (2026-12-16)
 
 A campaign-to-date account with three or more months on air gets a Momentum slide after the summary (`report:group_momentum`, `account_stores.momentum_facts`): a bar a month with the off-air months bracketed and modeled months lighter, the campaign's rate, and (four or more months in the latest run) the last three months against the months before them, in one sentence. The modeled footnote ("June and July website response is modeled.") is the only mention of modeling in the deck and sits on every slide that states a rate: the summary, Momentum, the scorecard, each store page and each ZIP page. Real account check: 7.06%, 6.01% for May to August, 8.82% for September to November. Guard: `tests/test_account_stores.py` (`check_momentum`).
+
+### Stores inside one account: the campaign-to-date inputs on the page (2026-12-16, Matt)
+
+One collapsed expander on the account section ("Campaign to date: modeled months, ZIP codes and sales") holds everything optional; nothing in it is needed to generate.
+
+- **Modeling workbook**: the advertiser's modeled months in the report's period are applied and named in one caption; a workbook with none for this advertiser changes nothing and says so.
+- **Contract PDF**: each store's ZIP list by geo name. A store's own pasted list replaces the contract's. A store with neither gets no ZIP page.
+- **Polk files** (several at once): matched to stores by the dealer name inside each file, with a dropdown per file to reassign or leave out. The words every uploaded dealer name shares (the group's name) are left out of the match (`polk_zip_sales.shared_words`), because a store is usually named by make and place only. A file left unmatched is a Review line.
+- **Where a store is** (Matt): the geocoder is the default, from the street address in the contract's radius geo name (`contract_import.radius_address`); the store's own ZIP code is then the nearest ZIP centroid within five miles. "Store ZIP" is an optional correction, never required. Test mode never calls the geocoder. Without either, the store gets no new-ZIP suggestion and the panel says to add its ZIP code.
+- **Store ZIP pages panel**: per store, the ZIP codes to add (the suggestion ticked, the store's other large sales ZIP codes offered) and the audiences to test (comma-separated; clearing the box leaves them off). The rep's choices replace the suggestion and are not filtered.
+
+Walked on the real four-store account through Generate and download: 7.06% with the modeling workbook, four ZIP pages, the Momentum slide. There is still no automated page test for this section; the guards are the build and deck checks in `tests/test_account_stores.py` and `tests/test_account_readers.py`.

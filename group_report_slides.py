@@ -1293,18 +1293,17 @@ def _fill_store_tiers(slide, group, row, facts):
                   rate(r)] for r in new], (0.62, 1.2, 0.56, 0.7, 0.9))
     notes = []
     if tiers:
-        notes.append("A tier: ZIP codes at or above the store's median attributed rate, the "
-                     "store's own ZIP code" + (", and ZIP codes with 5% or more of the store's "
-                                               "sales in its list" if sales else "") + "."
-                     + (" A new ZIP code among the store's five largest by sales is also A."
-                        if new else ""))
+        notes.append("A tier: at or above the store's median attributed rate, the store's own "
+                     "ZIP code" + (", or 5% or more of its sales in the list" if sales else "")
+                     + ("; a new ZIP code among its five largest by sales is also A." if new
+                        else "."))
         if any(r["rate"] is not None for r in new):
-            notes.append("† The response to the account's other campaigns running there.")
+            notes.append("† Response to the account's other campaigns there.")
     elif new:
         notes.append("Response to the other stores: the attributed rate in that ZIP code from "
                      "the account's other campaigns; a dash means none runs there.")
-    notes.append("Share is of impressions in the store's ZIP codes; the attributed rate counts "
-                 "every campaign in the account in that ZIP code.")
+    notes.append("Share is of impressions in the store's ZIP codes; rates count every campaign "
+                 "in the account.")
     if sales:
         notes.append(polk_zip_sales.FOOTNOTE)
     if facts["unrated"]:
