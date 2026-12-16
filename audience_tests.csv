@@ -1,0 +1,136 @@
+make,label,segment,kind
+Ford,Chevrolet shoppers,AUTO Chevrolet Intenders,conquest
+Ford,Ram shoppers,AUTO Make RAM,conquest
+Ford,Toyota shoppers,AUTO Make Toyota Intenders,conquest
+Ford,Truck shoppers,AUTO Truck Intenders,body style
+Ford,SUV shoppers,AUTO Body Style SUV Intender,body style
+Chevrolet,Ford shoppers,AUTO Ford Intenders,conquest
+Chevrolet,Ram shoppers,AUTO Make RAM,conquest
+Chevrolet,Toyota shoppers,AUTO Make Toyota Intenders,conquest
+Chevrolet,Truck shoppers,AUTO Truck Intenders,body style
+Chevrolet,SUV shoppers,AUTO Body Style SUV Intender,body style
+Chevrolet,Electric vehicle shoppers,AUTO Electric Intenders,body style
+GMC,Ford shoppers,AUTO Ford Intenders,conquest
+GMC,Ram shoppers,AUTO Make RAM,conquest
+GMC,Truck shoppers,AUTO Truck Intenders,body style
+GMC,SUV shoppers,AUTO Body Style SUV Intender,body style
+Buick,Ford shoppers,AUTO Ford Intenders,conquest
+Buick,Ram shoppers,AUTO Make RAM,conquest
+Buick,SUV shoppers,AUTO Body Style SUV Intender,body style
+Cadillac,Lincoln shoppers,AUTO Make Lincoln,conquest
+Cadillac,Lexus shoppers,AUTO Make Lexus,conquest
+Cadillac,BMW shoppers,AUTO Make BMW,conquest
+Cadillac,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Cadillac,SUV shoppers,AUTO Body Style SUV Intender,body style
+Ram,Ford shoppers,AUTO Ford Intenders,conquest
+Ram,Chevrolet shoppers,AUTO Chevrolet Intenders,conquest
+Ram,Truck shoppers,AUTO Truck Intenders,body style
+Jeep,Ford shoppers,AUTO Ford Intenders,conquest
+Jeep,Chevrolet shoppers,AUTO Chevrolet Intenders,conquest
+Jeep,SUV shoppers,AUTO Body Style SUV Intender,body style
+Jeep,Truck shoppers,AUTO Truck Intenders,body style
+Dodge,Ford shoppers,AUTO Ford Intenders,conquest
+Dodge,Chevrolet shoppers,AUTO Chevrolet Intenders,conquest
+Dodge,SUV shoppers,AUTO Body Style SUV Intender,body style
+Chrysler,Ford shoppers,AUTO Ford Intenders,conquest
+Chrysler,Chevrolet shoppers,AUTO Chevrolet Intenders,conquest
+Chrysler,SUV shoppers,AUTO Body Style SUV Intender,body style
+Toyota,Honda shoppers,AUTO Make Honda Intenders,conquest
+Toyota,Hyundai shoppers,AUTO Make Hyundai Intenders,conquest
+Toyota,SUV shoppers,AUTO Body Style SUV Intender,body style
+Toyota,Truck shoppers,AUTO Truck Intenders,body style
+Toyota,Hybrid vehicle shoppers,AUTO Hybrid Intenders,body style
+Honda,Toyota shoppers,AUTO Make Toyota Intenders,conquest
+Honda,Hyundai shoppers,AUTO Make Hyundai Intenders,conquest
+Honda,SUV shoppers,AUTO Body Style SUV Intender,body style
+Honda,Sedan shoppers,AUTO Body Style Sedan,body style
+Honda,Hybrid vehicle shoppers,AUTO Hybrid Intenders,body style
+Nissan,Toyota shoppers,AUTO Make Toyota Intenders,conquest
+Nissan,Honda shoppers,AUTO Make Honda Intenders,conquest
+Nissan,SUV shoppers,AUTO Body Style SUV Intender,body style
+Nissan,Truck shoppers,AUTO Truck Intenders,body style
+Hyundai,Kia shoppers,AUTO Make KIA Intenders,conquest
+Hyundai,Toyota shoppers,AUTO Make Toyota Intenders,conquest
+Hyundai,Honda shoppers,AUTO Make Honda Intenders,conquest
+Hyundai,SUV shoppers,AUTO Body Style SUV Intender,body style
+Hyundai,Electric vehicle shoppers,AUTO Electric Intenders,body style
+Kia,Hyundai shoppers,AUTO Make Hyundai Intenders,conquest
+Kia,Toyota shoppers,AUTO Make Toyota Intenders,conquest
+Kia,Honda shoppers,AUTO Make Honda Intenders,conquest
+Kia,SUV shoppers,AUTO Body Style SUV Intender,body style
+Kia,Electric vehicle shoppers,AUTO Electric Intenders,body style
+Subaru,Toyota shoppers,AUTO Make Toyota Intenders,conquest
+Subaru,Honda shoppers,AUTO Make Honda Intenders,conquest
+Subaru,Mazda shoppers,AUTO Make Mazda Intender,conquest
+Subaru,SUV shoppers,AUTO Body Style SUV Intender,body style
+Subaru,Hybrid vehicle shoppers,AUTO Hybrid Intenders,body style
+Mazda,Honda shoppers,AUTO Make Honda Intenders,conquest
+Mazda,Toyota shoppers,AUTO Make Toyota Intenders,conquest
+Mazda,Subaru shoppers,AUTO Make Subaru Intenders,conquest
+Mazda,SUV shoppers,AUTO Body Style SUV Intender,body style
+Mazda,Sedan shoppers,AUTO Body Style Sedan,body style
+Volkswagen,Toyota shoppers,AUTO Make Toyota Intenders,conquest
+Volkswagen,Honda shoppers,AUTO Make Honda Intenders,conquest
+Volkswagen,Subaru shoppers,AUTO Make Subaru Intenders,conquest
+Volkswagen,SUV shoppers,AUTO Body Style SUV Intender,body style
+Volkswagen,Electric vehicle shoppers,AUTO Electric Intenders,body style
+Mitsubishi,Nissan shoppers,AUTO Make Nissan,conquest
+Mitsubishi,Hyundai shoppers,AUTO Make Hyundai Intenders,conquest
+Mitsubishi,Kia shoppers,AUTO Make KIA Intenders,conquest
+Mitsubishi,SUV shoppers,AUTO Body Style SUV Intender,body style
+Lincoln,Cadillac shoppers,AUTO Make Cadillac,conquest
+Lincoln,Lexus shoppers,AUTO Make Lexus,conquest
+Lincoln,BMW shoppers,AUTO Make BMW,conquest
+Lincoln,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Lincoln,SUV shoppers,AUTO Body Style SUV Intender,body style
+Lexus,BMW shoppers,AUTO Make BMW,conquest
+Lexus,Mercedes-Benz shoppers,AUTO Make Mercedes Benz,conquest
+Lexus,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Lexus,SUV shoppers,AUTO Body Style SUV Intender,body style
+Acura,Lexus shoppers,AUTO Make Lexus,conquest
+Acura,Infiniti shoppers,AUTO Make Infiniti,conquest
+Acura,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Acura,SUV shoppers,AUTO Body Style SUV Intender,body style
+Infiniti,Lexus shoppers,AUTO Make Lexus,conquest
+Infiniti,BMW shoppers,AUTO Make BMW,conquest
+Infiniti,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Infiniti,SUV shoppers,AUTO Body Style SUV Intender,body style
+BMW,Mercedes-Benz shoppers,AUTO Make Mercedes Benz,conquest
+BMW,Audi shoppers,AUTO Make Audi,conquest
+BMW,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+BMW,SUV shoppers,AUTO Body Style SUV Intender,body style
+Mercedes-Benz,BMW shoppers,AUTO Make BMW,conquest
+Mercedes-Benz,Audi shoppers,AUTO Make Audi,conquest
+Mercedes-Benz,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Mercedes-Benz,SUV shoppers,AUTO Body Style SUV Intender,body style
+Audi,BMW shoppers,AUTO Make BMW,conquest
+Audi,Mercedes-Benz shoppers,AUTO Make Mercedes Benz,conquest
+Audi,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Audi,SUV shoppers,AUTO Body Style SUV Intender,body style
+Volvo,Audi shoppers,AUTO Make Audi,conquest
+Volvo,Lexus shoppers,AUTO Make Lexus,conquest
+Volvo,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Volvo,SUV shoppers,AUTO Body Style SUV Intender,body style
+Genesis,Lexus shoppers,AUTO Make Lexus,conquest
+Genesis,BMW shoppers,AUTO Make BMW,conquest
+Genesis,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Genesis,SUV shoppers,AUTO Body Style SUV Intender,body style
+Land Rover,BMW shoppers,AUTO Make BMW,conquest
+Land Rover,Mercedes-Benz shoppers,AUTO Make Mercedes Benz,conquest
+Land Rover,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Land Rover,SUV shoppers,AUTO Body Style SUV Intender,body style
+Jaguar,BMW shoppers,AUTO Make BMW,conquest
+Jaguar,Mercedes-Benz shoppers,AUTO Make Mercedes Benz,conquest
+Jaguar,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Jaguar,SUV shoppers,AUTO Body Style SUV Intender,body style
+Porsche,BMW shoppers,AUTO Make BMW,conquest
+Porsche,Audi shoppers,AUTO Make Audi,conquest
+Porsche,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Porsche,SUV shoppers,AUTO Body Style SUV Intender,body style
+Alfa Romeo,BMW shoppers,AUTO Make BMW,conquest
+Alfa Romeo,Audi shoppers,AUTO Make Audi,conquest
+Alfa Romeo,Luxury vehicle shoppers,AUTO Luxury Vehicle Intenders,body style
+Alfa Romeo,SUV shoppers,AUTO Body Style SUV Intender,body style
+*,SUV shoppers,AUTO Body Style SUV Intender,body style
+*,Lease ending soon,AUTO Lease Expiring,lifecycle
+*,New-vehicle shoppers,AUTO Type New Intender,lifecycle

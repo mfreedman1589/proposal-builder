@@ -318,8 +318,10 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                 f"{safe}_report_{datetime.now():%Y%m%d_%H%M%S}.pptx")
             try:
                 takeaways = current if current is not None else draft_now()
-                next_lines = gs.whats_next((whats_next or "").splitlines(), polk_planned=False,
-                                           campaign_month=int(campaign_month))
+                next_lines = gs.whats_next(
+                    (whats_next or "").splitlines(), polk_planned=False,
+                    campaign_month=int(campaign_month),
+                    widen=[names[sid] for sid in group.account.get("widen") or ()])
                 if account_stores.all_on_one_line(group):
                     # Stores on one line share one ZIP list: no per-store tiers ahead.
                     next_lines = [line for line in next_lines if line != gs.ZIP_TIER_NEXT]

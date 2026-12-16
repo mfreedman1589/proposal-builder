@@ -797,6 +797,8 @@ def _campaign_block(slide, proto, facts, left, top, width):
                   if rt["clicks"] else "")
         lines.append(("Retargeting", f"Video{since}: {_fmt_int(rt['impressions'])} impressions"
                                      f"{clicks}", None))
+    if facts.get("widen"):
+        lines.append(("Next", gs.WIDEN_STORE, None))
     if facts["central_visitors"] and facts["group_site"]:
         lines.append(("Group site", f"{_fmt_int(facts['central_visitors'])} households also "
                                     f"visited {facts['group_site']}", None))
@@ -1172,12 +1174,25 @@ def _fill_store_tiers(slide, group, row, facts):
                 tiles.append((_fmt_pct(facts["sales_with_new"], 0), "Of sales with",
                               f"{plural(len(new), 'ZIP code')} added"))
     _tier_tiles(slide, tiles)
-    png = group_zip_map.tier_map(facts, 4.4, 2.6)
+    audiences = (group.account.get("audience_tests") or {}).get(row["store"].store_id) or []
+    map_h = 2.3 if audiences else 2.9
+    png = group_zip_map.tier_map(facts, 4.4, map_h)
     if png:
         rws._text(slide, "MapKey", 0.5, 3.16, 4.4, 0.22,
                   "Darker: higher attributed rate." + (" Green dashed outline: new ZIP codes."
                                                        if new else ""), 9, color=GREY)
-        rws._picture(slide, png, 0.5, 3.4, 4.4, 2.6)
+        rws._picture(slide, png, 0.5, 3.4, 4.4, map_h)
+    if audiences:
+        # Up to four, two to a row under the map.
+        _header(slide, "Audiences to test", 0.5, 5.78, 4.4)
+        for i, label in enumerate(audiences[:4]):
+            x, y = 0.5 + (i % 2) * 2.25, 6.06 + (i // 2) * 0.33
+            pill = _panel(slide, x, y, 2.15, 0.28)
+            pill.adjustments[0] = 0.5
+            pill.name = "AudiencePill"
+            text = rws._text(slide, "AudienceToTest", x, y, 2.15, 0.28, label, 9.5,
+                             color=rws.NAVY, anchor=MSO_ANCHOR.MIDDLE)
+            text.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
 
     def rate(r):
         return _fmt_pct(r["rate"], 1) if r["rate"] is not None else gr.NO_VALUE

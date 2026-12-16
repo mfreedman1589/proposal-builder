@@ -42,6 +42,7 @@ from datetime import date
 
 import attribution_modeling as am
 import account_service
+import audience_tests
 import group_report as gr
 import service_pages
 import store_zip_tiers
@@ -157,6 +158,9 @@ def households_per_month(lines):
     if not months:
         return None
     return int(round(sum(months.values()) / len(months) / HOUSEHOLD_ROUND)) * HOUSEHOLD_ROUND
+
+
+WIDEN_FREQUENCY = 5.0        # monthly frequency above this earns the widen nudge
 
 
 def monthly_frequency(lines):
@@ -645,6 +649,21 @@ def build_account(attribution, delivery, ott=None, profile=None, roster=None, mo
                 "by_store": {s.store_id: sum(
                     service_pages.breakdown(latest_pages.get(d))["total"] for d in s.sites)
                     for s in group.stores}}
+    # Audiences to test: by the make each store's lines target, never one the
+    # account already runs on any line, unless the rep set or cleared the
+    # store's own (profile "audience_tests").
+    own = profile.get("audience_tests") or {}
+    running = [seg for line in lines.values() for seg in line.segments]
+    account["audience_tests"] = {
+        s.store_id: (audience_tests.clean(own[s.store_id]) if s.store_id in own
+                     else audience_tests.for_makes(
+                         [m for c in account["store_lines"].get(s.store_id, ())
+                          if c in lines for m in lines[c].makes], running))
+        for s in group.stores}
+    # The widen nudge: a store whose households see the ad more than five
+    # times a month. The frequency itself is never printed.
+    account["widen"] = [s.store_id for s in group.stores
+                        if (account["frequency"].get(s.store_id) or 0) > WIDEN_FREQUENCY]
     account["zip_pages"] = zip_pages(group, account, attribution, lines, period, whole,
                                      store_zips, polk, store_points, new_zips)
     group.account = account

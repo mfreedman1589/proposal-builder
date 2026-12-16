@@ -836,6 +836,130 @@ def check_zip_tiers():
           and "tier" not in text.lower() and "Of new-vehicle" in text, text[:500])
 
 
+def check_audiences_and_widen():
+    print()
+    print("== Audiences to test, and the widen nudge ==")
+    import csv
+    import audience_tests as aud
+    import group_story as story
+    rows = list(csv.DictReader(open(aud.PATH, encoding="utf-8")))
+    known = {r["segment"] for r in csv.DictReader(
+        open(REPO / "audience_segment_tags.csv", encoding="utf-8"))}
+    check("every suggestion's segment is a real catalog segment, none of them custom",
+          rows and all(r["segment"] in known and not r["segment"].upper().startswith("CUSTOM")
+                       for r in rows), [r["segment"] for r in rows if r["segment"] not in known])
+    check("the kinds are conquest, body style and lifecycle; lifecycle only on the any-make row",
+          {r["kind"] for r in rows} == {"conquest", "body style", "lifecycle"}
+          and all(r["make"] == "*" for r in rows if r["kind"] == "lifecycle"))
+    labels = " ".join(r["label"].lower() for r in rows)
+    check("no travel, lifestyle or outdoor audience, and none of the three removed labels",
+          not any(w in labels for w in ("outdoor", "travel", "famil", "minivan", "performance",
+                                        "luxury shoppers", "gm brand", "tesla")))
+    check("a Kia store: two conquest makes, then its first body style",
+          aud.for_makes(["Kia"]) == ["Hyundai shoppers", "Toyota shoppers", "SUV shoppers"],
+          aud.for_makes(["Kia"]))
+    check("a Lincoln store: two conquest makes, then luxury vehicle shoppers",
+          aud.for_makes(["Lincoln"])
+          == ["Cadillac shoppers", "Lexus shoppers", "Luxury vehicle shoppers"],
+          aud.for_makes(["Lincoln"]))
+    check("a store already running the SUV segment gets its next body style instead",
+          aud.for_makes(["Kia"], ["AUTO Body Style SUV Intender"])
+          == ["Hyundai shoppers", "Toyota shoppers", "Electric vehicle shoppers"])
+    check("a segment that only sounds alike does not count as running: a campaign on AFIRST "
+          "Luxury Shoppers still gets Luxury vehicle shoppers",
+          aud.for_makes(["Lincoln"], ["AFIRST Luxury Shoppers"])
+          == ["Cadillac shoppers", "Lexus shoppers", "Luxury vehicle shoppers"])
+    check("a conquest the account runs on any line is skipped, its Expanded version too, and "
+          "a stacked line is read segment by segment",
+          aud.for_makes(["Kia"], ["HH Income 75K Plus, AUTO Make Hyundai Intenders Expanded"])
+          == ["Toyota shoppers", "Honda shoppers", "SUV shoppers"],
+          aud.for_makes(["Kia"], ["HH Income 75K Plus, AUTO Make Hyundai Intenders Expanded"]))
+    check("the fallbacks appear only when fewer than three are left",
+          aud.for_makes(["Buick"], ["AUTO Make RAM"])
+          == ["Ford shoppers", "SUV shoppers", "Lease ending soon"]
+          and "Lease ending soon" not in aud.for_makes(["Ford"]))
+    check("a make the file does not list gets the any-make rows; no make, nothing",
+          aud.for_makes(["Qa-Test-Make"])
+          == ["SUV shoppers", "Lease ending soon", "New-vehicle shoppers"]
+          and aud.for_makes([]) == [])
+    check("a store that sells two makes is never offered its own make as a conquest",
+          "Chevrolet shoppers" not in aud.for_makes(["Ford", "Chevrolet"])
+          and "Ford shoppers" not in aud.for_makes(["Ford", "Chevrolet"]),
+          aud.for_makes(["Ford", "Chevrolet"]))
+
+    g = acc.build_account(fx.attribution(), fx.delivery(), modeled=fx.modeled())
+    tests = g.account["audience_tests"]
+    running = {seg for line in g.account["lines"].values() for seg in line.segments}
+    check("the build gives each store at most three, none the account runs on any line",
+          tests and all(len(v) <= 3 for v in tests.values())
+          and not {aud.segment_key(r["segment"]) for r in rows
+                   if r["label"] in {label for v in tests.values() for label in v}
+                   and r["make"] != "*"} & aud.running_keys(running), tests)
+    first = g.stores[0].store_id
+    edited = acc.build_account(fx.attribution(), fx.delivery(), modeled=fx.modeled(),
+                               profile=dict(g.profile, audience_tests={first: ["Hybrid vehicle shoppers"]}))
+    cleared = acc.build_account(fx.attribution(), fx.delivery(), modeled=fx.modeled(),
+                                profile=dict(g.profile, audience_tests={first: []}))
+    check("the rep's own list wins, and an empty one clears the store's",
+          edited.account["audience_tests"][first] == ["Hybrid vehicle shoppers"]
+          and cleared.account["audience_tests"][first] == [])
+
+    check("the widen nudge names the stores and never a number",
+          story.widen_next(["QA-TEST North", "QA-TEST South"]).startswith(
+              "Widen the geography and audiences for QA-TEST North and QA-TEST South")
+          and not any(ch.isdigit() for ch in story.widen_next(["North"]) + story.WIDEN_STORE)
+          and story.widen_next([]) == "")
+    lines = story.whats_next(["Add the service spot."], widen=["QA-TEST North"])
+    check("What's Next carries it once, after the rep's own lines",
+          lines[0] == "Add the service spot." and sum("Widen" in line for line in lines) == 1
+          and story.whats_next(["Widen it ourselves."], widen=["QA-TEST North"])
+          == ["Widen it ourselves."], lines)
+    g.account["frequency"] = {s.store_id: 6.2 for s in g.stores}
+    high = [s.store_id for s in g.stores
+            if g.account["frequency"][s.store_id] > acc.WIDEN_FREQUENCY]
+    check("a store is nudged above five a month", len(high) == len(g.stores)
+          and acc.WIDEN_FREQUENCY == 5.0)
+
+    template = REPO / "REPORT_MASTER_v0_19.pptx"
+    if not template.exists():
+        print("  SKIP  REPORT_MASTER_v0_19.pptx not present")
+        return
+    import group_report_slides as slides
+    import slide_map
+    from pptx import Presentation
+    att = fx.attribution()
+    dc = [f"200{n:02d}" for n in (1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 15)]
+    att.by_zip = [fx._row(z, 20000, 600 + 150 * i) for i, z in enumerate(dc)]
+    built = acc.build_account(att, fx.delivery(), modeled=fx.modeled(),
+                              store_zips={first: dc})
+    built.account["widen"] = [first]
+    out = TMP / "account_audiences.pptx"
+    slides.build_group_deck(str(template), built, att, fx.delivery(), str(out),
+                            report_title="Campaign Review",
+                            whats_next=story.whats_next([], widen=[built.stores[0].name]),
+                            lead_with=story.LEAD_PAGE_VIEWS)
+    prs = Presentation(str(out))
+    keys = [slide_map.notes_key(sl) for sl in prs.slides]
+    texts = [" | ".join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame)
+             for sl in prs.slides]
+    zip_page = texts[keys.index(slides.STORE_ZIP_KEY)]
+    wanted = built.account["audience_tests"][first]
+    check("the store's ZIP page shows its audiences to test",
+          "audiences to test" in zip_page.lower() and wanted
+          and all(label in zip_page for label in wanted), (wanted, zip_page[-300:]))
+    nudged = [t for k, t in zip(keys, texts) if k == slides.STORE_KEY and "Widen the geography" in t]
+    check("only the nudged store's page carries the nudge, and What's Next names it",
+          len(nudged) == 1 and any("Widen the geography and audiences for" in t
+                                   for k, t in zip(keys, texts) if k == "report:takeaways"),
+          len(nudged))
+    # The delivery recap is the report template's own slide (its frequency
+    # tile is every report's); nothing the account build writes names one.
+    ours = " || ".join(t for k, t in zip(keys, texts) if k != "report:delivery_recap").lower()
+    check("the nudge and the pages it sits on never state a frequency",
+          "frequency" not in ours and "times a month" not in ours
+          and "per household" not in ours)
+
+
 def main():
     check_lines()
     check_build()
@@ -845,6 +969,7 @@ def main():
     check_service()
     check_service_spot()
     check_zip_tiers()
+    check_audiences_and_widen()
     if failures:
         print(f"\n{len(failures)} FAILED:")
         for label in failures:

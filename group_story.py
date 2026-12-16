@@ -808,9 +808,28 @@ ZIP_TIER_NEXT = ("By month three, the trend data will support ZIP code tiers for
                  "A tier that earns more impressions and a B tier that gets fewer.")
 
 
-def whats_next(rep_lines, polk_planned=False, campaign_month=None):
+WIDEN_STORE = ("Widen the geography and audiences. The households reached today see the ad "
+               "often, and new ZIP codes and audiences would reach new ones.")
+
+
+def widen_next(names):
+    """What's Next's line for the stores whose households see the ad often
+    (never the frequency itself), or ""."""
+    names = [n for n in names or () if n]
+    if not names:
+        return ""
+    who = _join(names)
+    return (f"Widen the geography and audiences for {who}: the households "
+            f"{'it reaches' if len(names) == 1 else 'they reach'} today see the ad often, and "
+            f"new ZIP codes and audiences would reach new ones.")
+
+
+def whats_next(rep_lines, polk_planned=False, campaign_month=None, widen=()):
     """The rep's own lines, then the standing ones this report earns."""
     lines = [line.strip() for line in (rep_lines or []) if line and line.strip()]
+    nudge = widen_next(widen)
+    if nudge and not any("widen" in line.lower() for line in lines):
+        lines.append(nudge)
     if polk_planned and not any("polk" in line.lower() for line in lines):
         lines.append(POLK_NEXT)
     if (campaign_month and campaign_month <= ZIP_TIER_MONTHS
@@ -875,6 +894,7 @@ def store_facts(group, row, median_rate, places=(), standing=""):
         "visitor_rate": row.get("visitor_rate"),
         "service_views": _category_views(group, store.sites).get("Service", 0),
         "service": service_views(group, store.sites),
+        "widen": store.store_id in ((group.account or {}).get("widen") or ()),
         "flagged": store.store_id in response_flagged(group),
     }
 
