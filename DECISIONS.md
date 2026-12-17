@@ -1390,3 +1390,53 @@ show; the ZIP slide gives way to the group ZIP map when one is drawn (the same g
 modeled month adds the modeled footnote. A group of separate advertisers gets neither: its
 ZIP rows and referral rows are several pixels' and do not add up to one picture.
 Guard: `tests/test_account_stores.py`.
+
+### Flight continuity: back, on evidence only (2026-12-17, Matt, same day)
+
+The morning's fix removed every word about the time between flights. Matt restored the
+recommendation behind a test: it may appear only when a flight's first week ran at 0.75x or
+less of the prior flight's last full week, in at least two flights
+(`report_assembly.flight_restarts`). One low restart is not a pattern, and the schedule alone
+is never a reason. "Last full week" is the prior flight's last on-air week of six days or
+more; a first week under four days, or still accruing visits, is not read. With the evidence
+the trend thread's action may be "Run the next flights back to back...", the facts carry the
+restarts and the dark dates, and a drafted sentence about the breaks is allowed; without it
+all of that is absent and such a sentence is stripped. On the flighted bank fixture every
+flight opened at or above where the last closed (0.94% after 0.61%, 1.30% after 1.10%, 1.17%
+after 1.16%), so that report says nothing about its breaks.
+Guard: `tests/test_flighted_report_fixes.py` (`check_continuity_on_evidence`).
+
+### Stores inside one account: Stores and sites by site, the audience mismatch, and one page rule (2026-12-17, Matt)
+
+**Stores and sites is a tick per site, nothing to type.** The panel was a table the rep typed
+into (store, sites, Campaign IDs), with unplaced sites listed in a caption. It is now one row
+per site (`account_stores.site_rows`). An account with saved stores keeps them exactly as
+saved; a site found since is an unticked row marked "new", so nothing reaches an existing
+account's report unless the rep ticks it. An account with no saved stores gets every site in
+the export, ticked at 5% of the page views or more. A name comes from the saved list, then
+the Analyst file's Dealer for that site, then the account plus the site; a name the app
+guessed from a line's audience ("Honda") no longer stands. No rule merges a site into a
+store: a site on another company's platform is its own row, and the rep's "Part of" picker is
+the only way two rows become one store. An unticked site is recorded as left out
+(`group_report.IGNORED_SITE`), so the site matcher cannot place it behind the rep's back and
+a saved account does not offer it as new twice. A store that is its own campaign line in an
+account of several lines stays ticked whatever its site carries: the line makes it a store.
+The existing line and site matching is untouched.
+
+**Audience mismatch** (`audience_mismatches`): a ticked store whose make has no make audience
+in the delivery export's segment names while another make has one. It is a line on the rep's
+review list and never client copy by itself; a tick under Next steps adds "Add an audience
+for <make> shoppers". A store's make is read from its name, else its site's address; a
+commercial, fleet, truck or used-only site has none, and neither does a name that reads as
+two makes, so neither is ever a mismatch. An account that runs no make audience at all has
+nothing to be mismatched with.
+
+**A page is its Traffic Category.** The Analyst's Full Analysis file de-duplicates its own
+Category column: a car viewed on two stores' sites keeps "VDP" on one row and reads "Other"
+on the rest. `analyst_csv_import` read that column, so each store lost the shared cars
+credited elsewhere: 179 / 149 / 47 viewed on a three-site file where the engine's
+`count_vehicles` gives 186 / 151 / 47. It now reads Traffic Category when the file has it,
+the same page the engine counts. Sold figures did not move (99 / 68 / 8).
+
+Guards: `tests/test_account_stores.py` (`check_site_rows`, `check_audience_mismatch`, the
+shared-car check).

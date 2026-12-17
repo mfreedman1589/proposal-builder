@@ -311,6 +311,21 @@ def check_one_line():
     print()
     print("== The Analyst's Full Analysis file ==")
     parsed = csv_in.pages_from_rows(fx.analyst_rows())
+    # The file's Category is de-duplicated (a shared car's second copy reads
+    # "Other"); "Traffic Category" is what the page is, and what is counted.
+    shared = [{"Page Url": "https://www.qa-test-a.example/used/2022-make-model-0a0a0a0a0a0a",
+               "Attributed Unique Visitors": "4", "Category": "Used VDP",
+               "Traffic Category": "Used VDP", "Dealer": "QA-TEST A",
+               "Sold_Status": "Available", "Is Sold": "False", "VIN": "N/A", "Type": "Used"},
+              {"Page Url": "https://www.qa-test-b.example/used/2022-make-model-0a0a0a0a0a0a",
+               "Attributed Unique Visitors": "2", "Category": "Other",
+               "Traffic Category": "Used VDP", "Dealer": "QA-TEST B",
+               "Sold_Status": "Available", "Is Sold": "False", "VIN": "N/A", "Type": "Used"}]
+    both = csv_in.pages_from_rows(shared)
+    check("a car viewed on two stores' sites is a vehicle page at both, whatever the file's "
+          "de-duplicated Category says",
+          both["rows"] == 2 and {p[0] for p in both["pages"]}
+          == {csv_in.site_key("QA-TEST A"), csv_in.site_key("QA-TEST B")}, both)
     check("only vehicle rows are read; a row that joined addresses is counted",
           parsed["rows"] == 8 and parsed["joined"] == 1 and len(parsed["dealers"]) == 4, parsed)
     names = {s.store_id: s.name for s in g.stores}
@@ -404,6 +419,144 @@ def check_one_line():
           and "One campaign line serving 3 stores" in texts[0])
     check("the wording stays inside the report's rules: viewed, never shopped; no credit",
           "shopped" not in whole.lower() and "not sales credited to the campaign" in whole)
+
+
+def check_site_rows():
+    print()
+    print("== Stores and sites: one row per site, a tick each, nothing to type ==")
+    import analyst_csv_import as csv_in
+    import group_report as gr
+    att, dlv = fx.one_line_attribution(), fx.one_line_delivery()
+    visits, _pages = gr._sites(att)
+    honda, ford, work = (fx.ONE_SITES[k] for k in ("QA-TEST Honda", "QA-TEST Ford",
+                                                   "QA-TEST Ford Commercial"))
+    first = acc.build_account(att, dlv)
+    names = csv_in.dealer_by_site(fx.analyst_rows())
+    check("the Analyst file names each site by the dealer its pages carry",
+          names.get(honda) == "QA-TEST Honda" and names.get(ford) == "QA-TEST Ford", names)
+    rows = acc.site_rows(first, visits, saved=False, analyst_names=names, account="QA-TEST Motors")
+    by = {r["site"]: r for r in rows}
+    check("no saved stores: one row per site found in the export",
+          sorted(by) == sorted([honda, ford, work]) and len(rows) == 3, [r["site"] for r in rows])
+    check("...each ticked, since each has 5% or more of the page views",
+          all(r["use"] and r["share"] >= 0.05 and not r["note"] for r in rows),
+          [(r["site"], r["use"], round(r["share"], 3)) for r in rows])
+    check("a name guessed from the line's audience gives way to the Analyst file's dealer",
+          first.stores[0].name == "Honda" and by[honda]["store"] == "QA-TEST Honda", by[honda])
+    check("...named from the Analyst file, and with no file the account plus the site",
+          by[ford]["store"] == "QA-TEST Ford"
+          and {r["site"]: r["store"] for r in acc.site_rows(first, visits, account="QA-TEST Motors")}[ford]
+          == f"QA-TEST Motors ({ford})")
+    small = dict(visits)
+    small["qa-test-parts.example"] = 3
+    low = {r["site"]: r for r in acc.site_rows(first, small, account="QA-TEST Motors")}
+    check("a site under 5% of the page views is a row, unticked",
+          low["qa-test-parts.example"]["use"] is False and low[ford]["use"] is True)
+    working = acc.apply_site_rows(first.profile, rows, "QA-TEST Motors")
+    g = acc.build_account(att, dlv, profile=working)
+    check("the ticked rows are the stores: three stores on the account's one line, no site "
+          "left over",
+          len(g.stores) == 3 and not g.unassigned_sites
+          and all(ids == [fx.ONE_LINE] for ids in g.account["store_lines"].values()),
+          ([s.name for s in g.stores], g.unassigned_sites))
+    unticked = [dict(r, use=(r["site"] != work)) for r in rows]
+    w2 = acc.apply_site_rows(first.profile, unticked, "QA-TEST Motors")
+    g2 = acc.build_account(att, dlv, profile=w2)
+    check("an unticked row is not a store, is not placed with one, and raises no review line",
+          len(g2.stores) == 2 and work not in [d for st_ in g2.stores for d in st_.sites]
+          and w2["sites"][work] == gr.IGNORED_SITE and not g2.unassigned_sites
+          and not any(c["kind"] == "site_no_store" for c in g2.checks),
+          ([s.sites for s in g2.stores], g2.unassigned_sites))
+    part = [dict(r, part_of=("QA-TEST Ford" if r["site"] == work else "")) for r in rows]
+    w3 = acc.apply_site_rows(first.profile, part, "QA-TEST Motors")
+    g3 = acc.build_account(att, dlv, profile=w3)
+    fords = next(s for s in g3.stores if s.name == "QA-TEST Ford")
+    check("\"Part of\" puts a site with another row's store; nothing merges without it",
+          len(g3.stores) == 2 and sorted(fords.sites) == sorted([ford, work]), fords.sites)
+
+    saved = gr.confirm_profile(w2)                  # two stores saved; the third site left out
+    again = acc.build_account(att, dlv, profile=saved)
+    more = dict(visits)
+    more["qa-test-new.example"] = 400
+    rows2 = acc.site_rows(again, more, saved=True, analyst_names=names, account="QA-TEST Motors")
+    by2 = {r["site"]: r for r in rows2}
+    check("saved stores come back exactly as saved, ticked",
+          [s.name for s in again.stores] == [s.name for s in g2.stores]
+          and all(by2[d]["use"] for st_ in again.stores for d in st_.sites))
+    check("a site found since is an unticked row marked new, whatever its page views",
+          by2["qa-test-new.example"]["use"] is False
+          and by2["qa-test-new.example"]["note"] == acc.NEW_SITE_NOTE
+          and by2["qa-test-new.example"]["share"] > 0.05, by2["qa-test-new.example"])
+    check("a site left out before stays unticked and is not new again",
+          by2[work]["use"] is False and by2[work]["note"] == "")
+    untouched = acc.build_account(att, dlv, profile=acc.apply_site_rows(again.profile, rows2,
+                                                                        "QA-TEST Motors"))
+    check("nothing is added to a saved account's report unless the rep ticks it",
+          [(s.name, sorted(s.sites)) for s in untouched.stores]
+          == [(s.name, sorted(s.sites)) for s in again.stores])
+    multi = acc.build_account(fx.attribution(), fx.delivery())
+    mv, _p = gr._sites(fx.attribution())
+    mrows = acc.site_rows(multi, mv, account="QA-TEST Motors")
+    check("a store that is its own campaign line stays ticked whatever its site carries",
+          all(r["use"] for r in mrows if r["_id"]) and len([r for r in mrows if r["_id"]]) >= len(multi.stores),
+          [(r["store"], r["use"]) for r in mrows])
+    same = acc.build_account(fx.attribution(), fx.delivery(),
+                             profile=acc.apply_site_rows(multi.profile, mrows, multi.name))
+    check("...and laying the untouched rows back changes no store",
+          [sorted(s.sites) for s in same.stores if s.sites]
+          == [sorted(s.sites) for s in multi.stores if s.sites]
+          and same.account["store_lines"] == multi.account["store_lines"],
+          (same.account["store_lines"], multi.account["store_lines"]))
+
+
+def check_audience_mismatch():
+    print()
+    print("== Audience mismatch: a store whose make has no audience while another make does ==")
+    check("a store's make is read from its name, else its site",
+          acc.store_make("QA-TEST Honda") == "Honda"
+          and acc.store_make("QA-TEST Motors (qa-test-ford.example)", ["qa-test-ford.example"]) == "Ford"
+          and acc.store_make("QA-TEST Land Rover") == "Land Rover")
+    check("a commercial, truck or used-only site has no make, nor a name that reads as two",
+          acc.store_make("QA-TEST Ford Commercial") == ""
+          and acc.store_make("QA-TEST Ford", ["qa.worktrucksolutions.example"]) == ""
+          and acc.store_make("QA-TEST Used Cars") == "" and acc.store_make("QA-TEST Ford Lincoln") == ""
+          and acc.store_make("QA-TEST Stratford") == "")
+    multi = acc.build_account(fx.attribution(), fx.delivery())
+    have = acc.make_audiences(multi.account["lines"])
+    found = acc.audience_mismatches(multi)
+    makes = {s.name: acc.store_make(s.name, s.sites) for s in multi.stores}
+    check("the makes with a make audience come from the delivery export's segment names",
+          have and all(isinstance(m, str) for m in have), have)
+    check("a store is a mismatch exactly when its make has no audience and another make does",
+          {m["store"] for m in found} == {n for n, mk in makes.items() if mk and mk not in have}
+          and all(m["make"] not in have for m in found), (found, makes, have))
+    if found:
+        line = acc.mismatch_review_line(found[0])
+        check("the review line names the store, its make and the makes that do have an audience",
+              found[0]["store"] in line and f"{found[0]['make']} shoppers" in line
+              and f"{have[0]} shoppers" in line, line)
+        check("the next step, only when ticked, reads \"Add an audience for <make> shoppers\"",
+              acc.mismatch_next_step(found[0]["make"]) == f"Add an audience for {found[0]['make']} shoppers")
+    att, dlv = fx.one_line_attribution(), fx.one_line_delivery()
+    first = acc.build_account(att, dlv)
+    import group_report as gr
+    visits, _p = gr._sites(att)
+    import analyst_csv_import as csv_in
+    rows = acc.site_rows(first, visits, analyst_names=csv_in.dealer_by_site(fx.analyst_rows()),
+                         account="QA-TEST Motors")
+    g = acc.build_account(att, dlv, profile=acc.apply_site_rows(first.profile, rows, "QA-TEST Motors"))
+    one = acc.audience_mismatches(g)
+    check("one Honda line serving a Honda store, a Ford store and a commercial site: only the "
+          "Ford store is a mismatch",
+          [(m["store"], m["make"]) for m in one] == [("QA-TEST Ford", "Ford")], one)
+    off = [dict(r, use=(r["store"] != "QA-TEST Ford")) for r in rows]
+    g_off = acc.build_account(att, dlv, profile=acc.apply_site_rows(first.profile, off, "QA-TEST Motors"))
+    check("an unticked store is never a mismatch", acc.audience_mismatches(g_off) == [])
+    no_make = acc.build_account(att, dlv)
+    for line in no_make.account["lines"].values():
+        line.segments = ["HH Income 75K Plus"]
+    check("an account with no make audience at all has nothing to be mismatched with",
+          acc.audience_mismatches(no_make) == [])
 
 
 def check_service():
@@ -1075,6 +1228,8 @@ def main():
     check_roster_and_profile()
     check_period()
     check_one_line()
+    check_site_rows()
+    check_audience_mismatch()
     check_service()
     check_service_spot()
     check_zip_tiers()

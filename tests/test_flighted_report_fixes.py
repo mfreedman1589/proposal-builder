@@ -413,9 +413,50 @@ def check_cover_words():
           ra.customers_not_members("new members", "QA-TEST Federal Credit Union") == "new members"
           and ra.customers_not_members("new members", "QA-TEST Fitness") == "new members")
     check("the cost label", ra.CPV_TILE_LABEL == "Cost per visiting household")
-    check("no report mentions the time between flights",
+    check("the schedule alone never earns a continuity line",
           ra.continuity_action({"qualifies": True, "dark_gaps": ["Aug 17-30"], "reasons": ["rising_weeks"]})
           is None)
+
+
+def check_continuity_on_evidence():
+    print("\n7. Flight continuity: only on evidence")
+    import app
+    d = delivery()
+
+    def shaped(factors):
+        """The campaign with each later flight's first week at `factor` x the
+        rate of the flight before it (1.0: it opens where the last closed)."""
+        out = attribution()
+        weeks = list(out.weekly_trend)
+        for n, factor in zip((1, 2, 3), factors):
+            i = next(k for k, w in enumerate(weeks) if w.day >= FLIGHTS[n][0])
+            w = weeks[i]
+            rate = FLIGHT_RATES[n - 1] * factor
+            weeks[i] = DateSeriesPoint(w.day, w.delivered_impressions,
+                                       round(w.delivered_impressions * rate), rate)
+        out.weekly_trend = weeks
+        return out
+    calm = ra.trend_facts(shaped((1.0, 1.0, 1.0)), d)
+    check("every flight opened where the last one closed: nothing about the breaks",
+          calm["restarts"] == [] and not calm["restart_evidence"] and calm["dark_gaps"] == []
+          and ra.continuity_action(calm) is None, calm["restarts"])
+    once = ra.trend_facts(shaped((0.6, 1.0, 1.0)), d)
+    check("one flight restarting low is not enough",
+          [r["flight"] for r in once["restarts"]] == [2] and not once["restart_evidence"]
+          and ra.continuity_action(once) is None and once["dark_gaps"] == [], once["restarts"])
+    twice = ra.trend_facts(shaped((0.6, 0.75, 1.0)), d)
+    line = ra.continuity_action(twice)
+    check("two flights whose first week ran at 0.75x or less of the last full week before: the "
+          "line may appear",
+          twice["restart_evidence"] and [r["flight"] for r in twice["restarts"]] == [2, 3]
+          and line and "in two flights the first week back ran at three-quarters or less" in line
+          and twice["dark_gaps"], (twice["restarts"], line))
+    check("0.8x is not a restart", ra.trend_facts(shaped((0.8, 0.8, 0.8)), d)["restarts"] == [])
+    draft = {"threads": [{"head": "t", "finding": "f", "meaning": "m",
+                          "action": "Run the next flights back to back, without a break."}]}
+    check("a drafted continuity line is removed without the evidence and allowed with it",
+          app._flight_schedule_violations(draft, {"trend": calm})
+          and app._flight_schedule_violations(draft, {"trend": twice}) == [])
 
 
 def check_zip_plan():
@@ -679,6 +720,7 @@ def main():
     check_zip_table()
     check_single_market()
     check_cover_words()
+    check_continuity_on_evidence()
     check_zip_plan()
     check_pages()
     check_sentence_rules()

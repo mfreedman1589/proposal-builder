@@ -378,29 +378,53 @@ def _result(job, eng, result, facts, coverage, previous):
 
 
 def spot_checks(eng, frame):
-    """Sites where most sold vehicles are listing-ID pages that were not
-    found and never showed a VIN (the engine's flag), as [{"site",
-    "not_found_no_vin", "sold"}]. A note for the rep; it changes no figure."""
+    """Per site, how many of its sold vehicles are listing-ID pages that were
+    not found and never showed a VIN: [{"site", "not_found_no_vin"}], sites
+    with none left out. Only the count is kept. Whether a store is flagged,
+    and the sold figure beside the count, come from the store's own row on
+    the panel (`scan_notes`), so the flag can never quote a sold figure the
+    table does not show. A note for the rep; it changes no figure."""
     try:
         own = eng.store_frame(frame, store_col="")
-        sold = own[own["Is Sold"]].drop(columns=["Dealer"], errors="ignore")
-        return [{"site": f["dealer"], "not_found_no_vin": f["not_found_no_vin"], "sold": f["sold"]}
-                for f in eng.unconfirmed_404_sites(sold)]
+        sold = own[own["Is Sold"]]
+        counts = {}
+        for url, status, vin in zip(sold["Page Url"], sold["Sold_Status"],
+                                    sold["VIN"] if "VIN" in sold.columns else [""] * len(sold)):
+            if (str(status).startswith("SOLD (404") and not _is_vin(str(vin).strip())
+                    and eng.listing_id(url)):
+                counts[_domain(url)] = counts.get(_domain(url), 0) + 1
+        return [{"site": site, "not_found_no_vin": n} for site, n in sorted(counts.items())]
     except Exception as exc:                                              # noqa: BLE001
         print(f"[analyst_scan] spot checks not worked out: {exc!r}")
         return []
 
 
-def scan_notes(result, names=None):
+SPOT_CHECK_SHARE = 0.5      # more than this share of a store's sold vehicles
+
+
+def scan_notes(result, names=None, sold=None):
     """What the rep should know about a finished scan beyond its figures, as
     {"check": [sentence], "info": [sentence]}: "check" lines ask for a look at
     the dealer's site before the report goes out, "info" lines only report.
-    For the builder page, never the deck. `names` is {site: store name}."""
+    For the builder page, never the deck. `names` is {site: store name};
+    `sold` is {store name: the sold figure on that store's row of the panel}.
+    A store is flagged when more than half of that figure is listing-ID
+    pages that were not found and never showed a VIN; the line quotes the
+    row's own sold figure, and a store with no row figure is never flagged."""
     names = names or {}
     out = {"check": [], "info": []}
-    flags = (result or {}).get("spot_check") or []
+    bare = {}
+    for f in (result or {}).get("spot_check") or []:
+        store = names.get(f["site"]) or f["site"]
+        bare[store] = bare.get(store, 0) + int(f.get("not_found_no_vin") or 0)
+    flags = []
+    for store, count in bare.items():
+        row_sold = int((sold or {}).get(store) or 0)
+        count = min(count, row_sold)
+        if row_sold and count / row_sold > SPOT_CHECK_SHARE:
+            flags.append({"store": store, "not_found_no_vin": count, "sold": row_sold})
     if flags:
-        who = ", ".join(f"{names.get(f['site']) or f['site']} ({f['not_found_no_vin']:,} of "
+        who = ", ".join(f"{f['store']} ({f['not_found_no_vin']:,} of "
                         f"{f['sold']:,} sold)" for f in flags)
         one = len(flags) == 1
         where = "this store's site" if one else "these stores' sites"

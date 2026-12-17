@@ -618,7 +618,8 @@ def build_account(attribution, delivery, ott=None, profile=None, roster=None, mo
         "retargeting_impressions": getattr(ott, "impressions", None),
         "retargeting_clicks": getattr(ott, "clicks", None),
         "retargeting_ctr": getattr(ott, "ctr", None),
-        "store_site_visits": sum(v for d, v in site_visits.items() if d in profile["sites"]),
+        "store_site_visits": sum(v for d, v in site_visits.items()
+                                 if profile["sites"].get(d) not in (None, gr.IGNORED_SITE)),
         "group_site_visits": 0,
         "median_rate": 0,
     }
@@ -833,6 +834,212 @@ def account_checks(group):
                        "subject": question.get("domain") or question.get("campaign_id", ""),
                        "text": "Assumed: " + question["text"]})
     return checks
+
+
+# ---------------------------------------------------------------------------
+# Audience mismatch (2026-12-17). A store whose make has no make audience in
+# the delivery export's segment names, while another make has one: a Ford
+# store in an account whose only make audience is Honda shoppers. For the
+# rep's review list only, never client copy by itself; if the rep ticks it,
+# the next steps gain "Add an audience for <make> shoppers". A store with no
+# make (a commercial or used-only site) is never a mismatch.
+# ---------------------------------------------------------------------------
+_NO_MAKE_RE = re.compile(r"\b(?:commercial|fleet|work ?trucks?|trucks?|used|pre-?owned|"
+                         r"wholesale|outlet|budget|collision|rental)\b|worktruck", re.IGNORECASE)
+
+
+def _make_names():
+    """The makes on file (audience_tests.csv), longest first, as written."""
+    names = [m for m in audience_tests.table() if m != audience_tests.ANY_MAKE]
+    return sorted(names, key=lambda m: (-len(m), m))
+
+
+def _make_pattern(make):
+    return re.compile(r"(?<![a-z])" + re.escape(make).replace("\\ ", "[ -]?").replace("\\-", "[ -]?")
+                      + r"(?![a-z])", re.IGNORECASE)
+
+
+def _display_make(make):
+    special = {"bmw": "BMW", "gmc": "GMC", "mercedes-benz": "Mercedes-Benz"}
+    return special.get(make, make.title())
+
+
+def store_make(name, sites=()):
+    """The make a store sells, read from its name, else from its site's
+    address ("qatesthonda.example" -> "Honda"); "" for a store with none: a
+    commercial, fleet, truck or used-only site, or a name that reads as no
+    make or as more than one."""
+    text = str(name or "")
+    if _NO_MAKE_RE.search(text) or any(_NO_MAKE_RE.search(str(d)) for d in sites or ()):
+        return ""
+    found = [m for m in _make_names() if _make_pattern(m).search(text)]
+    if not found:
+        hosts = " ".join(str(d).split(".")[0] for d in sites or ())
+        found = [m for m in _make_names() if re.search(re.escape(m.replace(" ", "").replace("-", "")),
+                                                       hosts.replace("-", ""), re.IGNORECASE)]
+    return _display_make(found[0]) if len(found) == 1 else ""
+
+
+def make_audiences(lines):
+    """The makes that have a make audience in the delivery export's segment
+    names ("AUTO Make Honda Intenders" -> Honda), as display names."""
+    out = []
+    for line in (lines or {}).values():
+        for segment in line.segments:
+            for part in str(segment).split(","):
+                if not re.match(r"\s*AUTO\b.*\bmake\b", part, re.IGNORECASE):
+                    continue
+                for make in _make_names():
+                    if _make_pattern(make).search(part) and _display_make(make) not in out:
+                        out.append(_display_make(make))
+    return out
+
+
+def audience_mismatches(group):
+    """[{"store_id", "store", "make", "have"}] -- each store in the report
+    whose make has no make audience while another make does. [] when the
+    account runs no make audience at all (nothing to be mismatched with)."""
+    have = make_audiences((group.account or {}).get("lines") or {})
+    if not have:
+        return []
+    out = []
+    for store in group.stores:
+        make = store_make(store.name, store.sites)
+        if make and make not in have:
+            out.append({"store_id": store.store_id, "store": store.name, "make": make,
+                        "have": list(have)})
+    return out
+
+
+def mismatch_review_line(m):
+    return (f"{m['store']}: the delivery export has no audience for {m['make']} shoppers; it "
+            f"has one for {_join_makes(m['have'])}. Tick the line under Next steps to "
+            f"recommend adding one.")
+
+
+def mismatch_next_step(make):
+    return f"Add an audience for {make} shoppers"
+
+
+def _join_makes(makes):
+    makes = [f"{m} shoppers" for m in makes]
+    return makes[0] if len(makes) == 1 else ", ".join(makes[:-1]) + " and " + makes[-1]
+
+
+# ---------------------------------------------------------------------------
+# "Stores and sites", by site (2026-12-17). One row per site found in the
+# export, each with a tick: nothing to type. An account with saved stores
+# keeps them exactly as saved, and a site found since is an unticked row
+# marked new. An account with no saved stores gets every site as a row,
+# ticked at SITE_TICK_SHARE of the page views or more. No site is ever merged
+# into a store by a rule: the rep picks "Part of" when a site belongs to
+# another row's store.
+# ---------------------------------------------------------------------------
+SITE_TICK_SHARE = 0.05
+NEW_SITE_NOTE = "new"
+
+
+def site_rows(group, site_visits, saved=False, analyst_names=None, account=""):
+    """The panel's rows, [{"use", "store", "site", "page_views", "share",
+    "part_of", "note", "_id", "lines"}]: first the proposal's stores (one row
+    per store site; a store with no site keeps one row with a blank site),
+    then every site no store has, most page views first.
+
+    `saved`: the account's stores came from a saved profile. Then every saved
+    store's row is ticked whatever its share, and a site no store has is
+    unticked and noted "new". Otherwise a row is ticked when its site carries
+    `SITE_TICK_SHARE` of the page views or more. A store that is a campaign
+    line of its own stays ticked whatever its site carries (a store with no
+    site, or a store with a line in an account of several lines): the line
+    makes it a store, and unticking is the rep's call.
+
+    A row's name: the store's own (the saved list, or the roster), else the
+    Analyst file's dealer for that site (`analyst_names`), else the account
+    name plus the site."""
+    site_visits = {d: int(n or 0) for d, n in (site_visits or {}).items()}
+    total = sum(site_visits.values())
+    analyst_names = analyst_names or {}
+    store_lines = (group.account or {}).get("store_lines") or {}
+
+    def share(domain):
+        return site_visits.get(domain, 0) / total if total else 0.0
+
+    several_lines = len({cid for ids in store_lines.values() for cid in ids}) > 1
+    confirmed = {s["id"]: bool(s.get("confirmed")) for s in group.profile.get("stores") or []}
+
+    def named(domain):
+        return analyst_names.get(domain) or (f"{account} ({domain})" if account else domain)
+    rows, seen = [], set()
+    for store in group.stores:
+        lines = list(store_lines.get(store.store_id, []))
+        sites = list(store.sites) or [""]
+        # A name the app guessed from a line's audience ("Honda") gives way
+        # to the Analyst file's dealer, else the account plus the site; a
+        # saved or roster name stands.
+        guessed = not saved and not confirmed.get(store.store_id) and len(sites) == 1 and sites[0]
+        label = named(sites[0]) if guessed else store.name
+        for domain in sites:
+            seen.add(domain)
+            rows.append({
+                "use": (True if saved or not domain or (lines and several_lines)
+                        else share(domain) >= SITE_TICK_SHARE),
+                "store": label, "site": domain, "page_views": site_visits.get(domain, 0),
+                "share": share(domain), "part_of": "", "note": "",
+                "_id": store.store_id, "lines": lines})
+    left_out = {d for d, owner in (group.profile.get("sites") or {}).items()
+                if owner == gr.IGNORED_SITE}
+    for domain in sorted((d for d in site_visits if d not in seen),
+                         key=lambda d: (-site_visits[d], d)):
+        name = named(domain)
+        # A site the rep left out before stays unticked and is not "new".
+        known = domain in left_out
+        rows.append({"use": False if saved or known else share(domain) >= SITE_TICK_SHARE,
+                     "store": name, "site": domain, "page_views": site_visits[domain],
+                     "share": share(domain), "part_of": "",
+                     "note": NEW_SITE_NOTE if saved and not known else "", "_id": "",
+                     "lines": []})
+    return rows
+
+
+def apply_site_rows(profile, rows, name=None):
+    """The site rows laid over a profile (`store_table_from_site_rows`, then
+    `apply_store_table`). A site whose row is unticked is recorded as left
+    out, so no rule places it with a store behind the rep's back and a saved
+    account does not offer it as new again."""
+    out = apply_store_table(profile, store_table_from_site_rows(rows), name)
+    for r in rows:
+        if r.get("site") and r["site"] not in out["sites"]:
+            out["sites"][r["site"]] = gr.IGNORED_SITE
+    return out
+
+
+def store_table_from_site_rows(rows):
+    """The ticked site rows as `apply_store_table` records ({"_id", "Store",
+    "Sites", "Campaign IDs"}): a row with "part_of" adds its site to that
+    store (named by its row's store name) and is no store itself; rows of one
+    store share one record; an unticked row is left out, so its site belongs
+    to no store and its store, if it has no other ticked row, is not in the
+    report."""
+    records, order = {}, []
+    ticked = [r for r in rows if r.get("use")]
+    names = {str(r["store"]).strip() for r in ticked if not str(r.get("part_of") or "").strip()}
+    for r in ticked:
+        target = str(r.get("part_of") or "").strip()
+        if target and target in names and target != str(r["store"]).strip():
+            continue                                    # placed below, with its store
+        key = r.get("_id") or f"name:{str(r['store']).strip()}"
+        if key not in records:
+            records[key] = {"_id": r.get("_id") or None, "Store": str(r["store"]).strip(),
+                            "Sites": [], "Campaign IDs": ", ".join(r.get("lines") or [])}
+            order.append(key)
+        if r.get("site"):
+            records[key]["Sites"].append(r["site"])
+    by_name = {records[k]["Store"]: records[k] for k in order}
+    for r in ticked:
+        target = str(r.get("part_of") or "").strip()
+        if target and target in by_name and target != str(r["store"]).strip() and r.get("site"):
+            by_name[target]["Sites"].append(r["site"])
+    return [dict(records[k], Sites=", ".join(dict.fromkeys(records[k]["Sites"]))) for k in order]
 
 
 def apply_store_table(profile, rows, name=None):

@@ -245,10 +245,11 @@ def _store_table(result):
         st.caption("Every vehicle page on every site was checked.")
 
 
-def _scan_notes(result, names=None):
+def _scan_notes(result, names=None, sold=None):
     """Rep-only notes under a finished scan (never in the deck): what to look
-    at on the dealer's site before sending, then what the scan rechecked."""
-    notes = scan.scan_notes(result, names)
+    at on the dealer's site before sending, then what the scan rechecked.
+    `sold` is each store's sold figure as the table above shows it."""
+    notes = scan.scan_notes(result, names, sold)
     for line in notes["check"]:
         st.warning(app_shell.md_dollars(line))
     for line in notes["info"]:
@@ -373,13 +374,17 @@ def render(by_url, period_end, *, uploaded=None, report_id="Report", group=None,
                         "them.")
         else:
             _group_table(view, group, result)
-            _scan_notes(result, {d: (group.get("names") or {}).get(sid, sid)
-                                 for d, sid in group["store_sites"].items()})
+            store_names = group.get("names") or {}
+            _scan_notes(result, {d: store_names.get(sid, sid)
+                                 for d, sid in group["store_sites"].items()},
+                        {store_names.get(sid, sid): f["sold"]
+                         for sid, f in view["stores"].items()})
     elif status == "done" and result and result.get("facts"):
         st.markdown(_summary(result))
         _store_table(result)
-        _scan_notes(result, {s.get("domain"): s.get("dealer_name")
-                             for s in (result.get("facts") or {}).get("sites") or []})
+        table_rows = scan.store_rows(result)
+        _scan_notes(result, {r["site"]: r["store"] for r in table_rows},
+                    {r["store"]: r["sold"] for r in table_rows})
         _lookups(key, rows, month, config, hooks, result, report_id)
         if st.button("Scan again", key=f"scan_again_{key[:12]}",
                      help="Checks every page that isn't known to be sold again, including "

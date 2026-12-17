@@ -44,6 +44,25 @@ def _stores_frame(group, lines):
     return pd.DataFrame(rows, columns=["Store", "Sites", "Campaign IDs", "_id"])
 
 
+def _analyst_names(sig, save_upload, test_mode_upload):
+    """{site: dealer name} from the Auto-Sales Analyst file when one has been
+    uploaded further down the page (its uploader keeps the file across
+    reruns), else {}. Names a site's row when the account has no saved name
+    for it."""
+    upload = st.session_state.get(f"account_analyst_{sig}")
+    injected = test_mode_upload("account_analyst_upload_path")
+    if injected is not None:
+        upload = injected
+    if upload is None:
+        return {}
+    try:
+        target, _digest = save_upload(upload)
+        return analyst_csv_import.read_dealer_by_site(str(target))
+    except Exception as exc:                                              # noqa: BLE001
+        print(f"[account_report] Analyst names not read: {exc!r}")
+        return {}
+
+
 def _line_caption(lines):
     parts = [f"{cid} ({', '.join(line.segments) or 'no audience'}, {line.impressions:,} "
              f"impressions)" for cid, line in lines.items()]
@@ -310,28 +329,47 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                 st.warning("That export is for a different advertiser, so it isn't used.")
                 latest = None
 
-    open_items = len(proposed.questions) + len(proposed.unassigned_sites)
-    with st.expander("Stores and sites" + (f": {open_items} to check" if open_items else ""),
-                     expanded=bool(open_items)):
-        st.caption("One row per store: its name, its website and the campaign line it runs on. "
-                   "Add a row for a store that shares a line with another store.")
+    # One row per site, each with a tick; nothing to type (2026-12-17). A saved
+    # account keeps its stores as saved and shows a site found since as an
+    # unticked row marked "new"; an account with no saved stores gets every
+    # site, ticked at 5% of the page views or more.
+    base_rows = account_stores.site_rows(
+        proposed, sites, saved=bool(existing), account=name,
+        analyst_names=_analyst_names(sig, save_upload, test_mode_upload))
+    new_sites = sum(1 for r in base_rows if r["note"] == account_stores.NEW_SITE_NOTE)
+    with st.expander("Stores and sites", expanded=bool(new_sites) or not existing):
+        st.caption(
+            ("These are the stores saved for this account. " if existing else
+             "One row for each site in the export. A site with 5% or more of the page views "
+             "is ticked. ")
+            + (f"{new_sites} site{'s have' if new_sites != 1 else ' has'} appeared since and "
+               f"{'are' if new_sites != 1 else 'is'} marked new: tick "
+               f"{'one' if new_sites != 1 else 'it'} to add it to the report. " if new_sites else "")
+            + "Tick the rows that are stores in this report. If a site belongs to another "
+              "row's store, pick that store under \"Part of\". Nothing here needs typing.")
         st.caption(_line_caption(lines))
-        if proposed.unassigned_sites:
-            st.caption("Sites with no store yet: " + ", ".join(
-                f"{d} ({sites.get(d, 0):,} page views)" for d in proposed.unassigned_sites) + ".")
+        frame = pd.DataFrame([{
+            "In the report": r["use"], "Store": r["store"], "Site": r["site"],
+            "Page views": r["page_views"], "Share": round(r["share"] * 100, 1),
+            "Part of": r["part_of"], "": r["note"]} for r in base_rows])
+        store_names = list(dict.fromkeys(r["store"] for r in base_rows))
         edited = st.data_editor(
-            _stores_frame(proposed, lines), key=f"account_stores_{sig}", hide_index=True,
-            use_container_width=True, num_rows="dynamic",
+            frame, key=f"account_sites_{sig}_{'saved' if existing else 'open'}",
+            hide_index=True, use_container_width=True,
+            disabled=["Store", "Site", "Page views", "Share", ""],
             column_config={
-                "_id": None,
-                "Store": st.column_config.TextColumn(width="medium"),
-                "Sites": st.column_config.TextColumn(
-                    width="large", help="The store's website(s), separated by commas."),
-                "Campaign IDs": st.column_config.TextColumn(
-                    help="The line(s) this store runs on. Leave blank when the account has one "
-                         "line.")})
-        working = account_stores.apply_store_table(proposed.profile, edited.to_dict("records"),
-                                                   name)
+                "Page views": st.column_config.NumberColumn(format="%d"),
+                "Share": st.column_config.NumberColumn(format="%.1f%%",
+                                                       help="Share of the export's page views."),
+                "Part of": st.column_config.SelectboxColumn(
+                    options=store_names, required=False,
+                    help="Pick a store when this site belongs to it. The site's page views "
+                         "then count with that store."),
+                "": st.column_config.TextColumn(width="small")})
+        chosen_rows = [dict(r, use=bool(e.get("In the report")),
+                            part_of=str(e.get("Part of") or "").strip())
+                       for r, e in zip(base_rows, edited.to_dict("records"))]
+        working = account_stores.apply_site_rows(proposed.profile, chosen_rows, name)
         working["service_spots"] = list(spots)
         if st.button("Save these stores for next time", key=f"account_save_{sig}"):
             ok, error = db.save_group_profile(gr.confirm_profile(working),
@@ -397,6 +435,12 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
             **{**inputs, "new_zips": picks})
     for line in input_review:
         group.checks.append({"kind": "polk_file", "subject": "", "text": line})
+    # A store whose make has no audience while another make does: a review
+    # line, and a next step only if the rep ticks it (below).
+    mismatches = account_stores.audience_mismatches(group)
+    for m in mismatches:
+        group.checks.append({"kind": "audience_mismatch", "subject": m["store"],
+                             "text": account_stores.mismatch_review_line(m)})
 
     # Sold vehicles: the Auto-Sales Analyst's Full Analysis file, counted by
     # the report's own rules.
@@ -486,6 +530,15 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                               help="One line per next step. Left blank, the deck closes on the "
                                    "takeaways and any standing lines.")
 
+    mismatch_steps = []
+    for make in dict.fromkeys(m["make"] for m in mismatches):
+        step = account_stores.mismatch_next_step(make)
+        if st.checkbox(f"Add to the next steps: \"{step}\"", value=False,
+                       key=f"account_mismatch_{sig}_{make}",
+                       help="From the review list: a store that sells this make has no audience "
+                            "for it in the delivery export."):
+            mismatch_steps.append(step)
+
     dynamic_ad = False
     if master_path_fn is not None:
         dynamic_ad = st.checkbox(
@@ -553,7 +606,7 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
                         master_path = None
                 takeaways = current if current is not None else draft_now()
                 next_lines = gs.whats_next(
-                    (whats_next or "").splitlines(), polk_planned=False,
+                    (whats_next or "").splitlines() + mismatch_steps, polk_planned=False,
                     campaign_month=int(campaign_month),
                     widen=[names[sid] for sid in group.account.get("widen") or ()])
                 if account_stores.all_on_one_line(group):

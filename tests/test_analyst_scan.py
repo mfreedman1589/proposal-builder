@@ -154,21 +154,39 @@ def check_scan_notes():
         "VIN": [""] * 7})
     frame["Is Sold"] = frame["Sold_Status"].str.startswith("SOLD")
     flags = scan.spot_checks(eng, frame)
-    check("only the listing-ID site is flagged, with its own counts",
-          flags == [{"site": one, "not_found_no_vin": 3, "sold": 3}], flags)
+    check("only the listing-ID site has a count, and the count is all that is kept",
+          flags == [{"site": one, "not_found_no_vin": 3}], flags)
+    pages = scan._frame_pages(eng, frame)
+    view = scan.vehicle_view(pages, {one: "one", two: "two"})
+    rows = {"QA-TEST One": view["stores"]["one"]["sold"], two: view["stores"]["two"]["sold"]}
     result = {"spot_check": flags,
               "summary": {"recheck": {"used": 300, "flipped": 4, "refused": 1, "over_limit": 12,
                                       "limit": 300}}}
-    notes = scan.scan_notes(result, {one: "QA-TEST One"})
-    check("the flag names the store and both counts, and asks for a look at the site",
-          len(notes["check"]) == 2 and notes["check"][0].startswith(
+    notes = scan.scan_notes(result, {one: "QA-TEST One"}, rows)
+    check("the flag names the store, and its sold figure is the store row's own",
+          len(notes["check"]) == 2 and rows["QA-TEST One"] == 3 and notes["check"][0].startswith(
               "Open a few sold vehicles on this store's site before sending: QA-TEST One "
               "(3 of 3 sold). Most of its sold vehicles are pages"), notes["check"])
-    both = scan.scan_notes({"spot_check": flags + [{"site": two, "not_found_no_vin": 5,
-                                                    "sold": 6}]}, {one: "QA-TEST One"})
+    check("the same counts against a bigger row: the flag quotes the row, or drops out",
+          "(3 of 5 sold)" in scan.scan_notes(result, {one: "QA-TEST One"},
+                                             {"QA-TEST One": 5})["check"][0]
+          and len(scan.scan_notes(result, {one: "QA-TEST One"}, {"QA-TEST One": 6})["check"]) == 1)
+    check("a count can never exceed the row it is quoted against",
+          "(2 of 2 sold)" in scan.scan_notes(result, {one: "QA-TEST One"},
+                                             {"QA-TEST One": 2})["check"][0])
+    check("a store with no row figure is never flagged",
+          len(scan.scan_notes(result, {one: "QA-TEST One"})["check"]) == 1)
+    both = scan.scan_notes({"spot_check": flags + [{"site": two, "not_found_no_vin": 5}]},
+                           {one: "QA-TEST One"}, {"QA-TEST One": 3, two: 6})
     check("several flagged stores are one line, not one each",
           len(both["check"]) == 1 and "these stores' sites before sending: QA-TEST One (3 of 3 "
           "sold), " + two + " (5 of 6 sold). Most of their" in both["check"][0], both["check"])
+    shared = scan.scan_notes({"spot_check": [{"site": one, "not_found_no_vin": 2},
+                                             {"site": two, "not_found_no_vin": 2}]},
+                             {one: "QA-TEST Both", two: "QA-TEST Both"}, {"QA-TEST Both": 5})
+    check("a store with two sites is one flag, its sites' counts added",
+          len(shared["check"]) == 1 and "QA-TEST Both (4 of 5 sold)" in shared["check"][0],
+          shared["check"])
     check("the recheck line gives the count and how many were still for sale",
           notes["info"] == ['300 vehicle pages that came back "page not found" were checked again '
                             "at the site's other used or certified address: 4 are still for sale "

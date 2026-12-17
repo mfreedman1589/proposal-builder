@@ -5154,6 +5154,7 @@ def trend_facts(attribution, delivery=None):
                 last_end, getattr(attribution, "exported_on", None)):
             swing["material"] = False
             swing["accruing"] = True
+    restarts = flight_restarts(attribution, delivery)
     reasons = []
     if best_run >= TREND_MIN_CONSECUTIVE_RISES:
         reasons.append("rising_weeks")
@@ -5187,7 +5188,14 @@ def trend_facts(attribution, delivery=None):
         "flight_swing": swing,
         "qualifies": bool(reasons),
         "reasons": reasons,
-        "dark_gaps": [],        # never narrated (2026-12-17); the chart draws them
+        # The breaks are a fact to narrate only on evidence (flight_restarts).
+        "restarts": [{"flight": r["flight"], "dates": r["dates"],
+                      "first_week_rate": round(r["first_week_rate"], 4),
+                      "prior_last_full_week_rate": round(r["prior_week_rate"], 4)}
+                     for r in restarts],
+        "restart_evidence": len(restarts) >= RESTART_MIN_FLIGHTS,
+        "dark_gaps": ([span_label(a, b) for a, b in dark_gaps(campaign_flights(delivery))]
+                      if len(restarts) >= RESTART_MIN_FLIGHTS else []),
     }
 
 
@@ -5383,13 +5391,60 @@ def peak_claim_violation(text, trend):
     return None
 
 
+# Flight continuity is recommended on evidence, never from the schedule alone
+# (Matt, 2026-12-17). The evidence: a flight whose first week ran at
+# RESTART_MAX_RATIO or less of the prior flight's last full week, in at
+# least RESTART_MIN_FLIGHTS flights. Without it the report says nothing about
+# the time between flights.
+RESTART_MAX_RATIO = 0.75
+RESTART_MIN_FLIGHTS = 2
+RESTART_FULL_WEEK_DAYS = 6      # a "full" week ran at least this many days
+RESTART_FIRST_WEEK_DAYS = 4     # a first week shorter than this is too thin to read
+
+
+def flight_restarts(attribution, delivery=None):
+    """[{"flight", "dates", "first_week_rate", "prior_week_rate", "ratio"}]
+    -- every flight after the first whose first week back ran at
+    `RESTART_MAX_RATIO` or less of the prior flight's last full week. A
+    first week still accruing visits, or under four days long, is not read;
+    a prior flight with no full week gives nothing to compare."""
+    flights = campaign_flights(delivery)
+    if len(flights) < 2:
+        return []
+    weeks = [w for w in delivery_weeks(attribution, delivery)
+             if not w["dark"] and w.get("attributed_rate") is not None and w.get("delivered")]
+
+    def days(w):
+        return (w["end"] - w["start"]).days + 1
+    by_flight = [[w for w in weeks if f["start"] <= w["start"] <= f["end"]] for f in flights]
+    out = []
+    for n in range(1, len(flights)):
+        mine, before = by_flight[n], by_flight[n - 1]
+        full = [w for w in before if days(w) >= RESTART_FULL_WEEK_DAYS and not w.get("accruing")]
+        if not mine or not full:
+            continue
+        first, prior = mine[0], full[-1]
+        if first.get("accruing") or days(first) < RESTART_FIRST_WEEK_DAYS or not prior["attributed_rate"]:
+            continue
+        ratio = first["attributed_rate"] / prior["attributed_rate"]
+        if ratio <= RESTART_MAX_RATIO:
+            out.append({"flight": n + 1, "dates": span_label(flights[n]["start"], flights[n]["end"]),
+                        "first_week_rate": first["attributed_rate"],
+                        "prior_week_rate": prior["attributed_rate"], "ratio": ratio})
+    return out
+
+
 def continuity_action(trend):
-    """Always None. The report never recommends changing the flight
-    schedule and never comments on the time between flights (bank wrap-up
-    review, 2026-12-17, replacing the "keep it continuous" What's Next item):
-    when a campaign runs is the client's plan, and a rate that restarts after
-    a break is not evidence the break cost anything."""
-    return None
+    """The "run the flights back to back" What's Next item, or None. Only on
+    evidence (`trend["restart_evidence"]`: two or more flights restarted at
+    three-quarters or less of where the last one left off); never from the
+    schedule alone."""
+    restarts = (trend or {}).get("restarts") or []
+    if not (trend or {}).get("restart_evidence"):
+        return None
+    n = _NUMBER_WORDS.get(len(restarts), str(len(restarts)))
+    return (f"Run the next flights back to back: in {n} flights the first week back ran at "
+            f"three-quarters or less of the rate in the last full week before the break.")
 
 
 _CREATIVE_CODE_TOKEN_RE = re.compile(r"^[A-Z]{2,}\d{3,}\w*$")
@@ -7340,7 +7395,7 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
             "label": report_period_label(attribution, delivery),
             "flights": [{"dates": span_label(f["start"], f["end"])}
                         for f in campaign_flights(delivery)],
-            "dark_gaps": [],
+            "dark_gaps": (trend or {}).get("dark_gaps") or [],
         },
         "audience": {
             # One audience followed another (audience_sequence): there is no

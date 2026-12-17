@@ -3665,7 +3665,7 @@ TIER 2 ("Ideas to consider" -- a SHORT, separate group. **Retargeting has its OW
 
 **The account's own trend ("prior_periods" in the facts, oldest-first -- each entry is a past logged report's own headline figures for this SAME advertiser):** empty or absent for a first report. When populated, you MAY build one trend thread from it -- a goal thread if a goal mentions lift/growth/improvement over time, a signal thread otherwise. A positive trend (a later period's own attributed_rate/attributed_unique_visitors/top_intent_visit_share higher than an earlier one) is worth emphasizing -- compare top_intent_visit_share only with another period's top_intent_visit_share (an older period's "top_intent_share" measured something else and is never compared with it); a flat or negative one is stated plainly ONLY when a goal asks about trend, otherwise leave it to "goal_alignment_notes" rather than inventing a downbeat thread nobody asked for.
 
-**Trend ("trend" in the facts -- St. James review, 2026-10-09; null with no weekly data):** the attributed rate by DELIVERY WEEK ("weeks", each labelled with the real days it ran, dark weeks marked) and, with 2+ flights, by FLIGHT ("flights"). "qualifies" is Python's decision: true when the rate rose "consecutive_rises" (3+) weeks in a row, or the last flight's rate differs materially from the first ("flight_swing"). **When "qualifies" is true, one thread is the trend** -- cite "rising_to_rate" or a flight's own rate, and "flight_swing"."multiple" as written ("flight 2 ran at 2.7x flight 1's rate"); Python adds a trend thread itself if you leave it out, and the one-sheet's bottom line leads with it. Never recommend changing the flight schedule (running continuously, longer or shorter flights, fewer or shorter breaks) and never comment on the time between flights: when the campaign runs is the client's plan. When "qualifies" is false, the trend is not a thread -- the chart on the slide already shows every week. Refer to dates exactly as "period"/"weeks"/"flights" write them; "period"."label" is when the campaign ran.
+**Trend ("trend" in the facts -- St. James review, 2026-10-09; null with no weekly data):** the attributed rate by DELIVERY WEEK ("weeks", each labelled with the real days it ran, dark weeks marked) and, with 2+ flights, by FLIGHT ("flights"). "qualifies" is Python's decision: true when the rate rose "consecutive_rises" (3+) weeks in a row, or the last flight's rate differs materially from the first ("flight_swing"). **When "qualifies" is true, one thread is the trend** -- cite "rising_to_rate" or a flight's own rate, and "flight_swing"."multiple" as written ("flight 2 ran at 2.7x flight 1's rate"); Python adds a trend thread itself if you leave it out, and the one-sheet's bottom line leads with it. Say nothing about the flight schedule or the time between flights unless "restart_evidence" is true (two or more flights whose first week back ran at 0.75x or less of the last full week before the break, listed in "restarts"). When it is true, the trend thread's action may be to run the next flights back to back, citing only the "restarts" figures; never recommend it from the schedule alone. When "qualifies" is false, the trend is not a thread -- the chart on the slide already shows every week. Refer to dates exactly as "period"/"weeks"/"flights" write them; "period"."label" is when the campaign ran.
 
 **Within-flight trend ("within_flight_trend" in the facts, NWFCU review 2026-09-17 -- "no prior reports" is not "no history"):** null unless THIS export's own period spans 2+ calendar months (a wrap/full recap covering several months in one file). Each entry is `{{"month", "attributed_rate", "known_tracking_issue"}}`, oldest first. Same treatment as "prior_periods" above -- a real move across the months (2.5% -> 2.1% -> 8.1% is a real find) MAY become a trend thread, goal or signal depending on whether a goal mentions trend/lift. When a month carries `"known_tracking_issue": true`, name the tracking issue as the reason that month's own figure is unreliable (a known Premion pixel defect under-recorded attribution for that window) rather than describing it as a real dip or rise -- never silently average it in with the others as if it were normal data. If BOTH this and "prior_periods" are present, they are two different axes (within this flight vs. across reports) -- use whichever actually answers a stated goal; do not force both into the same thread.
 
@@ -4461,10 +4461,14 @@ _FLIGHT_SCHEDULE_RE = re.compile(
     r"interrupt\w*|restart\w*)\b", re.IGNORECASE)
 
 
-def _flight_schedule_violations(draft):
+def _flight_schedule_violations(draft, facts_payload=None):
     """[(field, sentence)] recommending a change to the flight schedule or
     commenting on the time between flights (bank wrap-up review,
-    2026-12-17): when a campaign runs is the client's plan."""
+    2026-12-17): when a campaign runs is the client's plan. Allowed only on
+    evidence -- facts "trend"."restart_evidence", two or more flights whose
+    first week back ran at 0.75x or less of the last full week before."""
+    if ((facts_payload or {}).get("trend") or {}).get("restart_evidence"):
+        return []
     return [(label, sentence.strip()) for label, holder, key in _draft_fields(draft)
             for sentence in _split_sentences(holder[key]) if _FLIGHT_SCHEDULE_RE.search(sentence)]
 
@@ -4622,7 +4626,7 @@ def _sentence_rule_violations(draft, facts_payload, attribution=None):
         "incremental": _incremental_violations(draft, facts_payload),
         "optimize_dimension": _optimize_dimension_violations(draft),
         "pacing_cause": _pacing_cause_violations(draft),
-        "flight_schedule": _flight_schedule_violations(draft),
+        "flight_schedule": _flight_schedule_violations(draft, facts_payload),
         "sequential_audience": _sequential_audience_violations(draft, facts_payload),
         "referral_cause": _referral_cause_violations(draft),
     }

@@ -69,6 +69,35 @@ def _model(url, name):
     return vehicle_models.clean_model(" ".join(words)) if len(words) == 2 else ""
 
 
+def dealer_by_site(rows):
+    """{site: dealer name} from the file's rows: the Dealer each site's pages
+    carry most often. What names a site's row in "Stores and sites" when the
+    account has no saved stores."""
+    counts = {}
+    for raw in rows or []:
+        row = {str(k or "").strip().lower(): v for k, v in raw.items()}
+        dealer = str(row.get("dealer") or "").strip()
+        if not dealer:
+            continue
+        for url in split_addresses(row.get("page url")):
+            host = re.sub(r"^https?://", "", str(url).strip().lower()).split("/")[0]
+            host = host.split("@")[-1].split(":")[0]
+            host = host[4:] if host.startswith("www.") else host
+            if host:
+                counts.setdefault(host, {}).setdefault(dealer, 0)
+                counts[host][dealer] += 1
+    return {site: max(by, key=lambda d: (by[d], d)) for site, by in counts.items()}
+
+
+def read_dealer_by_site(path):
+    """`dealer_by_site` for a Full Analysis CSV on disk; {} when unreadable."""
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            return dealer_by_site(list(csv.DictReader(handle)))
+    except Exception:                                                     # noqa: BLE001
+        return {}
+
+
 def pages_from_rows(rows):
     """({"pages": [[site key, vehicle key, state, type, model, page views]],
     "dealers": [dealer, in the file's order], "rows": vehicle rows read,
@@ -77,7 +106,14 @@ def pages_from_rows(rows):
     pages, dealers, read, joined = [], [], 0, 0
     for raw in rows:
         row = {str(k or "").strip().lower(): v for k, v in raw.items()}
-        if "vdp" not in str(row.get("category") or "").lower():
+        # What the page IS: the file's own Category has already been
+        # de-duplicated (a car viewed on two stores' sites keeps "VDP" on one
+        # row and reads "Other" on the rest), which took those cars off the
+        # other stores' rows. "Traffic Category" is the page's real kind, and
+        # is what the engine's own count reads (found 2026-12-17: 179 / 149
+        # viewed here against the engine's 186 / 151 on one file).
+        kind_of_page = str(row.get("traffic category") or row.get("category") or "")
+        if "vdp" not in kind_of_page.lower():
             continue
         dealer = str(row.get("dealer") or "").strip()
         if not dealer:
