@@ -105,9 +105,9 @@ ren(s, "Rectangle 44", "SummaryTakeawayDivider2")
 ren(s, "TextBox 48", "SummaryFootnote", "{{SUMMARY_FOOTNOTE}}")
 
 # =====================================================================
-# report:case_study  (Arundel)
+# report:case_study  (the source case study deck)
 # =====================================================================
-c = import_slide("/mnt/user-data/uploads/Arundel_Bank_Premion_Streaming_2026.pptx", "report:case_study")
+c = import_slide("/mnt/user-data/uploads/case_study_source_2026.pptx", "report:case_study")
 ren(c, "Rectangle 1", "TopBar")
 ren(c, "TextBox 2", "CsEyebrow", "{{CS_EYEBROW}}")
 ren(c, "TextBox 3", "CsHeadline", "{{CS_HEADLINE}}")

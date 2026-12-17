@@ -312,6 +312,17 @@ def check_one_line():
     print()
     print("== The Analyst's Full Analysis file ==")
     parsed = csv_in.pages_from_rows(fx.analyst_rows())
+    from datetime import date as _date
+    check("the Analyst file's run date is read from a run-date column, else from its name",
+          csv_in.run_date([{"Page Url": "x", "Run Date": "2026-12-09"}]) == _date(2026, 12, 9)
+          and csv_in.run_date([{"Page Url": "x", "Generated On": "12/09/2026 4:15 PM"}])
+          == _date(2026, 12, 9)
+          and csv_in.run_date([], "QA-TEST Group - 2026-12-09 - Full_Analysis.csv") == _date(2026, 12, 9)
+          and csv_in.run_date([], "QA-TEST Group 12_09_2026 Full_Analysis.csv") == _date(2026, 12, 9))
+    check("a file with no date (a time in its name is not one) gives none: the page falls back "
+          "to today",
+          csv_in.run_date(fx.analyst_rows(), "QA-TEST Group (3 Sites) - 12_18 PM ET_Full_Analysis.csv")
+          is None and csv_in.run_date([], "") is None)
     # The file's Category is de-duplicated (a shared car's second copy reads
     # "Other"); "Traffic Category" is what the page is, and what is counted.
     shared = [{"Page Url": "https://www.qa-test-a.example/used/2022-make-model-0a0a0a0a0a0a",

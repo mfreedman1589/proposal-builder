@@ -480,8 +480,17 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
             view = analyst_scan.vehicle_view(
                 parsed["pages"],
                 {analyst_csv_import.site_key(d): sid for d, sid in chosen.items()})
-            run_on = st.date_input("Date the Analyst file was run", value=analyst_scan.today(),
-                                   key=f"account_analyst_date_{sig}")
+            # The file's own run date when it carries one (a column, or a
+            # date in its name); today only when it carries neither. The key
+            # holds the date found, so a different file's date is taken up.
+            file_date = analyst_csv_import.read_run_date(
+                str(target), getattr(analyst_upload, "name", "") or "")
+            run_on = st.date_input(
+                "Date the Analyst file was run", value=file_date or analyst_scan.today(),
+                key=f"account_analyst_date_{sig}_{file_date or 'today'}",
+                help=("Read from the Analyst file." if file_date else
+                      "The file doesn't say when it was run, so this is today. Change it if "
+                      "the file was run on another day: the deck's \"as of\" line uses it."))
             gr.attach_vehicles(group, view, run_on)
             g = view["group"]
             st.markdown(f"Of the {g['viewed']:,} vehicles viewed on store sites (each vehicle "

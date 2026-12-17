@@ -98,6 +98,57 @@ def read_dealer_by_site(path):
         return {}
 
 
+# The date the Analyst file was run feeds the deck's "as of" line. The file
+# says it in a column, when it has one, or in its name; a file that says
+# neither leaves the date to the rep (2026-12-17).
+RUN_DATE_COLUMNS = ("run date", "run_date", "report date", "report_date", "scan date",
+                    "scan_date", "scanned on", "scanned_on", "generated", "generated on",
+                    "generated_on", "as of", "as_of", "date run", "date_run")
+_DATE_PATTERNS = (
+    (re.compile(r"(?<!\d)(20\d\d)[-_.](\d{1,2})[-_.](\d{1,2})(?!\d)"), ("y", "m", "d")),
+    (re.compile(r"(?<!\d)(\d{1,2})[-_./](\d{1,2})[-_./](20\d\d)(?!\d)"), ("m", "d", "y")),
+    (re.compile(r"(?<!\d)(20\d\d)(\d\d)(\d\d)(?!\d)"), ("y", "m", "d")),
+)
+
+
+def _date_in(text):
+    """The first calendar date written in `text`, or None. A time alone
+    ("12_18 PM") is not a date."""
+    from datetime import date
+    for pattern, order in _DATE_PATTERNS:
+        for match in pattern.finditer(str(text or "")):
+            parts = dict(zip(order, (int(g) for g in match.groups())))
+            try:
+                return date(parts["y"], parts["m"], parts["d"])
+            except ValueError:
+                continue
+    return None
+
+
+def run_date(rows=None, file_name=""):
+    """The date the Analyst file was run, from the file itself: a run-date
+    column (`RUN_DATE_COLUMNS`, its first dated value), else a date in the
+    file's name. None when the file carries neither."""
+    for raw in rows or []:
+        row = {str(k or "").strip().lower(): v for k, v in raw.items()}
+        for column in RUN_DATE_COLUMNS:
+            found = _date_in(row.get(column))
+            if found:
+                return found
+        break                       # the column is on every row or on none
+    return _date_in(file_name)
+
+
+def read_run_date(path, file_name=""):
+    """`run_date` for a Full Analysis CSV on disk; None when unreadable."""
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            first = next(csv.DictReader(handle), None)
+    except Exception:                                                     # noqa: BLE001
+        first = None
+    return run_date([first] if first else [], file_name)
+
+
 def pages_from_rows(rows):
     """({"pages": [[site key, vehicle key, state, type, model, page views]],
     "dealers": [dealer, in the file's order], "rows": vehicle rows read,
