@@ -281,9 +281,10 @@ def check_one_line():
           and acc.audience_label(first.account["lines"][fx.ONE_LINE])
           == "Honda shoppers in households with income of $75,000 or more",
           first.stores[0].name)
-    check("the second advertiser row with no attributed impressions is a review line only",
-          sum(1 for c in g.checks if c["kind"] == "idle_pixel") == 1
-          and any("145,500" in c["text"] for c in g.checks))
+    check("the advertiser row with no pixel and no attributed impressions raises no review line "
+          "(every export has one)",
+          not any(c["kind"] == "idle_pixel" or "second row" in c["text"] or "145,500" in c["text"]
+                  for c in g.checks), [c["text"][:80] for c in g.checks])
     a = g.account
     check("a store added in the table takes the account's only line",
           len(g.stores) == 3 and all(ids == [fx.ONE_LINE] for ids in a["store_lines"].values())
@@ -516,11 +517,13 @@ def check_audience_mismatch():
           acc.store_make("QA-TEST Honda") == "Honda"
           and acc.store_make("QA-TEST Motors (qa-test-ford.example)", ["qa-test-ford.example"]) == "Ford"
           and acc.store_make("QA-TEST Land Rover") == "Land Rover")
-    check("a commercial, truck or used-only site has no make, nor a name that reads as two",
+    check("a commercial, truck or used-only site has no make; a name with two makes gives both",
           acc.store_make("QA-TEST Ford Commercial") == ""
-          and acc.store_make("QA-TEST Ford", ["qa.worktrucksolutions.example"]) == ""
-          and acc.store_make("QA-TEST Used Cars") == "" and acc.store_make("QA-TEST Ford Lincoln") == ""
-          and acc.store_make("QA-TEST Stratford") == "")
+          and acc.store_make("QA-TEST Ford", ["qa-worktrucks.example"]) == ""
+          and acc.store_make("QA-TEST Used Cars") == ""
+          and acc.store_makes("QA-TEST Ford Lincoln") == ["Ford", "Lincoln"]
+          and acc.store_makes("QA-TEST Lincoln Ford") == ["Lincoln", "Ford"]
+          and acc.store_makes("QA-TEST Stratford") == [])
     multi = acc.build_account(fx.attribution(), fx.delivery())
     have = acc.make_audiences(multi.account["lines"])
     found = acc.audience_mismatches(multi)
@@ -552,6 +555,19 @@ def check_audience_mismatch():
     off = [dict(r, use=(r["store"] != "QA-TEST Ford")) for r in rows]
     g_off = acc.build_account(att, dlv, profile=acc.apply_site_rows(first.profile, off, "QA-TEST Motors"))
     check("an unticked store is never a mismatch", acc.audience_mismatches(g_off) == [])
+    # A store named for two makes is checked against both.
+    def renamed(new_name):
+        out = acc.build_account(att, dlv, profile=acc.apply_site_rows(
+            first.profile, [dict(r, store=(new_name if r["store"] == "QA-TEST Ford" else r["store"]))
+                            for r in rows], "QA-TEST Motors"))
+        return [(m["store"], m["make"]) for m in acc.audience_mismatches(out)]
+    check("two makes, one with an audience: no mismatch",
+          renamed("QA-TEST Ford Honda") == [], renamed("QA-TEST Ford Honda"))
+    both_missing = renamed("QA-TEST Ford Lincoln")
+    check("two makes, neither with an audience: one mismatch naming both",
+          both_missing == [("QA-TEST Ford Lincoln", "Ford and Lincoln")]
+          and acc.mismatch_next_step(both_missing[0][1])
+          == "Add an audience for Ford and Lincoln shoppers", both_missing)
     no_make = acc.build_account(att, dlv)
     for line in no_make.account["lines"].values():
         line.segments = ["HH Income 75K Plus"]

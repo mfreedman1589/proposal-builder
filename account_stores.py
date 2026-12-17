@@ -823,12 +823,9 @@ def account_checks(group):
                        "text": (f"{domain} ({group.site_visits.get(domain, 0):,} page views) is "
                                 f"no store's site. Assign it to a store, or add it as its own "
                                 f"store, in \"Stores and sites\".")})
-    for row in account.get("idle_pixels") or []:
-        checks.append({"kind": "idle_pixel", "subject": row["pixel"] or "no pixel",
-                       "text": (f"The attribution export lists a second row for this advertiser "
-                                f"({row['pixel'] or 'no pixel named'}, {row['delivered']:,}) "
-                                f"with no attributed impressions. Nothing in the deck uses it; "
-                                f"check the pixel setup if a site is missing.")})
+    # No review line for an advertiser row with no pixel and no attributed
+    # impressions (2026-12-17): every export has one. It is the delivered
+    # impressions that no attributed visit followed, not a missing site.
     for question in group.questions:
         checks.append({"kind": "guess:" + question["kind"],
                        "subject": question.get("domain") or question.get("campaign_id", ""),
@@ -864,20 +861,34 @@ def _display_make(make):
     return special.get(make, make.title())
 
 
-def store_make(name, sites=()):
-    """The make a store sells, read from its name, else from its site's
-    address ("qatesthonda.example" -> "Honda"); "" for a store with none: a
-    commercial, fleet, truck or used-only site, or a name that reads as no
-    make or as more than one."""
+def store_makes(name, sites=()):
+    """The makes a store sells, in the order its name gives them ("QA Ford
+    Lincoln" -> ["Ford", "Lincoln"]), read from its name, else from its
+    site's address ("qatesthonda.example" -> ["Honda"]). [] for a store with
+    none: a commercial, fleet, truck or used-only site, or a name and site
+    that read as no make."""
     text = str(name or "")
     if _NO_MAKE_RE.search(text) or any(_NO_MAKE_RE.search(str(d)) for d in sites or ()):
-        return ""
-    found = [m for m in _make_names() if _make_pattern(m).search(text)]
+        return []
+    found = [(m, _make_pattern(m).search(text)) for m in _make_names()]
+    found = [(hit.start(), m) for m, hit in found if hit]
     if not found:
-        hosts = " ".join(str(d).split(".")[0] for d in sites or ())
-        found = [m for m in _make_names() if re.search(re.escape(m.replace(" ", "").replace("-", "")),
-                                                       hosts.replace("-", ""), re.IGNORECASE)]
-    return _display_make(found[0]) if len(found) == 1 else ""
+        hosts = " ".join(str(d).split(".")[0] for d in sites or ()).replace("-", "")
+        for m in _make_names():
+            hit = re.search(re.escape(m.replace(" ", "").replace("-", "")), hosts, re.IGNORECASE)
+            if hit:
+                found.append((hit.start(), m))
+    out = []
+    for _at, m in sorted(found):
+        if _display_make(m) not in out:
+            out.append(_display_make(m))
+    return out
+
+
+def store_make(name, sites=()):
+    """The one make a store sells, or "" when it has none or several."""
+    makes = store_makes(name, sites)
+    return makes[0] if len(makes) == 1 else ""
 
 
 def make_audiences(lines):
@@ -896,23 +907,27 @@ def make_audiences(lines):
 
 
 def audience_mismatches(group):
-    """[{"store_id", "store", "make", "have"}] -- each store in the report
-    whose make has no make audience while another make does. [] when the
-    account runs no make audience at all (nothing to be mismatched with)."""
+    """[{"store_id", "store", "make", "makes", "have"}] -- each store in the
+    report none of whose makes has a make audience while another make does.
+    A store named for two makes is checked against both: one of them having
+    an audience is enough, and with neither, "make" names both ("Ford and
+    Lincoln"). [] when the account runs no make audience at all (nothing to
+    be mismatched with)."""
     have = make_audiences((group.account or {}).get("lines") or {})
     if not have:
         return []
     out = []
     for store in group.stores:
-        make = store_make(store.name, store.sites)
-        if make and make not in have:
-            out.append({"store_id": store.store_id, "store": store.name, "make": make,
-                        "have": list(have)})
+        makes = store_makes(store.name, store.sites)
+        if makes and not any(m in have for m in makes):
+            out.append({"store_id": store.store_id, "store": store.name, "makes": makes,
+                        "make": " and ".join(makes), "have": list(have)})
     return out
 
 
 def mismatch_review_line(m):
-    return (f"{m['store']}: the delivery export has no audience for {m['make']} shoppers; it "
+    return (f"{m['store']}: the delivery export has no audience for "
+            f"{' or '.join(m.get('makes') or [m['make']])} shoppers; it "
             f"has one for {_join_makes(m['have'])}. Tick the line under Next steps to "
             f"recommend adding one.")
 

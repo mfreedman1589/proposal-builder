@@ -1427,8 +1427,10 @@ The existing line and site matching is untouched.
 in the delivery export's segment names while another make has one. It is a line on the rep's
 review list and never client copy by itself; a tick under Next steps adds "Add an audience
 for <make> shoppers". A store's make is read from its name, else its site's address; a
-commercial, fleet, truck or used-only site has none, and neither does a name that reads as
-two makes, so neither is ever a mismatch. An account that runs no make audience at all has
+commercial, fleet, truck or used-only site has none and is never a mismatch. A store named
+for two makes is checked against both (`store_makes`): one of them having an audience is
+enough, and with neither the line names both ("Add an audience for Ford and Lincoln
+shoppers"). An account that runs no make audience at all has
 nothing to be mismatched with.
 
 **A page is its Traffic Category.** The Analyst's Full Analysis file de-duplicates its own
@@ -1440,3 +1442,12 @@ the same page the engine counts. Sold figures did not move (99 / 68 / 8).
 
 Guards: `tests/test_account_stores.py` (`check_site_rows`, `check_audience_mismatch`, the
 shared-car check).
+
+### Stores inside one account: no review line for the export's no-pixel row (2026-12-17, Matt)
+
+The account review list carried "The attribution export lists a second row for this
+advertiser (no pixel named, N) with no attributed impressions... check the pixel setup if a
+site is missing." Every export has that row: it is the delivered impressions that no
+attributed visit followed, not a second pixel and not a missing site. The line is gone
+(`account_stores`, the `idle_pixel` check); the row is still read, and nothing in the deck
+ever used it.
