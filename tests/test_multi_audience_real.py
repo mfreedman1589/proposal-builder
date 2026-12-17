@@ -62,18 +62,20 @@ def main():
           {"pattern": suggested[1], "audience": a.by_audience[1].label}]
     kp = ra.key_pages_facts(ra.with_landing_pages(a, lp))
     by = {r["group"]: r["page_visits"] for r in kp["rows"]}
-    check("offers 2,670 and 975", by.get("Offer: High Interest Business Accounts") == 2670
-          and by.get("Offer: High Interest Personal Accounts") == 975, by)
+    # 976 / 859 / 3,646 since 2026-12-17: one address with its tracking
+    # string written into the path is merged into the offer page it is.
+    check("offers 2,670 and 976", by.get("Offer: High Interest Business Accounts") == 2670
+          and by.get("Offer: High Interest Personal Accounts") == 976, by)
     check("homepage 1,344, confirmations 13", by.get("Homepage") == 1344
           and by.get("Confirmations") == 13, by)
-    check("personal and business research split", by.get("Personal product research") == 860
+    check("personal and business research split", by.get("Personal product research") == 859
           and by.get("Business product research") == 199, by)
     check("ready to act 411, existing customers 198 (last)", by.get("Ready to act") == 411
           and kp["rows"][-1]["group"] == "Existing customer service"
           and by["Existing customer service"] == 198, by)
     path = ra.goal_path_combined(ra.with_landing_pages(a, lp), ["Grow deposits"])
-    check("the goal path leads with the landing pages: 3,645 page visits",
-          path[0]["key"] == "offer" and path[0]["page_visits"] == 3645, path[0]["page_visits"])
+    check("the goal path leads with the landing pages: 3,646 page visits",
+          path[0]["key"] == "offer" and path[0]["page_visits"] == 3646, path[0]["page_visits"])
 
     print("\n5. Audiences side by side")
     f = ra.audience_comparison_facts(ra.with_landing_pages(a, lp), o)

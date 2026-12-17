@@ -79,6 +79,7 @@ import report_wrapup
 import slide_map
 import targeting_map
 import zip_groups as zip_groups_module
+import zip_plan as zip_plan_module
 from attribution_import import AttributionRow
 
 DELIVERY_SET_RE = re.compile(r"^\s*delivery_set\s*:\s*true\s*$", re.IGNORECASE)
@@ -942,6 +943,64 @@ def assert_shares_within_bounds(rows, keys=("_share_raw", "_visit_share_raw", "r
 _GENERIC_PATH_WRAPPERS = {"collections", "products", "category", "categories", "pages", "en"}
 
 
+# A query string the export wrote INTO the path ("/business-banking/%3Fgad_
+# source%3D5%26gclid=..."): once decoded it starts at "?", "#" or an "&name="
+# pair, and everything from there is tracking, not a page (bank wrap-up
+# review, 2026-12-17: it showed as a page of its own with a garbage name).
+_PATH_QUERY_RE = re.compile(r"[?#]|&(?=[A-Za-z_][\w.-]*=)")
+
+
+def _without_path_query(path):
+    return _PATH_QUERY_RE.split(path, 1)[0]
+
+
+# A location page is "<Town> branch" (a bank's) or "<Town> location"; a team
+# member's page is "Team page: <Name>" (2026-12-17). Read from the address:
+# a locations or team folder, then one page under it.
+_LOCATION_FOLDERS = {"locations", "location", "branches", "branch", "branch-locations",
+                     "our-locations", "offices", "find-a-branch", "find-a-location"}
+_TEAM_FOLDERS = {"team-member", "team-members", "team", "our-team", "staff", "our-staff",
+                 "people", "our-people", "bio", "bios", "leadership", "meet-the-team",
+                 "meet-our-team", "bankers", "lenders", "advisors", "agents", "attorneys",
+                 "providers", "doctors", "physicians"}
+_NOT_A_TOWN = {"corporate", "offices", "office", "headquarters", "hq", "atm", "atms", "map",
+               "hours", "all", "list", "search", "main", "online", "mobile", "virtual"}
+_STATE_CODES = {"al", "ak", "az", "ar", "ca", "co", "ct", "de", "dc", "fl", "ga", "hi", "id", "il",
+                "in", "ia", "ks", "ky", "la", "me", "md", "ma", "mi", "mn", "ms", "mo", "mt", "ne",
+                "nv", "nh", "nj", "nm", "ny", "nc", "nd", "oh", "ok", "or", "pa", "ri", "sc", "sd",
+                "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy"}
+_BANK_SITE_RE = re.compile(r"\b(?:bank|banks|banking|credit-?union|cu|fcu)\b|bank", re.IGNORECASE)
+
+
+def _title_words(tokens):
+    return " ".join(t.upper() if len(t) == 1 else t.capitalize() for t in tokens)
+
+
+def special_page_label(path, branch_word="location"):
+    """"<Town> branch" for a page under a locations folder, "Team page:
+    <Name>" for one under a team folder, else None (the path names it)."""
+    segments = [s for s in str(path or "").lower().split("/") if s]
+    for i, seg in enumerate(segments[:-1]):
+        leaf = segments[i + 1]
+        if i + 2 != len(segments):
+            continue                      # only the page directly under the folder
+        tokens = [t for t in re.split(r"[-_+ ]+", leaf) if t]
+        if seg in _TEAM_FOLDERS:
+            while tokens and tokens[-1].isdigit():
+                tokens = tokens[:-1]      # "teresa-a-meley-2": a CMS duplicate marker
+            if 2 <= len(tokens) <= 5 and all(t.isalpha() for t in tokens):
+                return f"Team page: {_title_words(tokens)}"
+        if seg in _LOCATION_FOLDERS:
+            if len(tokens) > 1 and tokens[0] in _STATE_CODES:
+                tokens = tokens[1:]
+            elif len(tokens) > 1 and tokens[-1] in _STATE_CODES:
+                tokens = tokens[:-1]
+            if tokens and all(t.isalpha() for t in tokens) and len(tokens) <= 4 \
+                    and not (set(tokens) & _NOT_A_TOWN):
+                return f"{_title_words(tokens)} {branch_word}"
+    return None
+
+
 def _page_key(url):
     """One page, however the export spelled it: host without "www." or its
     TLD (mybrb.com and mybrb.bank are one site -- multi-audience bank
@@ -953,7 +1012,7 @@ def _page_key(url):
     host = (parsed.netloc or "").lower().split(":")[0]
     host = host[4:] if host.startswith("www.") else host
     host = host.rsplit(".", 1)[0] if host.count(".") >= 1 else host
-    path = unquote(parsed.path or "").lower().split(" ")[0]
+    path = _without_path_query(unquote(parsed.path or "")).lower().split(" ")[0]
     path = re.sub(r"/index\.html?[^/]*$", "", path)
     path = re.sub(r"\.html?$", "", path).rstrip("/")
     return host, path
@@ -975,7 +1034,7 @@ _COMMON_PAGE_WORDS = ("open", "house", "enrollment", "steps", "promise", "schola
 
 def _page_source_path(url):
     """`_page_key`'s path with the URL's own capitals kept."""
-    path = unquote(urlparse(str(url or "")).path or "").split(" ")[0]
+    path = _without_path_query(unquote(urlparse(str(url or "")).path or "")).split(" ")[0]
     path = re.sub(r"/index\.html?[^/]*$", "", path, flags=re.IGNORECASE)
     return re.sub(r"\.html?$", "", path, flags=re.IGNORECASE).rstrip("/")
 
@@ -1296,6 +1355,9 @@ def page_labels_with_slugs(urls, extra_words=()):
     for u in urls:
         source.setdefault(_page_key(u), _page_source_path(u))
     hubs = _hub_labels({k[1] for k in keys}, vocab)
+    # A bank's or credit union's locations are branches.
+    branch_word = "branch" if any(_BANK_SITE_RE.search(f"{k[0]} {k[1]}") for k in keys) \
+        else "location"
     url_of = {}
     for u in urls:
         url_of.setdefault(_page_key(u), u)
@@ -1305,6 +1367,7 @@ def page_labels_with_slugs(urls, extra_words=()):
         # "2020 Lexus GX 460 Premium Pkg", not the URL's "Used Fairfax 2020
         # Lexus GX 460++Premium+Pkg".
         label = _vin_vehicle_label(url_of[k]) \
+            or special_page_label(k[1], branch_word) \
             or _path_label(source.get(k) or k[1], vocab, hubs.get(k[1]))
         if label is None:             # the address reads as no words
             label = slug_fallback_label(url_of[k], vocab)
@@ -3493,14 +3556,15 @@ ZIP_DISPLAY_MIN_MULTIPLE = 1.2   # the zip slide's table: at least this x the ca
 
 
 def zip_slide_rows(attribution, limit=10, include_conversions=False):
-    """(rows, dropped_zips, qualified) -- the zip slide's table and the
-    model's zip facts (St. James review, 2026-10-09): ONLY zips at
-    `ZIP_DISPLAY_MIN_MULTIPLE`x the campaign average or better that also
-    clear the existing volume floor (`ZIP_MIN_SHARE`), sorted by multiple,
-    highest first -- never backfilled with average zips, so the table and a
-    subtitle saying "beat the average" can't disagree. With none qualifying,
-    `qualified` is False and the rows are the highest-volume zips instead
-    (the subtitle says so)."""
+    """(rows, dropped_zips, qualified) -- the zip slide's table, the
+    one-sheet's top ZIP and the model's zip facts: ONLY zips above the
+    campaign's attributed rate with at least `ZIP_MIN_SHARE`% of the
+    impressions, ranked by attributed impressions, most first (bank wrap-up
+    review, 2026-12-17; it ranked by multiple of the average, which put a
+    small ZIP with a high rate above the ZIPs that produced the response).
+    Never backfilled with average zips, so the table and its subtitle can't
+    disagree. With none qualifying, `qualified` is False and the rows are the
+    highest-volume zips instead (the subtitle says so)."""
     rows, dropped = top_zip_rows(attribution, limit=limit, include_conversions=include_conversions,
                                  strict=True)
     if rows:
@@ -3547,6 +3611,17 @@ def zip_group_summary_text(summary):
     return " ".join(parts) or None
 
 
+def _lowest_multiple(rows):
+    """The smallest "1.26x" among table rows (they are ranked by attributed
+    impressions, so the last row is not the lowest multiple)."""
+    def value(row):
+        try:
+            return float(str(row.get("multiple") or "").rstrip("x"))
+        except ValueError:
+            return float("inf")
+    return min(rows, key=value)["multiple"]
+
+
 def zip_weight_action(zip_rows, qualified, cap=3):
     """The What's Next ZIP item, naming the high-response ZIPs from the data
     (St. James round 2: never "the ZIPs surrounding each club" unless those
@@ -3557,7 +3632,7 @@ def zip_weight_action(zip_rows, qualified, cap=3):
     names = [f"{r['area']} ({r['zip']})" for r in shown]
     listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
     return (f"Shift Streaming TV weight toward the highest-response ZIPs — {listed}, each at "
-            f"{shown[-1]['multiple']} the campaign average or better.")
+            f"{_lowest_multiple(shown)} the campaign average or better.")
 
 
 def zip_thread(zip_facts, cap=3):
@@ -3576,7 +3651,7 @@ def zip_thread(zip_facts, cap=3):
         # What's Next (St. James review decisions).
         "takeaway_head": zip_takeaway_head(rows, qualified),
         "anchor": "goal", "goal_ref": None, "protected": True, "kind": "geo",
-        "finding": (f"{listed} each drew an attributed rate at {shown[-1]['multiple']} the "
+        "finding": (f"{listed} each drew an attributed rate at {_lowest_multiple(shown)} the "
                     f"campaign average or better."),
         "meaning": zip_cluster_meaning(rows, qualified, figure=False),
         "action": zip_weight_action(rows, qualified, cap), "action_tier": 1,
@@ -3694,6 +3769,10 @@ def top_zip_rows(attribution, limit=10, include_conversions=False, strict=False)
     # the (smaller) zip sum would overstate every share.
     denominator = attribution.delivered_impressions or sum(
         z.delivered_impressions for z in zips_all) or 0
+    # ZIP codes the rep left out of the ZIP slides (zip_plan.leave_out):
+    # shares are worked out across the ZIP codes that remain.
+    if getattr(attribution, "left_out_zips", None):
+        denominator = sum(z.delivered_impressions for z in zips_all) or 0
     baseline = attribution.attributed_rate or 0.0
 
     def share_pct(row):
@@ -3702,10 +3781,8 @@ def top_zip_rows(attribution, limit=10, include_conversions=False, strict=False)
     by_volume = sorted(zips_all, key=lambda r: r.attributed_impressions, reverse=True)
     eligible = [r for r in by_volume
                if baseline and r.attributed_rate > baseline and share_pct(r) >= ZIP_MIN_SHARE]
-    if strict:
-        eligible = sorted((r for r in eligible
-                           if r.attributed_rate >= baseline * ZIP_DISPLAY_MIN_MULTIPLE),
-                          key=lambda r: r.attributed_rate, reverse=True)
+    # `strict`: the eligible ZIPs alone, in the same order (by attributed
+    # impressions), with no filler rows.
     chosen = [(r, True) for r in eligible[:limit]]
     if len(chosen) < limit and not strict:
         already = {id(r) for r, _ in chosen}
@@ -3872,6 +3949,68 @@ def recency_facts(attribution):
             "reliable": reliable}
 
 
+# A referral bucket that reads zero in this export but carried more than this
+# share in the prior report (or the campaign to date) is almost always a
+# hole in the export, not a change in how people arrived (bank wrap-up
+# review, 2026-12-17: Direct read 0 in a flight's export and 28% to date).
+# The referral mix is then left out of the narrative and the rep is told.
+REFERRAL_ZERO_PRIOR_MIN_SHARE = 0.10
+
+
+def referral_shares(attribution):
+    """{source: share of the visits with referral data}, {} with no tab."""
+    sources = getattr(attribution, "by_referral_domain", None) or {}
+    total = sum(sources.values())
+    return {s: v / total for s, v in sources.items()} if total else {}
+
+
+def referral_zero_buckets(attribution, prior_shares):
+    """[{"source", "prior_share"}] -- referral buckets at zero here that were
+    over `REFERRAL_ZERO_PRIOR_MIN_SHARE` in `prior_shares` ({source: share},
+    from the prior report or the campaign to date). [] with nothing to
+    compare."""
+    now = getattr(attribution, "by_referral_domain", None) or {}
+    if not sum(now.values()) or not prior_shares:
+        return []
+    return [{"source": source, "prior_share": share}
+            for source, share in prior_shares.items()
+            if share > REFERRAL_ZERO_PRIOR_MIN_SHARE and not now.get(source)]
+
+
+def with_referral_check(attribution, prior_periods=None, to_date_shares=None):
+    """A copy of `attribution` carrying `referral_withheld` when a referral
+    bucket reads zero but was over 10% before: in the most recent prior
+    report that kept its referral shares (`prior_periods`, oldest first), or
+    in `to_date_shares`. Unchanged otherwise."""
+    if attribution is None:
+        return None
+    prior = dict(to_date_shares or {})
+    basis = "the campaign to date" if prior else None
+    if not prior:
+        for period in reversed(list(prior_periods or [])):
+            if (period or {}).get("referral_shares"):
+                prior, basis = period["referral_shares"], "the last report"
+                break
+    flagged = referral_zero_buckets(attribution, prior)
+    if not flagged:
+        return attribution
+    out = copy.copy(attribution)
+    out.referral_withheld = [dict(f, basis=basis) for f in flagged]
+    return out
+
+
+def referral_withheld_message(attribution):
+    """The rep's review line for a withheld referral mix, or None."""
+    flagged = getattr(attribution, "referral_withheld", None) or []
+    if not flagged:
+        return None
+    named = _join_words([f"{f['source']} (0 visits here, {_pct(f['prior_share'], 0)} in "
+                         f"{f['basis']})" for f in flagged])
+    return (f"How visitors arrived: {named}. A source dropping to zero usually means the "
+            f"export's referral tab is incomplete, so the report says nothing about how "
+            f"visitors arrived. Check the export before sending.")
+
+
 def referral_facts(attribution):
     """{"total", "sources": [{"source", "visitors", "share"}, ...],
     "direct_share", "reliable"} from `attribution.by_referral_domain`.
@@ -3889,6 +4028,10 @@ def referral_facts(attribution):
     reliable = not _reconciliation_entry(
         "referral", total, attribution.attributed_unique_visitors,
         "attributed unique visitors")["flagged"]
+    # A bucket at zero that was over 10% before (with_referral_check): the
+    # mix can't be trusted, so it is never narrated.
+    if getattr(attribution, "referral_withheld", None):
+        reliable = False
     search = sum(v for s, v in sources.items() if "search" in s.lower()) / total
     return {"total": total, "sources": rows,
             "direct_share": sources.get("Direct", 0) / total, "reliable": reliable,
@@ -3998,12 +4141,14 @@ def referral_chart_label(source):
 
 
 def search_line(referral):
-    """The response narrative's "TV prompted search" sentence, as a share --
-    or None when search is under half of the referral share."""
-    if not referral or not referral.get("search_prompted"):
+    """The response narrative's search sentence, as a share -- or None when
+    search is under half of the referral share. A share, never a cause: the
+    referral cut says how visitors arrived, not what sent them (bank wrap-up
+    review, 2026-12-17; it read "TV prompted search")."""
+    if not referral or not referral.get("search_prompted") or not referral.get("reliable", True):
         return None
     phrase = referral["search_share_phrase"]
-    return f"TV prompted search: {phrase} visits with referral data came from search or display."
+    return f"{phrase[:1].upper() + phrase[1:]} visits with referral data came from search or display."
 
 
 def response_profile_payload(attribution):
@@ -4045,6 +4190,51 @@ def response_profile_payload(attribution):
 # starvation rather than a genuine weekday effect.
 _DAY_OF_WEEK_UNEVEN_RATIO = 1.5
 _DAY_OF_WEEK_MIN_IMPRESSIONS_FLOOR = 1000
+
+
+# Day of week is read only when every weekday ran at least this many times
+# (bank wrap-up review, 2026-12-17): a two-week flight has two Tuesdays, and
+# "Tuesday was the best day" from two days is noise.
+WEEKDAY_MIN_RUNS = 4
+
+
+def weekday_runs(attribution, delivery=None):
+    """{weekday 0-6: days on air} from the delivery file's daily series (else
+    the attribution export's), or None when neither has one."""
+    days = [d for d, n in _daily_series(delivery).items() if n] if delivery is not None else []
+    if not days:
+        days = [_as_day(_get(p, "day")) for p in (getattr(attribution, "daily_trend", None) or [])
+                if _get(p, "delivered_impressions")]
+        days = [d for d in days if d]
+    if not days:
+        return None
+    runs = {i: 0 for i in range(7)}
+    for day in days:
+        runs[day.weekday()] += 1
+    return runs
+
+
+def weekday_view(attribution, delivery=None):
+    """A copy of `attribution` with its day-of-week rows emptied unless every
+    weekday ran at least `WEEKDAY_MIN_RUNS` times, so nothing downstream (the
+    slide, the facts, the optimization checks) reads them. With no daily
+    series, the on-air weekly buckets stand in: fewer than four is too few.
+    Unchanged when the rows pass or there are none."""
+    if attribution is None or not getattr(attribution, "by_day_of_week", None):
+        return attribution
+    runs = weekday_runs(attribution, delivery)
+    if runs is not None:
+        enough = min(runs.values()) >= WEEKDAY_MIN_RUNS
+    else:
+        weeks = [p for p in (getattr(attribution, "weekly_trend", None) or [])
+                 if _get(p, "delivered_impressions")]
+        enough = len(weeks) >= WEEKDAY_MIN_RUNS + 1    # an edge bucket is often a part week
+    if enough:
+        return attribution
+    out = copy.copy(attribution)
+    out.by_day_of_week = []
+    out.day_of_week_skipped = True
+    return out
 
 
 def day_of_week_facts(attribution):
@@ -4121,6 +4311,11 @@ def data_reconciliation_facts(attribution):
     if referral:
         entries.append(_reconciliation_entry("referral", referral["total"], visitors,
                                              "attributed unique visitors"))
+        withheld = referral_withheld_message(attribution)
+        if withheld:
+            entries.append({"tab": "referral source", "n": referral["total"],
+                            "expected": visitors, "expected_label": "attributed unique visitors",
+                            "ratio": None, "flagged": True, "message": withheld})
     if attribution.by_url:
         entries.append(_reconciliation_entry(
             "page/intent", sum(attribution.by_url.values()), visitors,
@@ -4800,6 +4995,30 @@ def _week_offset(points, daily):
     return best if best_err is not None and best_err <= total * 0.005 else 0
 
 
+def _fold_single_day_tails(weeks):
+    """A week bucket holding ONE on-air day that directly follows another
+    on-air week (a flight ending on a Sunday leaves its last day in a bucket
+    of its own) is added to the week before it: one day's rate is noise, in
+    every chart (bank wrap-up review, 2026-12-17). The folded week keeps its
+    own bucket start, so the weeks after it are placed as before."""
+    out = []
+    for w in weeks:
+        prev = out[-1] if out else None
+        if (prev is not None and w["start"] == w["end"]
+                and w["start"] == prev["end"] + timedelta(days=1)):
+            prev["delivered"] = int(prev["delivered"] or 0) + int(w["delivered"] or 0)
+            prev["attributed"] = int(prev["attributed"] or 0) + int(w["attributed"] or 0)
+            if prev["delivered"]:
+                prev["attributed_rate"] = prev["attributed"] / prev["delivered"]
+            prev["accruing"] = bool(prev.get("accruing") or w.get("accruing"))
+            prev["end"] = w["end"]
+            prev["label"] = span_label(prev["start"], prev["end"])
+            prev["tail_bucket_start"] = w["bucket_start"]
+            continue
+        out.append(w)
+    return out
+
+
 def delivery_weeks(attribution, delivery=None):
     """[{"start", "end", "label", "dark", "delivered", "attributed",
     "attributed_rate"}] oldest-first -- one per weekly attribution bucket,
@@ -4834,14 +5053,16 @@ def delivery_weeks(attribution, delivery=None):
                       "delivered": delivered, "attributed": attributed,
                       "attributed_rate": _get(p, "attributed_rate") or (
                           attributed / delivered if delivered else 0.0)})
+    weeks = _fold_single_day_tails(weeks)
     out = []
     gaps = dark_gaps(flights)
     for prev, cur in zip([None] + weeks, weeks):
         if prev is not None:
-            gap_weeks = round((cur["bucket_start"] - prev["bucket_start"]).days / 7)
+            gap_weeks = round((cur["bucket_start"]
+                               - prev.get("tail_bucket_start", prev["bucket_start"])).days / 7)
             dark = []
             for k in range(1, gap_weeks):
-                d_start = prev["bucket_start"] + timedelta(days=7 * k)
+                d_start = prev.get("tail_bucket_start", prev["bucket_start"]) + timedelta(days=7 * k)
                 dark.append([d_start, d_start + timedelta(days=6)])
             # The dark entries carry the campaign's ACTUAL off-air dates
             # (St. James round 2: "Aug 15-22", not the bucket's "Aug 16-22"):
@@ -4966,7 +5187,7 @@ def trend_facts(attribution, delivery=None):
         "flight_swing": swing,
         "qualifies": bool(reasons),
         "reasons": reasons,
-        "dark_gaps": [span_label(a, b) for a, b in dark_gaps(campaign_flights(delivery))],
+        "dark_gaps": [],        # never narrated (2026-12-17); the chart draws them
     }
 
 
@@ -4981,6 +5202,9 @@ def trend_sentence(trend):
     flight comparison is stated as a multiple."""
     if not trend or not trend.get("qualifies"):
         return None
+    flights = flight_trend(trend)
+    if flights:
+        return flight_trend_sentence(flights)
     swing = trend.get("flight_swing") or {}
     rises = trend.get("consecutive_rises") or 0
     parts = []
@@ -5009,6 +5233,50 @@ def trend_sentence(trend):
     return f"{lead}: {body}."
 
 
+# A campaign that ran in three or more flights is read by flight (bank
+# wrap-up review, 2026-12-17): "rose four weeks in a row" and "over five
+# weeks" count weeks on either side of the breaks as one run. Two flights
+# keep the weekly reading (St. James, 2026-10-09).
+FLIGHT_TREND_MIN_FLIGHTS = 3
+
+
+def flight_trend(trend):
+    """[{"dates"/"label", "attributed_rate"}] when the trend reads by flight
+    (three or more flights, each with a rate), else None."""
+    flights = [f for f in (trend or {}).get("flights") or []
+               if f.get("attributed_rate") is not None]
+    return flights if len(flights) >= FLIGHT_TREND_MIN_FLIGHTS else None
+
+
+def flight_trend_sentence(flights):
+    """"The attributed rate was 0.54% in the first flight, then 1.02%, 1.24%
+    and 0.91% in the flights that followed." -- each flight's own rate."""
+    rates = [_pct(f["attributed_rate"]) for f in flights]
+    first, rest = flights[0]["attributed_rate"], [f["attributed_rate"] for f in flights[1:]]
+    if all(r > first for r in rest):
+        return (f"The attributed rate was {rates[0]} in the first flight, then "
+                f"{_join_words(rates[1:])} in the flights that followed.")
+    if all(r < first for r in rest):
+        return (f"The attributed rate was highest in the first flight, at {rates[0]}, then "
+                f"{_join_words(rates[1:])}.")
+    return f"The attributed rate by flight was {_join_words(rates)}."
+
+
+def flight_trend_meaning(flights):
+    best = max(flights, key=lambda f: f["attributed_rate"])
+    return (f"The {best.get('dates') or best.get('label')} flight was the strongest, at "
+            f"{_pct(best['attributed_rate'])}.")
+
+
+def flight_trend_head(flights):
+    first, rest = flights[0]["attributed_rate"], [f["attributed_rate"] for f in flights[1:]]
+    if all(r > first for r in rest):
+        return "Response Stepped Up After the First Flight"
+    if all(r < first for r in rest):
+        return "Response Was Strongest in the First Flight"
+    return "Response Varied by Flight"
+
+
 def trend_thread(trend):
     """A Python-built thread for a qualifying trend the draft didn't cover --
     the trend is always a highlight when it qualifies. `protected` keeps
@@ -5016,6 +5284,11 @@ def trend_thread(trend):
     sentence = trend_sentence(trend)
     if not sentence:
         return None
+    flights = flight_trend(trend)
+    if flights:
+        return {"head": flight_trend_head(flights), "anchor": "signal", "goal_ref": None,
+                "protected": True, "finding": sentence, "meaning": flight_trend_meaning(flights),
+                "action": None, "action_tier": 1}
     rising = "rising_weeks" in trend["reasons"] or (
         (trend.get("flight_swing") or {}).get("direction") == "up")
     finding = sentence[0].upper() + sentence[1:]
@@ -5034,6 +5307,9 @@ def trend_thread(trend):
 def trend_takeaway_head(trend):
     """The trend takeaway's heading when the peak came before the last week
     on air: the rise, which is what the line under it leads with."""
+    flights = flight_trend(trend)
+    if flights:
+        return flight_trend_head(flights)
     number = trend.get("peak_week_number") or 0
     if number > 1:
         return f"Response Built Over {_NUMBER_WORDS.get(number, str(number)).capitalize()} Weeks"
@@ -5043,6 +5319,9 @@ def trend_takeaway_head(trend):
 def peak_meaning(trend):
     """The rising trend's takeaway, true to where the peak fell (B1): "the
     last week on air" only when the peak WAS the final on-air week."""
+    flights = flight_trend(trend)
+    if flights:
+        return flight_trend_meaning(flights)
     swing = trend.get("flight_swing") or {}
     label, number = trend.get("peak_label"), trend.get("peak_week_number")
     if label and trend.get("peak_is_last_week_on_air"):
@@ -5105,15 +5384,12 @@ def peak_claim_violation(text, trend):
 
 
 def continuity_action(trend):
-    """The "keep it continuous" What's Next item -- only for a rising trend
-    with a real dark gap between flights."""
-    if not trend or not trend.get("qualifies") or not trend.get("dark_gaps"):
-        return None
-    swing = trend.get("flight_swing") or {}
-    if "rising_weeks" not in trend["reasons"] and swing.get("direction") != "up":
-        return None
-    return ("Keep the next flight on air continuously, without a dark week — the attributed "
-            "rate climbed every week the campaign stayed on.")
+    """Always None. The report never recommends changing the flight
+    schedule and never comments on the time between flights (bank wrap-up
+    review, 2026-12-17, replacing the "keep it continuous" What's Next item):
+    when a campaign runs is the client's plan, and a rate that restarts after
+    a break is not evidence the break cost anything."""
+    return None
 
 
 _CREATIVE_CODE_TOKEN_RE = re.compile(r"^[A-Z]{2,}\d{3,}\w*$")
@@ -5205,19 +5481,23 @@ def humanize_creative_name(name, client_name=None):
 
 
 def default_creative_names(names_and_impressions, client_name=None):
-    """{raw name: display name} for every creative -- humanized, the
-    biggest one "the main spot" when only a code names it, any other
-    code-only creative "spot 2", "spot 3"... The rep can edit each in setup."""
+    """{raw name: display name} for every creative -- humanized; a creative
+    only a code names is "spot <the code's number>" ("ABCDV26301" -> "spot
+    26301"), the same name in every report. Never a name by position ("the
+    main spot", "spot 2": which spot that is changes from one report to the
+    next -- bank wrap-up review, 2026-12-17). The rep can edit each in setup."""
     rows = sorted(names_and_impressions, key=lambda r: -(r[1] or 0))
-    out, spare = {}, 2
-    for i, (raw, _imps) in enumerate(rows):
+    out, coded = {}, {}
+    for raw, _imps in rows:
         human = humanize_creative_name(raw, client_name)
         if human is None:
-            if i == 0:
-                human = "the main spot"
-            else:
-                human, spare = f"spot {spare}", spare + 1
+            digits = re.findall(r"\d{3,}", str(raw or ""))
+            coded[raw] = human = f"spot {digits[0]}" if digits else clean_creative_name(
+                raw, client_name)
         out[raw] = human
+    for raw, label in coded.items():
+        if sum(1 for other in coded.values() if other == label) > 1:
+            out[raw] = clean_creative_name(raw, client_name)    # two codes, one number
     return out
 
 
@@ -6342,7 +6622,9 @@ def pick_breakdown_dimension(attribution, dimension_override=None, delivery=None
     attributed rate beats the runner-up's by 50%+.
     """
     markets = campaign_market_rows(attribution)
-    audiences = substantive_rows(attribution.by_audience)
+    # Audiences that ran one after another are never set side by side.
+    audiences = ([] if audiences_sequential(attribution, delivery)
+                 else substantive_rows(attribution.by_audience))
     creatives = (substantive_rows(attribution.by_creative)
                  if creative_rates_comparable(attribution, delivery) else [])
     if len(markets) > 1:
@@ -6428,8 +6710,9 @@ def with_targeting(attribution, targeted_zips=None, delivery=None):
     so every market list built from it applies the same spillover rule."""
     if attribution is None:
         return None
-    out = copy.copy(merge_spanish_audience(attribution, delivery))
+    out = copy.copy(weekday_view(merge_spanish_audience(attribution, delivery), delivery))
     out.targeted_markets = targeted_markets(targeted_zips, delivery)
+    out.audience_sequence = audience_sequence(out, delivery)
     if delivery is not None and not getattr(out, "audience_package", None):
         out.audience_package = audience_package_phrase(delivery)
     return out
@@ -6476,6 +6759,44 @@ def visits_tile(attribution):
             f"Page views, from {_int(attribution.attributed_unique_visitors)} households")
 
 
+# Banks have customers; only credit unions have members (bank wrap-up review,
+# 2026-12-17). A drafted line about a bank says "customers".
+_CREDIT_UNION_RE = re.compile(r"\bcredit\s+union\b|\bF?CU\b|\bfederal credit\b", re.IGNORECASE)
+_BANK_RE = re.compile(r"\bbank(?:s|ing|shares|corp)?\b|\bsavings (?:and|&) loan\b|\btrust company\b",
+                      re.IGNORECASE)
+_MEMBER_WORDS = (
+    (re.compile(r"\bmemberships\b", re.IGNORECASE), "accounts"),
+    (re.compile(r"\bmembership\b", re.IGNORECASE), "account"),
+    (re.compile(r"\bmembers\b", re.IGNORECASE), "customers"),
+    (re.compile(r"\bmember\b", re.IGNORECASE), "customer"),
+)
+
+
+def bank_has_customers(client_name):
+    """True for a bank that is not a credit union: its people are customers."""
+    name = str(client_name or "")
+    return bool(_BANK_RE.search(name)) and not _CREDIT_UNION_RE.search(name)
+
+
+def customers_not_members(text, client_name):
+    """`text` with member / membership wording swapped for customer / account
+    wording when the client is a bank (never for a credit union, never for
+    any other kind of client). Capitalization follows the word replaced."""
+    if not text or not bank_has_customers(client_name):
+        return text
+
+    def swap(word):
+        def inner(m):
+            found = m.group(0)
+            return (word.upper() if found.isupper() else
+                    word.capitalize() if found[:1].isupper() else word)
+        return inner
+    out = str(text)
+    for pattern, word in _MEMBER_WORDS:
+        out = pattern.sub(swap(word), out)
+    return out
+
+
 def campaign_market_rows(attribution, targeted=None):
     """The markets the campaign ran in: every by_market row except spillover
     (is_spillover_market). The ONE list behind the recap, the breakdown
@@ -6484,7 +6805,16 @@ def campaign_market_rows(attribution, targeted=None):
     targeted = targeted if targeted is not None else getattr(attribution, "targeted_markets", None)
     rows = list(attribution.by_market or [])
     total = sum(r.delivered_impressions for r in rows)
-    return [r for r in rows if not is_spillover_market(r, total, targeted)]
+    kept = [r for r in rows if not is_spillover_market(r, total, targeted)]
+    # One market with 99% or more of the impressions IS the campaign: there
+    # is nothing to set it against, so it is the only market, the market
+    # slide drops and no sentence says it "led" (bank wrap-up review,
+    # 2026-12-17: a market slide compared 380,589 impressions with 128).
+    whole = [r for r in kept if total and r.delivered_impressions / total >= SINGLE_MARKET_SHARE]
+    return whole or kept
+
+
+SINGLE_MARKET_SHARE = 0.99
 
 
 def spillover_market_rows(attribution, targeted=None):
@@ -6498,9 +6828,9 @@ def spillover_market_rows(attribution, targeted=None):
 # (multi-audience bank review, 2026-11): the old What's Next cut DC and
 # Greensboro for trailing the campaign average 3x, but those were commercial-
 # audience markets set beside retail-heavy ones -- the gap was the audience.
-MARKET_MIX_UNKNOWN_NOTE = ("Audiences responded at different rates and ran different markets, "
-                           "and the exports don't show which audience a market's impressions "
-                           "came from, so markets aren't compared with the campaign average.")
+MARKET_MIX_UNKNOWN_NOTE = ("Audiences responded at different rates, and the exports don't "
+                           "show which audience a market's impressions came from, so markets "
+                           "aren't compared with the campaign average.")
 
 
 def audience_terms(label):
@@ -6993,6 +7323,8 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
     top_audience = (max(attribution.by_audience, key=lambda r: r.attributed_impressions)
                     if attribution.by_audience else None)
     _targeted = attribution.targeted_markets
+    _sequence = getattr(attribution, "audience_sequence", None) or []
+    _sequence_dates = {u["raw"]: _day_span_label(u["start"], u["end"]) for u in _sequence}
     facts = {
         "goals": list(goals or []),
         "notes": (notes or "").strip(),
@@ -7002,19 +7334,27 @@ def build_facts_payload(attribution, delivery, *, goals=None, notes=None, includ
             "attributed_unique_visitor_rate": attribution.attributed_unique_visitor_rate,
             "attributed_rate": attribution.attributed_rate,
         },
-        # When the campaign actually ran -- the delivery file's own flights,
-        # and every dark gap between them.
+        # When the campaign actually ran -- the delivery file's own flights.
+        # The gaps between them are never a fact to narrate (2026-12-17).
         "period": {
             "label": report_period_label(attribution, delivery),
             "flights": [{"dates": span_label(f["start"], f["end"])}
                         for f in campaign_flights(delivery)],
-            "dark_gaps": [span_label(a, b) for a, b in dark_gaps(campaign_flights(delivery))],
+            "dark_gaps": [],
         },
         "audience": {
+            # One audience followed another (audience_sequence): there is no
+            # top audience, and each row says when it ran.
             "top": (_row_fact(top_audience, label=audience_name(attribution, top_audience.label))
-                    if top_audience else None),
-            "rows": [_row_fact(r, label=audience_name(attribution, r.label))
+                    if top_audience and not _sequence else None),
+            "rows": [dict(_row_fact(r, label=audience_name(attribution, r.label)),
+                          **({"ran": _sequence_dates[r.label]} if r.label in _sequence_dates
+                             else {}))
                      for r in attribution.by_audience],
+            **({"ran_one_after_another": True,
+                "note": "These audiences ran at different times, one after the other. Never "
+                        "compare their rates, rank them or name a top audience; say what the "
+                        "rate was in each flight (wrapup.by_flight)."} if _sequence else {}),
         },
         "market": {
             # The markets the table shows (campaign_market_rows), so "N markets" in the
@@ -7872,6 +8212,9 @@ def report_headline_facts(attribution, delivery, include_conversions=False, vert
         # carry "top_intent_share" (the old, overcounted reach) -- a new key
         # so a trend never compares the two as if they measured one thing.
         "top_intent_visit_share": top["visit_share"] if top else None,
+        # How visitors arrived, kept so the next report can tell a source
+        # that really fell away from a hole in its export (2026-12-17).
+        "referral_shares": {k: round(v, 4) for k, v in referral_shares(attribution).items()},
     }
 
 
@@ -7968,7 +8311,9 @@ def default_highlight_bullets(attribution, delivery, client_name=None):
     out = []
     sized = [r for r in (attribution.by_audience or [])
              if r.delivered_impressions >= _OPT_MIN_IMPRESSIONS_FLOOR["market"]]
-    if len(sized) >= 2:
+    if len(sized) >= 2 and audiences_sequential(attribution, delivery):
+        pass        # one audience followed another: no top audience to name
+    elif len(sized) >= 2:
         # Several audiences: the strongest by RATE (multi-audience bank review,
         # 2026-11 -- ranking by attributed impressions crowned the audience
         # with the lower rate "top-performing").
@@ -7979,8 +8324,8 @@ def default_highlight_bullets(attribution, delivery, client_name=None):
         top = max(attribution.by_audience, key=lambda r: r.attributed_impressions)
         out.append((f"{_pct(top.attributed_rate)} attributed rate",
                     f"led by {audience_name(attribution, top.label)}, the top-performing audience segment."))
-    if attribution.by_market and len(attribution.by_market) > 1:
-        top = max(attribution.by_market, key=lambda r: r.attributed_impressions)
+    if len(campaign_market_rows(attribution)) > 1:
+        top = max(campaign_market_rows(attribution), key=lambda r: r.attributed_impressions)
         out.append((f"{_dma_display_name(top.label)} led all markets",
                     f"with {_int(top.attributed_impressions)} attributed impressions."))
     out.append((f"{_int(attribution.attributed_unique_visitors)} unique visitors",
@@ -8000,8 +8345,9 @@ def default_takeaway_bullets(attribution, delivery):
     Claude draft is available."""
     out = [("Attribution confirmed real site engagement",
            f"{_int(attribution.attributed_impressions)} attributed impressions across the flight.")]
-    dimension, rows = pick_breakdown_dimension(attribution)
-    if rows:
+    dimension, rows = pick_breakdown_dimension(attribution, delivery=delivery)
+    if rows and len(rows) > 1 and not (dimension == "Audience"
+                                       and audiences_sequential(attribution, delivery)):
         top = max(rows, key=lambda r: r.attributed_impressions)
         out.append((f"{dimension} concentration", f"{top.label} drove the strongest response."))
     if delivery is not None and delivery.top_publishers:
@@ -8177,9 +8523,10 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
     wrap_ctx = wrapup_context(attribution, None if sports_only else delivery, ott, report_type,
                               zip_group_map, client_name, campaign_attributions)
     if sports_only:
-        wrap_ctx.update(region_tables=[], regions=None, branches=None, momentum=None)
+        wrap_ctx.update(region_tables=[], regions=None, branches=None, momentum=None,
+                        by_flight=None, zip_plan=None)
     wrap_new = {}
-    if wrap_ctx["momentum"]:
+    if wrap_ctx["momentum"] or wrap_ctx["by_flight"]:
         wrap_new["report:momentum"] = wrap_slides.clone_for(prs, keys, "report:momentum")
     # Plan vs. actual lives in the geography table's Planned / % of plan
     # columns: with it on, that table stays.
@@ -8192,6 +8539,8 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
     if wrap_ctx["branches"]:
         wrap_new["report:branch_response"] = wrap_slides.clone_for(
             prs, keys, "report:branch_response")
+    if wrap_ctx["zip_plan"] and "report:zip_analysis" in keys:
+        wrap_new["report:zip_plan"] = wrap_slides.clone_for(prs, keys, "report:zip_plan")
     if roadmap_cards is None and wrap_ctx["wrap"]:
         roadmap_cards, _notes = report_wrapup.apply_roadmap_draft(
             wrap_ctx["roadmap_candidates"], None)
@@ -8320,6 +8669,10 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
         delivery_set_applies["report:delivery_breakdown"] = lambda d: False
     if "report:delivery_by_region" in wrap_new:
         # The per-campaign region tables carry what the geography table did.
+        delivery_set_applies["report:delivery_breakdown"] = lambda d: False
+    if wrap_ctx["by_flight"] and len(delivery.by_geo or []) <= 1:
+        # The by-flight slide already lists every flight; a second table of
+        # the same flights says nothing more.
         delivery_set_applies["report:delivery_breakdown"] = lambda d: False
     drop_keys = [key for key, applies in delivery_set_applies.items()
                  if not applies(full_delivery if key == "report:live_sports" else delivery)]
@@ -8557,7 +8910,8 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
         warnings += _fill_zip_analysis(prs.slides[keys["report:zip_analysis"]], attribution,
                                        (headline_notes or {}).get("zip"),
                                        narrative_override=narratives.get("zip"),
-                                       targeted_zips=targeted_zips)
+                                       targeted_zips=targeted_zips,
+                                       zip_plan=wrap_ctx["zip_plan"])
     if ott is not None and "report:ott_retargeting" in keys:
         warnings += _fill_ott_retargeting(
             prs.slides[keys["report:ott_retargeting"]], ott,
@@ -8602,7 +8956,12 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
             _omit_whats_next_panel(takeaways_slide)
     # The wrap-up slides, filled from the one context the facts also read.
     if "report:momentum" in wrap_new:
-        warnings += wrap_slides.fill_momentum(wrap_new["report:momentum"], wrap_ctx["momentum"])
+        if wrap_ctx["by_flight"]:
+            warnings += wrap_slides.fill_by_flight(wrap_new["report:momentum"],
+                                                   wrap_ctx["by_flight"])
+        else:
+            warnings += wrap_slides.fill_momentum(wrap_new["report:momentum"],
+                                                  wrap_ctx["momentum"])
     if "report:delivery_by_region" in wrap_new:
         headline, narrative = report_wrapup.region_delivery_narrative(
             wrap_ctx["region_tables"], wrap_ctx["region_delivery_in_full"])
@@ -8615,6 +8974,13 @@ def build_report_deck(template_path, attribution, delivery, output_path, *,
     if "report:branch_response" in wrap_new:
         warnings += wrap_slides.fill_branch_response(wrap_new["report:branch_response"],
                                                      wrap_ctx["branches"])
+    if "report:zip_plan" in wrap_new:
+        warnings += wrap_slides.fill_zip_plan(
+            wrap_new["report:zip_plan"], wrap_ctx["zip_plan"],
+            next_word="campaign" if wrap_ctx["wrap"] else "flight")
+        note = zip_plan_module.changes_little_note(wrap_ctx["zip_plan"])
+        if note:
+            warnings.append(note)
     if "report:roadmap" in wrap_new:
         flight_end = campaign_flight_end or (
             delivery.flights[-1]["end"] if delivery is not None and delivery.flights
@@ -8923,7 +9289,9 @@ def cpv_tile_value(cost_per_visit):
     return f"${value:,.2f}" if value else None
 
 
-CPV_TILE_LABEL = "Cost per site visitor"
+# Cost divided by unique visitors, under one name everywhere (bank wrap-up
+# review, 2026-12-17): never "Cost per visit" or "Cost per site visitor".
+CPV_TILE_LABEL = "Cost per visiting household"
 
 
 def _fill_tokens(slide, values):
@@ -9284,7 +9652,7 @@ def _fill_recap(slide, attribution, client_name, report_title, goals_bullets, au
         "CLIENT_NAME": name, "REPORT_TITLE": report_title,
         "REPORT_PERIOD_LABEL": period, "GEOGRAPHY_LABEL": geo,
     })
-    gap = dark_gap_note(delivery)
+    gap = None      # the period label never lists dark dates (2026-12-17)
     # The booked flight running past the data (decision 2026-11): the period
     # is the data's, and the tile says the campaign carries on.
     booked = booked_beyond_data(attribution, delivery)
@@ -9595,17 +9963,20 @@ def _fill_delivery_recap(slide, delivery, narrative_override=None, plan_vs_actua
     # own goals allow it, is a prorated sentence (`line_pacing_facts`).
     booked = _get(delivery, "booked_impressions")
     running = attribution is not None and booked_beyond_data(attribution, delivery) is not None
-    if running and delivery.ctv_share is not None:
-        digits = 1 if round(delivery.ctv_share * 1000) < 1000 else 2
-        _fill_tokens(slide, {"CTV_SHARE": _pct(delivery.ctv_share, digits)})
+    # The same fifth tile in a monthly, a multi-month and a wrap-up report
+    # (bank wrap-up review, 2026-12-17): the share delivered on connected
+    # TV whenever the export has it. It used to give way to "Delivered vs.
+    # booked" once the share rounded to 100.0%, so one campaign's monthly and
+    # wrap-up reports showed different tiles. Delivered vs. booked is the
+    # fallback for an ended flight with no device split, never mid-flight.
+    if delivery.ctv_share is not None:
+        share = delivery.ctv_share
+        digits = 1 if round(share * 1000) < 1000 or share >= 1 else 2
+        _fill_tokens(slide, {"CTV_SHARE": _pct(share, digits)})
         label = _shape_or_none(slide, "CtvShareTileLabel")
         if label is not None:
             _set_shape_text(label, CTV_SHARE_RUNNING_LABEL)
-    elif running:
-        _reflow_tile_row(slide, {"CtvShareTile"}, tile_names=_DELIVERY_TILE_ROW)
-    elif delivery.ctv_share is not None and round(delivery.ctv_share * 1000) < 1000:
-        _fill_tokens(slide, {"CTV_SHARE": _pct(delivery.ctv_share, 1)})
-    elif booked and delivery.delivered_impressions:
+    elif booked and delivery.delivered_impressions and not running:
         _fill_tokens(slide, {"CTV_SHARE": _pct(delivery.delivered_impressions / booked, 1)})
         label = _shape_or_none(slide, "CtvShareTileLabel")
         if label is not None:
@@ -9681,10 +10052,7 @@ def _fill_delivery_breakdown_by_flight(slide, delivery, attribution, narrative_o
     else:
         _delete_named_shapes(slide, "DeliveryByCreativeTable", "DeliveryByCreativeHeader")
     _delete_named_shapes(slide, "ChartRegion", "ChartRegionLabel", "Text 5")
-    gaps = dark_gaps(campaign_flights(delivery))
     fallback = f"The campaign ran in {len(flights)} flights"
-    if gaps:
-        fallback += f", dark {', '.join(span_label(a, b) for a, b in gaps)}"
     _fill_tokens(slide, {
         "DELIVERY_BREAKDOWN_NOTE": "How delivery split across flights"
                                    + (" and geography." if len(geo) > 1 else "."),
@@ -9821,7 +10189,8 @@ def attribution_breakdown_applies(attribution, delivery=None):
     at one row -- the same show-what-matters rule `delivery_breakdown_
     applies` (below) already follows for its own slide."""
     return (len(campaign_market_rows(attribution)) > 1
-           or len(substantive_rows(attribution.by_audience)) > 1
+           or (len(substantive_rows(attribution.by_audience)) > 1
+               and not audiences_sequential(attribution, delivery))
            or (len(substantive_rows(attribution.by_creative)) > 1
                and creative_rates_comparable(attribution, delivery)))
 
@@ -11064,9 +11433,46 @@ def _fill_site_comparison(slide, facts):
     return warnings
 
 
-def audience_comparison_applies(attribution):
+def audience_sequence(attribution, delivery):
+    """The audiences oldest first, [{"label", "raw", "start", "end",
+    "delivered", "attributed", "rate"}], when one ended as the next began:
+    every audience has its own dates on the delivery file's lines and none
+    of them overlap. None otherwise. Audiences that never ran at the same
+    time are different periods, not a comparison (bank wrap-up review,
+    2026-12-17): no side-by-side slide, no top audience; the by-flight table
+    carries the change."""
+    rows = list(getattr(attribution, "by_audience", None) or [])
+    if len(rows) < 2 or delivery is None or getattr(attribution, "merged_audiences", None):
+        return None
+    out = []
+    for r in rows:
+        start, end = audience_line_dates(delivery, r.label)
+        if not start or not end:
+            return None
+        out.append({"label": audience_name(attribution, r.label), "raw": r.label,
+                    "start": start, "end": end, "delivered": r.delivered_impressions,
+                    "attributed": r.attributed_impressions, "rate": r.attributed_rate})
+    out.sort(key=lambda u: u["start"])
+    if any(b["start"] <= a["end"] for a, b in zip(out, out[1:])):
+        return None
+    return out
+
+
+def audiences_sequential(attribution, delivery=None):
+    """True when the audiences ran one after another (audience_sequence):
+    read off the stamp with_targeting leaves, or worked out from `delivery`."""
+    stamp = getattr(attribution, "audience_sequence", None)
+    if stamp is None and delivery is not None:
+        stamp = audience_sequence(attribution, delivery)
+    return bool(stamp)
+
+
+def audience_comparison_applies(attribution, delivery=None):
     # A merged Spanish-language buy is one audience whatever its RFPIDs.
     if getattr(attribution, "merged_audiences", None):
+        return False
+    # Audiences that ran one after another are not compared side by side.
+    if audiences_sequential(attribution, delivery):
         return False
     return len(_comparison_units(attribution)) >= 2
 
@@ -11201,7 +11607,7 @@ def audience_comparison_facts(attribution, ott=None, client_name=None, delivery=
     page's group label and page visits) or None, retargeting_ctr or None,
     and households/frequency from the delivery file's campaign line (None
     when the audience isn't exactly one line)."""
-    if not audience_comparison_applies(attribution):
+    if not audience_comparison_applies(attribution, delivery):
         return None
     units = _comparison_units(attribution)
     lines = audience_delivery_lines(attribution, delivery)
@@ -11333,7 +11739,9 @@ CAMPAIGN_PAGE_MIN = 10   # visitors, for a campaign page to be named in the narr
 STAGE_SIDEBAR_CAPTION = "Page visits by stage"
 # The sidebar's first row: the Evaluate & Act share (the stage labels joined
 # run past the row's width and shrink to unreadable).
-STAGE_SIDEBAR_SHARE_LABEL = "Planning + action page visits"   # short: fits the sidebar at its normal size
+# Plain words (bank wrap-up review, 2026-12-17; it read "Planning + action
+# page visits"), and short enough for the sidebar at its normal size.
+STAGE_SIDEBAR_SHARE_LABEL = "Product and contact page views"
 
 
 def with_page_stages(attribution, stages):
@@ -11829,6 +12237,25 @@ def _dealer_stage_payload(facts):
     }
 
 
+SECTION_SIDEBAR_CAPTION = "Page views"
+
+
+def section_sidebar_rows(attribution, vertical=None):
+    """The one-sheet sidebar from the Where Visitors Went slide's sections:
+    the leading section's share of page views, then its busiest pages with
+    their households. [] with no section to lead with."""
+    facts = where_visitors_went_facts(attribution, vertical)
+    lead = facts.get("lead")
+    if not lead:
+        return []
+    # An offer row is one landing page (and its variants): "Springfield
+    # offer page", not "Offer: Springfield pages".
+    label = (f"{lead['label'][len('Offer: '):]} offer page" if lead["label"].startswith("Offer: ")
+             else f"{lead['label']} pages")
+    return [(_pct(lead["share"], 0), label)] + [
+        (_int(p["visitors"]), _page_leaf(p["label"])) for p in lead["pages"][:3]]
+
+
 def stage_sidebar_rows(attribution):
     """The one-sheet sidebar under page stages: the Evaluate & Act share,
     then each stage's page visits -- the key-pages slide's own numbers."""
@@ -11858,6 +12285,183 @@ def stage_sidebar_rows(attribution):
     return rows
 
 
+# ---------------------------------------------------------------------------
+# Where Visitors Went, one slide (bank wrap-up review, 2026-12-17): the site's
+# sections on the left with their share of page views, the top pages on the
+# right with the households that viewed each and that as a share of all
+# visiting households. Section names are fixed here, in code, so two runs of
+# one campaign never name them differently; a bank's business and personal
+# banking pages are always separate sections. The slide says "page views" and
+# "households".
+# ---------------------------------------------------------------------------
+BANK_SECTIONS = (
+    ("research_business", "Business banking"),
+    ("research_personal", "Personal banking"),
+    ("research", "Rates and other products"),
+    ("ready", "Branches, team and contact"),
+    ("homepage", "Homepage"),
+    ("confirmation", "Confirmations"),
+    ("service", "Online banking and service"),
+)
+OTHER_SECTION = "Other pages"
+SECTIONS_HEADER = "SHARE OF PAGE VIEWS BY SECTION"
+TOP_PAGES_HEADER = "TOP PAGES"
+TOP_PAGES_MAX = 9
+SECTIONS_MAX = 7
+WHERE_VISITORS_FOOTNOTE = ("Households: attributed unique visitors to each page; one household "
+                           "can view several pages, so percentages do not add to 100%. Page "
+                           "views add up each page's households.")
+
+
+def page_sections(attribution, vertical=None):
+    """{"sections": [{"key", "label", "page_views", "share", "pages"}],
+    "total", "set"} -- every page in exactly one section, biggest first,
+    "Other pages" last, shares of all page views (they add to 100%). A bank:
+    the fixed `BANK_SECTIONS`, each page by its own address (a business
+    banking landing page is a business banking page). Any other site: the
+    key-pages groups (`key_pages_facts`), whose names are fixed in code too."""
+    facts = key_pages_facts(attribution, vertical=vertical)
+    rows = page_rows(attribution)
+    total = sum(r["visitors"] for r in rows)
+    sections = []
+    if facts["set"] == "banking":
+        by = {}
+        for r in rows:
+            # A team member's page is someone to talk to: with the branches.
+            key = "ready" if r["label"].startswith("Team page: ") else key_page_group(r["url"])
+            by.setdefault(key, []).append(
+                {"label": r["label"], "visitors": r["visitors"], "url": r["url"]})
+        for key, label in BANK_SECTIONS:
+            if by.get(key):
+                sections.append({"key": key, "label": label, "pages": by[key]})
+        other = by.get("other") or []
+    else:
+        named = set()
+        for row in facts["rows"]:
+            sections.append({"key": row["key"], "label": row["group"], "pages": row["pages"]})
+            named.update(p["url"] for p in row["pages"])
+        other = [{"label": r["label"], "visitors": r["visitors"], "url": r["url"]}
+                 for r in rows if r["url"] not in named]
+    for s in sections:
+        s["page_views"] = sum(p["visitors"] for p in s["pages"])
+    sections.sort(key=lambda s: -s["page_views"])
+    if len(sections) > SECTIONS_MAX:
+        for s in sections[SECTIONS_MAX:]:
+            other = other + s["pages"]
+        sections = sections[:SECTIONS_MAX]
+    if other:
+        sections.append({"key": "other", "label": OTHER_SECTION, "pages": other,
+                         "page_views": sum(p["visitors"] for p in other)})
+    for s in sections:
+        s["share"] = s["page_views"] / total if total else 0.0
+        s["pages"] = sorted(s["pages"], key=lambda p: -p["visitors"])
+    return {"sections": sections, "total": total, "set": facts["set"]}
+
+
+def top_page_rows(attribution, limit=TOP_PAGES_MAX):
+    """[{"label", "households", "share"}] -- the most-viewed pages, each
+    with its own households and that as a share of all visiting households
+    (attributed unique visitors); share None when the export has no total."""
+    visitors = int(getattr(attribution, "attributed_unique_visitors", 0) or 0)
+    return [{"label": r["label"], "households": r["visitors"],
+             "share": (r["visitors"] / visitors) if visitors else None}
+            for r in page_rows(attribution)[:limit]]
+
+
+def where_visitors_went_facts(attribution, vertical=None):
+    """Everything the one slide shows, computed: {"sections", "total",
+    "set", "top_pages", "lead", "headline", "narrative", "footnote"}.
+    `lead` is the biggest section that is not the homepage or Other."""
+    out = page_sections(attribution, vertical)
+    out["top_pages"] = top_page_rows(attribution)
+    named = [s for s in out["sections"] if s["key"] not in ("homepage", "other")]
+    lead = out["lead"] = named[0] if named else None
+    if lead:
+        out["headline"] = (f"{lead['label']} pages drew {_pct(lead['share'], 0)} of page views, "
+                           f"the most of any section.")
+    else:
+        out["headline"] = "The pages viewed by households that saw the ad."
+    sentences = []
+    if lead:
+        pages = [p for p in lead["pages"] if p["visitors"] >= 2][:3]
+        if pages:
+            sentences.append(
+                _join_words([f"{_int(p['visitors'])} households viewed {_page_leaf(p['label'])}"
+                             if i == 0 else f"{_int(p['visitors'])} {_page_leaf(p['label'])}"
+                             for i, p in enumerate(pages)]) + ".")
+    if len(named) > 1:
+        second = named[1]
+        sentences.append(f"{second['label']} pages drew {_pct(second['share'], 0)} of page views.")
+    out["narrative"] = " ".join(sentences)
+    out["footnote"] = WHERE_VISITORS_FOOTNOTE
+    return out
+
+
+def _fill_where_visitors_went(slide, attribution, series_period_facts=None):
+    """The one-slide Where Visitors Went (see the block comment above). In a
+    series, the busiest page of the leading section says what it was through
+    the last report (D4)."""
+    facts = where_visitors_went_facts(attribution)
+    if not facts["sections"] or not facts["top_pages"]:
+        raise MissingTokenError("report:key_pages: the export has no page visits to show")
+    narrative = facts["narrative"]
+    counts, through = prior_page_visitors(series_period_facts)
+    lead_pages = (facts.get("lead") or {}).get("pages") or []
+    if through and lead_pages:
+        page = lead_pages[0]
+        before = counts.get(page["label"])
+        if before and page["visitors"] > before:
+            narrative = (f"{narrative} {_page_leaf(page['label'])} is up from {_int(before)} "
+                         f"households through {through}.").strip()
+    _fill_tokens(slide, {"KEY_PAGES_HEADLINE": facts["headline"],
+                         "KEY_PAGES_NARRATIVE": narrative,
+                         "KEY_PAGES_FOOTNOTE": ""})
+    if not narrative:
+        _remove_narrative_panel(slide)
+    # The footnote goes on the logo row, clear of the table and the panel.
+    _delete_named_shapes(slide, "KeyPagesFootnote")
+    _add_basis_footnote(slide, facts["footnote"])
+    inch = 914400
+    header = _shape_or_none(slide, "KeyPagesHeader")
+    table_shape = _shape(slide, "KeyPagesTable")
+    left_w, gap = int(5.5 * inch), int(0.33 * inch)
+    right_left = int(table_shape.left) + left_w + gap
+    right_w = int(table_shape.left) + int(table_shape.width) - right_left
+    # Left: the sections, as bars.
+    if header is not None:
+        second = copy.deepcopy(header._element)
+        header._element.addnext(second)
+        _set_shape_text(header, SECTIONS_HEADER)
+        header.width = Emu(left_w)
+        pages_header = next(s for s in slide.shapes if s._element is second)
+        pages_header.name = "TopPagesHeader"
+        _set_shape_text(pages_header, TOP_PAGES_HEADER)
+        pages_header.left, pages_header.width = Emu(right_left), Emu(right_w)
+    shown = facts["sections"]
+    chart_top = int(table_shape.top)
+    chart_h = int(min(3.15, 0.42 * len(shown) + 0.35) * inch)
+    png = report_charts.render_bar_chart(
+        [s["label"] for s in shown], [s["share"] for s in shown], Emu(left_w), Emu(chart_h),
+        value_labels=["Under 1%" if 0 < s["share"] < 0.005 else _pct(s["share"], 0)
+                      for s in shown])
+    if png:
+        _place_picture(slide, Emu(int(table_shape.left)), Emu(chart_top), Emu(left_w),
+                       Emu(chart_h), png)
+    # Right: the top pages.
+    table = table_shape.table
+    table_shape.left, table_shape.width = Emu(right_left), Emu(right_w)
+    widths = (0.56, 0.20, 0.24)
+    for column, share in zip(table.columns, widths):
+        column.width = Emu(int(right_w * share))
+    _set_header_cells(table, ["Page", "Households", "% of visitors"])
+    rows = [{"page": p["label"], "households": _int(p["households"]),
+             "share": _pct(p["share"], 0) if p["share"] is not None else "--"}
+            for p in facts["top_pages"]]
+    warnings = _fill_named_table(slide, "KeyPagesTable", "KEY_PAGE_ROWS", rows,
+                                 ["page", "households", "share"])
+    return warnings
+
+
 def _fill_key_pages(slide, attribution, series_period_facts=None):
     """report:key_pages (template v0_18) -- the page groups, their page
     visits and why each matters, all from key_pages_facts. The footnote
@@ -11866,6 +12470,13 @@ def _fill_key_pages(slide, attribution, series_period_facts=None):
     the stage version (`_fill_key_pages_stages`)."""
     if page_stages_active(attribution):
         return _fill_key_pages_stages(slide, attribution, series_period_facts)
+    return _fill_where_visitors_went(slide, attribution, series_period_facts)
+
+
+def _fill_key_pages_table(slide, attribution, series_period_facts=None):
+    """The key-pages table as it was before 2026-12-17 (page groups, page
+    visits, why each matters). Kept for reference and its tests; the deck
+    draws `_fill_where_visitors_went`."""
     facts = key_pages_facts(attribution)
     if not facts["rows"]:
         raise MissingTokenError("report:key_pages: no page on the site falls in a page group")
@@ -11945,7 +12556,10 @@ def even_audience_pairs(units, min_points=AUDIENCE_SHIFT_MIN_POINTS):
     for i in range(len(units)):
         for j in range(i + 1, len(units)):
             gap = abs((units[i]["rate"] or 0) - (units[j]["rate"] or 0)) * 100
-            if gap < min_points:
+            # Within the point gap AND not materially apart: at a low rate
+            # (1.08% against 0.72%) a small point gap is still 1.5x, and a
+            # heading that says "nearly the same" would contradict its table.
+            if gap < min_points and not _material(units[i]["rate"], units[j]["rate"]):
                 out.append((units[i]["label"], units[j]["label"], round(gap, 2)))
     return out
 
@@ -13294,14 +13908,58 @@ def dma_zcta_coverage_warnings(zips):
     return warnings
 
 
-ZIP_SUBTITLE_QUALIFIED = ("ZIP codes where the attributed rate ran at least 1.2x the campaign "
-                          "average, on meaningful volume.")
-ZIP_SUBTITLE_UNQUALIFIED = ("No ZIP code ran 1.2x above the campaign average on meaningful volume "
-                            "— the highest-volume ZIP codes are shown instead.")
+ZIP_SUBTITLE_QUALIFIED = ("ZIP codes above the campaign's attributed rate with at least 1% of "
+                          "impressions, most attributed impressions first.")
+ZIP_SUBTITLE_UNQUALIFIED = ("No ZIP code ran above the campaign's attributed rate on at least 1% "
+                            "of impressions, so the highest-volume ZIP codes are shown instead.")
+# The map frames on the ZIP codes that carry the campaign: one with under
+# this share of the ZIP impressions is drawn where it falls in frame, with
+# no shading, and never stretches the map (bank wrap-up review, 2026-12-17).
+ZIP_MAP_MIN_SHARE = 0.0025
+
+
+def zip_map_layers(attribution):
+    """({zip: attributed rate} to shade, [zip] to outline only): the ZIP
+    codes with at least `ZIP_MAP_MIN_SHARE` of the ZIP impressions are
+    shaded and frame the map; the rest are outlined."""
+    rows = [r for r in (attribution.by_zip or []) if r.delivered_impressions > 0]
+    total = sum(r.delivered_impressions for r in rows)
+    shaded = {r.label: r.attributed_rate for r in rows
+              if total and r.delivered_impressions / total >= ZIP_MAP_MIN_SHARE}
+    if not shaded:
+        return {r.label: r.attributed_rate for r in rows}, []
+    return shaded, [r.label for r in rows if r.label not in shaded]
 ZIP_MAP_HEADER = "ATTRIBUTED RATE BY ZIP — HEAT MAP"
 
 
-def _fill_zip_analysis(slide, attribution, headline_note, narrative_override=None, targeted_zips=None):
+def zip_table_sentence(attribution, rows):
+    """The ZIP table in one sentence: what share of the impressions its ZIP
+    codes received and what share of the attributed impressions they
+    produced, both across the ZIP codes on the slides."""
+    by = {r.label: r for r in attribution.by_zip or []}
+    members = [by[r["zip"]] for r in rows if r["zip"] in by]
+    delivered = sum(r.delivered_impressions for r in attribution.by_zip or [])
+    attributed = sum(r.attributed_impressions for r in attribution.by_zip or [])
+    if not members or not delivered or not attributed:
+        return ""
+    n = len(members)
+    lead = rows[0]
+    return (f"{'This ZIP code' if n == 1 else f'These {n} ZIP codes'} received "
+            f"{_pct(sum(r.delivered_impressions for r in members) / delivered, 0)} of impressions "
+            f"and produced {_pct(sum(r.attributed_impressions for r in members) / attributed, 0)} "
+            f"of attributed impressions, led by {lead['zip']} ({lead['area']}).")
+
+
+def zip_plan_sentence(plan):
+    """"17 ZIP codes produced 76% of the response on 59% of delivery." --
+    the ZIP plan's Group A, the one group line a deck with a plan carries."""
+    a = plan["a"]
+    return (f"{a['count']} ZIP codes produced {_pct(a['response_share'], 0)} of the response "
+            f"on {_pct(a['delivery_share'], 0)} of delivery.")
+
+
+def _fill_zip_analysis(slide, attribution, headline_note, narrative_override=None, targeted_zips=None,
+                       zip_plan=None):
     """St. James review, 2026-10-09: the table and its subtitle can't
     disagree -- the table holds only zips at 1.2x the average or better on
     real volume, by multiple (`zip_slide_rows`), and the subtitle is
@@ -13312,10 +13970,7 @@ def _fill_zip_analysis(slide, attribution, headline_note, narrative_override=Non
     if not rows:
         raise MissingTokenError("report:zip_analysis: the export has no zip-code breakdown")
     if qualified:
-        lead = rows[0]
-        narrative = (f"{lead['zip']} ({lead['area']}) responded at {lead['multiple']} the "
-                     f"campaign average, the strongest of {len(rows)} ZIP "
-                     f"{'code' if len(rows) == 1 else 'codes'} at 1.2x or better.")
+        narrative = zip_table_sentence(attribution, rows)
     else:
         narrative = ("No ZIP code combined an above-average attributed rate with "
                      "meaningful delivery volume; the table shows the highest-volume "
@@ -13332,6 +13987,9 @@ def _fill_zip_analysis(slide, attribution, headline_note, narrative_override=Non
     # The ZIP-group line (St. James round 2), right under the table when it
     # fits above the narrative; folded into the narrative otherwise.
     group_text = zip_group_summary_text(zip_group_summary(attribution))
+    if zip_plan is not None:
+        # One set of groups in the deck: the plan's (the next slide).
+        group_text = zip_plan_sentence(zip_plan)
     if group_text:
         table_shape = _shape(slide, "TopZipTable")
         bottom = int(table_shape.top) + sum(int(r.height) for r in table_shape.table.rows)
@@ -13359,10 +14017,9 @@ def _fill_zip_analysis(slide, attribution, headline_note, narrative_override=Non
     # Attributed RATE is the weight, not impressions: the slide's question
     # is where the campaign worked hardest, not where it delivered most --
     # the same distinction the table's own ranking rule draws.
+    shaded, outlined = zip_map_layers(attribution)
     png, missing_polygons = report_charts.render_zip_map(
-        {r.label: r.attributed_rate for r in attribution.by_zip
-         if r.delivered_impressions > 0},
-        region.width, region.height, targeted_zips=targeted_zips)
+        shaded, region.width, region.height, targeted_zips=targeted_zips, plain_zips=outlined)
     _place_image(slide, region, label_shape, png)
     if missing_polygons:
         # Reported, never silent -- same discipline as the Shopify pixel
@@ -14343,7 +15000,7 @@ def summary_fallback_takeaways(attribution, delivery, client_name=None, covered=
     covered = str(covered or "").lower()
     out = []
     comparison = (audience_comparison_facts(attribution, None, client_name, delivery=delivery)
-                  if audience_comparison_applies(attribution) else None)
+                  if audience_comparison_applies(attribution, delivery) else None)
     if comparison:
         units = sorted(comparison["units"], key=lambda u: -u["rate"])
         hi, lo = units[0], units[-1]
@@ -14547,6 +15204,14 @@ def summary_geo_line(attribution, delivery=None):
     rows, _dropped, qualified = zip_slide_rows(attribution, limit=1)
     if qualified and rows:
         r = rows[0]
+        # The top ZIP is the one that produced the most response (it is
+        # ranked by attributed impressions), so that is what the line says.
+        attributed = sum(z.attributed_impressions for z in attribution.by_zip or [])
+        mine = next((z.attributed_impressions for z in attribution.by_zip or []
+                     if z.label == r["zip"]), 0)
+        if attributed and mine:
+            return (f"Top ZIP: {r['area']} ({r['zip']}), {_pct(mine / attributed, 0)} of "
+                    f"attributed impressions.")
         return f"Top ZIP: {r['area']} ({r['zip']}), {r['multiple']} the campaign average."
     names = bought_geo_labels(delivery) or _resolved_market_names(attribution)
     label = geography_label_from_names(names) if names else None
@@ -14655,8 +15320,14 @@ def fill_summary_slide(slide, attribution, delivery, client_name, threads,
         path = goal_path_combined(attribution, goals, notes, vertical=vertical, delivery=delivery,
                                   overrides=page_overrides)
     stat_rows = [(_int(step["page_visits"]), step["step"]) for step in path][:4]
-    caption = "Goal path (page visits)"
+    caption = "Goal path (page views)"
     stages_on = page_stages_active(attribution) and not compare_locations and not analyst_facts
+    if not stages_on and not auto and not compare_locations and not analyst_facts:
+        # The Where Visitors Went slide's own sections (2026-12-17): its
+        # leading section's share of page views, then that section's pages.
+        section_rows = section_sidebar_rows(attribution, vertical)
+        if section_rows:
+            stat_rows, caption = section_rows[:4], SECTION_SIDEBAR_CAPTION
     dealer_types = stages_on and bool((getattr(attribution, "page_stages", None) or {}).get("dealer"))
     if stages_on and (not auto or dealer_types):
         # Page stages (phase 1): the sidebar shows the key-pages slide's own
@@ -14777,14 +15448,24 @@ def fill_summary_slide(slide, attribution, delivery, client_name, threads,
     # --- Sidebar second block: the mini trend line (device split without one)
     sidebar = _shape_or_none(slide, "SidebarPanel")
     second_header = _shape_or_none(slide, "SidebarSecondHeader")
-    mini = (trend_chart_png(attribution, delivery, Emu(2651760), Emu(1143000), compact=True,
-                            on_dark=True)
-            if second_header is not None else None)
-    device = device_split_facts(attribution)
-    device_text = (f"{device['share'] * 100:.0f}% {DEVICE_STAT_LABEL.format(device=device['device'])}."
-                   if device else None)
+    # A campaign that ran in flights draws its flights, one bar each (bank
+    # wrap-up review, 2026-12-17); any other campaign keeps the weekly line.
+    by_flight = report_wrapup.by_flight_facts(attribution, delivery)
+    mini, mini_header = None, "Attributed rate by week"
+    if second_header is not None and by_flight:
+        mini = report_charts.render_week_bars(
+            [f["dates"] for f in by_flight["flights"]], [f["rate"] for f in by_flight["flights"]],
+            Emu(2651760), Emu(1143000), on_dark=True,
+            rotate=len(by_flight["flights"]) > 3)
+        mini_header = "Attributed rate by flight"
+    if second_header is not None and mini is None:
+        mini = trend_chart_png(attribution, delivery, Emu(2651760), Emu(1143000), compact=True,
+                               on_dark=True)
+    # The smartphone line is gone from the one-sheet (2026-12-17): neither a
+    # proof line nor a sidebar block.
+    device, device_text = None, None
     if mini:
-        values["SIDEBAR_SECOND_HEADER"] = "Attributed rate by week"
+        values["SIDEBAR_SECOND_HEADER"] = mini_header
         _delete_named_shapes(slide, "SidebarSecondValue", "SidebarSecondUnit", "SidebarSecondDetail")
     elif device:
         values["SIDEBAR_SECOND_HEADER"] = "Device Split"
@@ -15173,6 +15854,26 @@ def action_page_counts(attribution):
     return acts, confirms
 
 
+def zip_plan_facts(attribution, delivery=None):
+    """The ZIP plan for the next campaign (zip_plan.plan) from the report's
+    own ZIP rows, from the campaign's third month or third flight; None
+    before that, with no ZIP rows, or when a group would be under five ZIP
+    codes. Carries "period_label" ("four flights", "three months") and
+    "next_word" ("campaign" at a wrap-up's end, else "flight")."""
+    if attribution is None or not zip_plan_module.applies(delivery, attribution):
+        return None
+    rows = [(r.label, r.delivered_impressions, r.attributed_impressions)
+            for r in (attribution.by_zip or [])]
+    plan = zip_plan_module.plan(rows, attribution.attributed_rate or 0.0,
+                                place_of=zip_place_name)
+    if plan is None:
+        return None
+    flights, months = zip_plan_module.periods_on_air(delivery, attribution)
+    n, noun = (flights, "flight") if flights >= zip_plan_module.PLAN_MIN_PERIODS else (months, "month")
+    plan["period_label"] = f"{report_wrapup.NUMBER_WORDS.get(n, n)} {noun}s"
+    return plan
+
+
 def wrapup_context(attribution, delivery=None, ott=None, report_type=None, zip_groups=None,
                    client_name=None, campaign_attributions=None):
     """Everything the wrap-up slides and facts need, computed once."""
@@ -15180,8 +15881,14 @@ def wrapup_context(attribution, delivery=None, ott=None, report_type=None, zip_g
     client_name = client_name or getattr(attribution, "client_name", None)
     ctx = {"report_type": report_type or None, "wrap": report_wrapup.is_wrap(report_type),
            "groups": groups}
+    # A wrap-up for a campaign that ran in flights shows each flight, not
+    # each week (by_flight_facts); the weekly momentum slide is for a
+    # campaign that ran straight through.
+    ctx["by_flight"] = (report_wrapup.by_flight_facts(attribution, delivery)
+                        if ctx["wrap"] else None)
     ctx["momentum"] = (report_wrapup.momentum_facts(attribution, delivery, ott, report_type)
-                       if report_wrapup.momentum_applies_to(report_type) else None)
+                       if report_wrapup.momentum_applies_to(report_type)
+                       and not ctx["by_flight"] else None)
     ctx["region_tables"] = (report_wrapup.region_delivery_tables(delivery, attribution, groups)
                             if delivery is not None else [])
     ctx["region_delivery_in_full"] = report_wrapup.delivered_in_full(delivery, ctx["region_tables"])
@@ -15191,6 +15898,7 @@ def wrapup_context(attribution, delivery=None, ott=None, report_type=None, zip_g
     ctx["branches"] = (report_wrapup.branch_response_facts(attribution, groups)
                        if groups is not None else None)
     ctx["banner_sets"] = report_wrapup.banner_sets(ott, client_name) if ott is not None else []
+    ctx["zip_plan"] = zip_plan_facts(attribution, delivery)
     ctx["roadmap_candidates"] = []
     if ctx["wrap"]:
         acts, confirms = action_page_counts(attribution)
@@ -15198,6 +15906,7 @@ def wrapup_context(attribution, delivery=None, ott=None, report_type=None, zip_g
             getattr(ott, "has_actions", False))
         ctx["roadmap_candidates"] = report_wrapup.roadmap_candidates(
             momentum=ctx["momentum"], zip_summary=zip_group_summary(attribution),
+            zip_plan=ctx["zip_plan"],
             banner_contrast=report_wrapup.banner_set_contrast(ctx["banner_sets"]),
             conversions_tracked=tracked, action_visits=acts, confirmation_visitors=confirms)
     return ctx
@@ -15240,6 +15949,8 @@ def wrapup_facts(ctx):
     if not ctx:
         return None
     out = {"report_type": ctx["report_type"]}
+    if ctx.get("by_flight"):
+        out["by_flight"] = report_wrapup.by_flight_payload(ctx["by_flight"])
     if ctx["momentum"]:
         out["weekly_momentum"] = report_wrapup.momentum_payload(ctx["momentum"])
     if ctx["regions"]:

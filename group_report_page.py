@@ -167,7 +167,10 @@ def render(attribution, delivery, ott, *, template_path_fn, save_upload, test_mo
     existing = gr.match_profile(saved, gr.upload_signals(attribution, delivery, ott))
 
     roster_upload = st.file_uploader(
-        "Group roster (optional)", type=["xlsx"], key="group_roster_upload",
+        "Group roster (optional)", type=["xlsx"],
+        # The page's upload generation: "Clear / new report" moves it to a
+        # fresh key, or the browser sends the last roster back.
+        key=f"group_roster_upload_{int(st.session_state.get('report_upload_generation') or 0)}",
         help="A workbook listing each store with its RFPID and, if it has them, homepage, "
              "campaign type and address. It pre-fills the stores below. The report never "
              "needs it.")

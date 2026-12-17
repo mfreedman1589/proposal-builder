@@ -116,10 +116,14 @@ def main():
                    "report:delivery_recap", "report:delivery_by_region",
                    "report:region_performance", "report:branch_response",
                    "report:audience_comparison", "report:response_profile", "report:key_pages",
-                   "report:top_pages", "report:zip_analysis", "report:ott_retargeting",
+                   # the ZIP plan follows the ZIP slide from the third month (2026-12-17)
+                   "report:top_pages", "report:zip_analysis", "report:zip_plan",
+                   "report:ott_retargeting",
                    "report:takeaways", "report:roadmap"], keys)
-    sentences = " ".join(sh.text_frame.text for s in prs.slides for sh in s.shapes
-                         if sh.has_text_frame and not sh.text_frame.text.isupper())
+    # One shape per line: a tile and the narrative under it are never one
+    # sentence (they read as one while the fifth tile's label held a period).
+    sentences = "\n".join(sh.text_frame.text for s in prs.slides for sh in s.shapes
+                          if sh.has_text_frame and not sh.text_frame.text.isupper())
     check("B1: nothing says the peak was the last week on air",
           "last week on air" not in sentences)
     check("B2: no impression-basis footnote for a 1-impression difference", "differs" not in sentences)
@@ -165,10 +169,12 @@ def main():
     pages = prs.slides[keys.index("report:key_pages")]
     rows = [[c.text_frame.text for c in r.cells] for sh in pages.shapes if sh.has_table
             for r in sh.table.rows]
-    check("Where Visitors Went: the two offer pages are the first row, 3,110 and 1,236",
-          rows[1][0] == "Campaign offer pages" and rows[1][1] == "4,346"
+    # 1,237 since 2026-12-17: an address with its tracking string written
+    # into the path is merged into its page.
+    check("Where Visitors Went: the two offer pages are the first row, 3,110 and 1,237",
+          rows[1][0] == "Campaign offer pages" and rows[1][1] == "4,347"
           and "High Interest Business Accounts (3,110)" in rows[1][2]
-          and "High Interest Personal Accounts (1,236)" in rows[1][2], rows[1])
+          and "High Interest Personal Accounts (1,237)" in rows[1][2], rows[1])
     check("...the rows still add up to 8,730 page visits",
           sum(int(r[1].replace(",", "")) for r in rows[1:-1]) == 8730 == int(rows[-1][1].replace(",", "")))
     check("...and the headline leads with half of page visits on the offers",

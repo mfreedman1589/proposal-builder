@@ -237,9 +237,9 @@ def check_summary_tile4_conversions_vs_rate(rep):
                           include_conversions=False, cost_per_visit=cpv)
     prs3 = Presentation(out_cpv)
     shapes3 = {sh.name: sh for sh in prs3.slides[0].shapes}
-    rep.check("CPV on -> the fourth tile is the CPV tile, \"$18.92 / Cost per site visitor\"",
+    rep.check("CPV on -> the fourth tile is the CPV tile, \"$18.92 / Cost per visiting household\"",
              shapes3.get("SummaryTile4Label") is not None
-             and shapes3["SummaryTile4Label"].text_frame.text == "Cost per site visitor"
+             and shapes3["SummaryTile4Label"].text_frame.text == "Cost per visiting household"
              and shapes3["SummaryTile4Value"].text_frame.text == "$18.92",
              {n: sh.text_frame.text for n, sh in shapes3.items() if n.startswith("SummaryTile")
               and sh.has_text_frame})
@@ -255,7 +255,7 @@ def check_summary_tile4_conversions_vs_rate(rep):
                     if f"SummaryTile{n}" in shapes4)
     rep.check("conversions AND CPV -> five tiles laid out left to right, CPV last",
              len(tiles4) == 5 and shapes4["SummaryTile5Label"].text_frame.text
-             == "Cost per site visitor", tiles4)
+             == "Cost per visiting household", tiles4)
     rep.check("five tiles still pass package_check", package_check.check_package(str(out_both)) == [],
              package_check.check_package(str(out_both)))
     out_both.unlink(missing_ok=True)
@@ -287,10 +287,12 @@ def check_sidebar_reflow_with_one_intent_class(rep):
     shapes = {sh.name: sh for sh in Presentation(out_c).slides[0].shapes}
     # URL redesign (2026-10-09): the sidebar is the combined goal path, each
     # step's page visits; the confirmation step sums its pages (40 + 12).
-    rep.check("the sidebar shows the combined path in page visits, confirmation step summed",
-             shapes["SidebarStatDetail"].text_frame.text == "Goal path (page visits)"
-             and any(sh.text_frame.text == "52" for n, sh in shapes.items()
-                     if n.startswith("SidebarSub") and n.endswith("Value")),
+    # 2026-12-17: the sidebar reads the Where Visitors Went slide's sections,
+    # in page views -- the leading section's share, then its pages.
+    rep.check("the sidebar shows the leading section's share of page views and its pages",
+             shapes["SidebarStatDetail"].text_frame.text == ra.SECTION_SIDEBAR_CAPTION
+             and shapes["SidebarStatValue"].text_frame.text.endswith("%")
+             and any(n.startswith("SidebarSub") and n.endswith("Value") for n in shapes),
              {n: sh.text_frame.text for n, sh in shapes.items() if n.startswith("SidebarS")
               and sh.has_text_frame})
     rep.check("a logout 'success' page is not a confirmation page",
@@ -310,7 +312,8 @@ def check_device_split_present_and_absent(rep):
                           client_name="Acme", threads=ONE_THREAD, accepted_optimizations=[])
     prs1 = Presentation(out1)
     text1 = _all_text(prs1.slides[0])
-    rep.check("device split text present", "smartphone" in text1, text1)
+    rep.check("no smartphone line on the one-sheet (2026-12-17)",
+             "smartphone" not in text1.lower(), text1)
     out1.unlink(missing_ok=True)
 
     no_device = make_synthetic_attribution(by_device={})

@@ -11,7 +11,56 @@ explicitly — resolve them before building, not during.
 
 ## Queued
 
-### Page stages phase 2: stages replace the goal path (queued 2026-11-24)
+### Month plus campaign to date in one report (queued 2026-12-17, plan only)
+
+**What.** A monthly report that shows the month (or the latest flight) beside the campaign to
+date, from a second export set: the month's attribution and delivery exports, and the same
+two pulled for the whole campaign. Today a rep builds two reports and the monthly one has no
+context. The reference is the hand-built November report from the flighted bank review.
+
+**Inputs.** Two optional uploaders under the existing ones: "Campaign-to-date attribution
+export" and "Campaign-to-date delivery export". Nothing to type. The pair is recognized, not
+trusted: same advertiser and RFPID(s), a period that contains the month's, and delivered
+impressions at least the month's (the wrong-file guard's checks, reused). A to-date set that
+fails is ignored with one review line.
+
+**What changes on the slides, and what does not.**
+
+1. Cover: "<Month> flight and campaign to date", both date ranges.
+2. At a glance: the month's tiles as now, plus one small table, month beside to date
+   (impressions, households reached, households that visited, attributed rate, cost per
+   visiting household when the toggle is on).
+3. By flight: `report_wrapup.by_flight_facts` on the to-date pair, the month's flight marked.
+4. Creative table: month impressions and rate, to-date rate.
+5. Where Visitors Went: top pages with a month and a to-date column; sections from the month.
+6. Response timing: the month's recency; referral from the to-date pair, labelled.
+7. ZIP slides and the ZIP plan: the to-date pair (more volume), the month as a second period
+   for the plan's "every period" removal test (`zip_plan.plan(other_periods=...)` already
+   takes it).
+8. Everything else reads the month.
+
+**Rules already built that this uses.** `with_referral_check(to_date_shares=...)` (a month
+bucket at zero that is over 10% to date); `zip_plan.leave_out` applied to both pairs with one
+panel; the sequential-audience rule on the to-date pair; unique visitors are never summed
+across the two sets (same pixel, the month is inside the to-date figure).
+
+**Rules to settle with Matt before building.**
+
+- Which pair drives the facts the model drafts from: proposed, the month, with a
+  `campaign_to_date` block of headline figures and flight rates it may cite as context.
+- Cost per visiting household to date needs the to-date cost; proposed, one more number
+  input shown only with both the toggle and the to-date pair.
+- What a monthly report with a to-date pair is called in history, and whether "Rebuild"
+  needs both pairs stored (proposed: store both parsed objects in `report_json`).
+
+**Build order.** (1) `report_assembly.with_campaign_to_date(attribution, delivery, to_date)`
+stamping a validated pair, and the pairing checks, pure and tested; (2) facts block and the
+at-a-glance table; (3) by-flight, creative and page columns; (4) ZIP slides from the to-date
+pair; (5) the page's two uploaders, review lines and history. Each step leaves a report with
+no to-date pair byte-identical. Template: the at-a-glance table needs a named table shape,
+so a v0_20 (a handoff to Matt: one table shape "ToDateTable", 3 columns, under the tiles).
+
+### Page stages phase 2: stages replace the goal path (queued 2026-11-24; superseded 2026-12-17 for non-dealer reports, see DECISIONS.md)
 
 Phase 1 (shipped 2026-11-24) puts stages on the key-pages slide, the top-10 slide, the highlights/takeaways and the one-sheet; the goal path (its bars on the Analyst / "Compare locations" URL slide, the St. James confirmation rules, the rep's "Page grouping" panel) is untouched. Phase 2: the goal path is drawn from the stages, the confirmation step becomes the Act stage's confirmation pages, and "Page grouping" folds into "Page groups". Decide then whether contact/party/kids' pages (excluded from the goal path by the St. James rule, Act in the stages) count toward the goal.
 

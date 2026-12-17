@@ -217,6 +217,7 @@ LOCAL_ONLY = {
     "test_live_sports_real.py": (CLIENT,),
     "test_multi_audience_real.py": (CLIENT,),
     "test_wrapup_real.py": (CLIENT, DECK),
+    "test_flighted_report_real.py": (CLIENT, DECK),   # a flighted campaign's four exports
     "test_notes_file_import.py": (CLIENT,),
     "test_optimization_engine.py": (CLIENT,),
     "test_polk_import.py": (CLIENT,),

@@ -54,6 +54,7 @@ import polk_import
 import report_assembly
 import report_wrapup
 import zip_groups as zip_groups_module
+import zip_plan
 import slide_map
 import targeting_groups as tg
 import targeting_map
@@ -2376,6 +2377,37 @@ def clear_attribution_report_state():
     for key in list(st.session_state.keys()):
         if str(key).startswith("attr_"):
             del st.session_state[key]
+    # Every uploader on the page moves to a fresh key. Deleting an uploader's
+    # session_state entry is not enough: the browser still holds the file
+    # under the old key and sends it straight back, so the "cleared" page
+    # reloaded the last client's exports (found 2026-12-17). The counter is
+    # deliberately not attr_-prefixed, so the sweep above leaves it alone.
+    st.session_state[REPORT_UPLOAD_GENERATION_KEY] = report_upload_generation() + 1
+
+
+REPORT_UPLOAD_GENERATION_KEY = "report_upload_generation"
+
+
+def report_upload_generation():
+    return int(st.session_state.get(REPORT_UPLOAD_GENERATION_KEY) or 0)
+
+
+def report_uploader_key(name):
+    """The widget key for an Attribution reports uploader: its name plus the
+    page's upload generation, which "Clear / new report" bumps. The same
+    device as the Build form's `form_uploader_key`."""
+    return f"{name}_{report_upload_generation()}"
+
+
+def _attr_delivery_obj():
+    """The uploaded delivery export, parsed (cached on its content), or None."""
+    path = st.session_state.get("attr_delivery_path")
+    if not path:
+        return None
+    try:
+        return _cached_parse_delivery(path)
+    except Exception:   # the uploader already reported a bad file
+        return None
 
 
 def render_new_proposal_button():
@@ -3448,6 +3480,18 @@ def attr_wrapup_prompt_rules(facts_payload):
             "count, and their share_of_page_visits is the page-visit share to cite (at the "
             "headline's rounding).")
     schema = ""
+    if wrap.get("by_flight"):
+        rules.append(
+            "**By flight (facts.wrapup.by_flight):** the campaign ran in flights, and the "
+            "report shows each flight's own attributed rate. A thread or narrative about the "
+            "trend states the flights' rates as written there, in order. Never recommend a "
+            "change to the flight schedule and never comment on the time between flights.")
+    if (facts_payload.get("audience") or {}).get("ran_one_after_another"):
+        rules.append(
+            "**The audiences ran one after another (facts.audience.ran_one_after_another), "
+            "never at the same time.** Their rates are different periods, so never compare "
+            "them, rank them, or call one the top, leading or stronger audience. Say what "
+            "the rate was in each flight, and which audience that flight ran to.")
     if wrap.get("weekly_momentum"):
         rules.append(
             "**Momentum (facts.wrapup.weekly_momentum):** the weekly attributed rate. A thread "
@@ -3510,7 +3554,7 @@ def build_attr_draft_prompt(facts_payload):
         tile_values.append(f"attributed conversions ({conversions_facts.get('attributed', 0):,})")
     cpv_facts = facts_payload.get("cost_per_visit") or {}
     if cpv_facts.get("ctv_per_visit"):
-        tile_values.append(f"cost per site visitor (${cpv_facts['ctv_per_visit']:,.2f})")
+        tile_values.append(f"cost per visiting household (${cpv_facts['ctv_per_visit']:,.2f})")
     tile_values_text = "; ".join(tile_values)
     conversion_definition = facts_payload.get("conversion_definition")
     wrap_rules = attr_wrapup_prompt_rules(facts_payload)
@@ -3621,7 +3665,7 @@ TIER 2 ("Ideas to consider" -- a SHORT, separate group. **Retargeting has its OW
 
 **The account's own trend ("prior_periods" in the facts, oldest-first -- each entry is a past logged report's own headline figures for this SAME advertiser):** empty or absent for a first report. When populated, you MAY build one trend thread from it -- a goal thread if a goal mentions lift/growth/improvement over time, a signal thread otherwise. A positive trend (a later period's own attributed_rate/attributed_unique_visitors/top_intent_visit_share higher than an earlier one) is worth emphasizing -- compare top_intent_visit_share only with another period's top_intent_visit_share (an older period's "top_intent_share" measured something else and is never compared with it); a flat or negative one is stated plainly ONLY when a goal asks about trend, otherwise leave it to "goal_alignment_notes" rather than inventing a downbeat thread nobody asked for.
 
-**Trend ("trend" in the facts -- St. James review, 2026-10-09; null with no weekly data):** the attributed rate by DELIVERY WEEK ("weeks", each labelled with the real days it ran, dark weeks marked) and, with 2+ flights, by FLIGHT ("flights"). "qualifies" is Python's decision: true when the rate rose "consecutive_rises" (3+) weeks in a row, or the last flight's rate differs materially from the first ("flight_swing"). **When "qualifies" is true, one thread is the trend** -- cite "rising_to_rate" or a flight's own rate, and "flight_swing"."multiple" as written ("flight 2 ran at 2.7x flight 1's rate"); Python adds a trend thread itself if you leave it out, and the one-sheet's bottom line leads with it. When "dark_gaps" is non-empty and the trend is rising, that thread's action may be to keep the next flight on air continuously (Tier 1). When "qualifies" is false, the trend is not a thread -- the chart on the slide already shows every week. Refer to dates exactly as "period"/"weeks"/"flights" write them; "period"."label" is when the campaign ran.
+**Trend ("trend" in the facts -- St. James review, 2026-10-09; null with no weekly data):** the attributed rate by DELIVERY WEEK ("weeks", each labelled with the real days it ran, dark weeks marked) and, with 2+ flights, by FLIGHT ("flights"). "qualifies" is Python's decision: true when the rate rose "consecutive_rises" (3+) weeks in a row, or the last flight's rate differs materially from the first ("flight_swing"). **When "qualifies" is true, one thread is the trend** -- cite "rising_to_rate" or a flight's own rate, and "flight_swing"."multiple" as written ("flight 2 ran at 2.7x flight 1's rate"); Python adds a trend thread itself if you leave it out, and the one-sheet's bottom line leads with it. Never recommend changing the flight schedule (running continuously, longer or shorter flights, fewer or shorter breaks) and never comment on the time between flights: when the campaign runs is the client's plan. When "qualifies" is false, the trend is not a thread -- the chart on the slide already shows every week. Refer to dates exactly as "period"/"weeks"/"flights" write them; "period"."label" is when the campaign ran.
 
 **Within-flight trend ("within_flight_trend" in the facts, NWFCU review 2026-09-17 -- "no prior reports" is not "no history"):** null unless THIS export's own period spans 2+ calendar months (a wrap/full recap covering several months in one file). Each entry is `{{"month", "attributed_rate", "known_tracking_issue"}}`, oldest first. Same treatment as "prior_periods" above -- a real move across the months (2.5% -> 2.1% -> 8.1% is a real find) MAY become a trend thread, goal or signal depending on whether a goal mentions trend/lift. When a month carries `"known_tracking_issue": true`, name the tracking issue as the reason that month's own figure is unreliable (a known Premion pixel defect under-recorded attribution for that window) rather than describing it as a real dip or rise -- never silently average it in with the others as if it were normal data. If BOTH this and "prior_periods" are present, they are two different axes (within this flight vs. across reports) -- use whichever actually answers a stated goal; do not force both into the same thread.
 
@@ -3664,7 +3708,7 @@ How to write about it:
 - **Refer to every slide and list by its NAME alone** ("the Missed Opportunities watch list", "the Auto Group Performance scoreboard"), with no word about where it sits in the deck -- slides move between report versions, so a position word ends up pointing the wrong way.
 - **Missed Opportunities (the Watch List) is never a highlight, a takeaway or a thread of its own.** Its slide carries it. At most ONE What's Next item touches it, and only as an idea to consider ("action_tier": 2): retargeting or dynamic ads featuring the high-interest vehicles still listed, served to the households that viewed them -- naming two or three by "vehicle" with their "visits" when it names any. No listing check (photos, "Call for Price", pricing) as a Tier 1 action.
 
-**Cost per visit ("cost_per_visit" in the facts, Phase 8, null unless the rep's own "Include cost per visit" toggle is on):** independent of Polk -- live for any report with a linked proposal's cost entered. Carries "ctv_per_visit"/"retargeting_per_click" as two SEPARATE keys. **Never blend them into one "cost per X" figure or one sentence implying they're the same unit** -- a visit and a click are different things, and a plan that ran both products produces two real, distinct answers. Cite whichever key(s) are non-null, each in its own clause ("CTV cost per attributed visitor was $X; OTT retargeting cost per click was $Y").
+**Cost per visit ("cost_per_visit" in the facts, Phase 8, null unless the rep's own "Include cost per visiting household" toggle is on):** independent of Polk -- live for any report with a linked proposal's cost entered. Carries "ctv_per_visit"/"retargeting_per_click" as two SEPARATE keys. **Never blend them into one "cost per X" figure or one sentence implying they're the same unit** -- a visit and a click are different things, and a plan that ran both products produces two real, distinct answers. Cite whichever key(s) are non-null, each in its own clause ("CTV cost per visiting household was $X; OTT retargeting cost per click was $Y"). **Cost divided by unique visitors is always called "cost per visiting household"** -- never "cost per visit", "cost per visitor" or "cost per site visitor".
 
 **Vertical ("vertical" in the facts):** literally the string "unknown" when nothing resolved it -- treat that as "no vertical," never guess one from goals/notes. When a real vertical is present, it's what governs the benchmark row above and the day-of-week guidance below.
 
@@ -3679,7 +3723,7 @@ How to write about it:
 - **Where Visitors Went lines are about THIS campaign's pages.** Every URL bullet names a real page or step from "goal_path"/"confirmation_pages" with its own figure; "goal_path_details" are Python-written specifics to draw on (the confirmation-step detail first -- e.g. "34 of the 114 confirmation-page visits were tour bookings"). A line that names no page and cites no figure is replaced.
 - **No per-location threads unless "goal_path_by_location" is present.** Without it, every page thread is about the combined path, and the slot a location thread would take goes to the geography/ZIP finding.
 - **Never cite a weak number as evidence of strength.** A page figure far below its step's busiest page (32 visitors beside 627) is reported plainly as a count, with strength words kept for the step's leading pages.
-- **Creatives compare over shared dates only.** When "creative"."lifetime_rates_comparable" is false, the creatives ran on different dates; compare them only with "creative_comparison" (the dates both ran, each creative's rate over those dates). When "creative_comparison"."directional" is true, call the comparison directional IN THE FINDING and say the smaller creative ran on a small share of impressions; the head states the finding ("Anniversary Spot Outperformed") and the caveat stays in the finding. **Name each creative by its "display" name** ("the Anniversary :30", "the main spot") -- never its raw "name" or a trafficking code.
+- **Creatives compare over shared dates only.** When "creative"."lifetime_rates_comparable" is false, the creatives ran on different dates; compare them only with "creative_comparison" (the dates both ran, each creative's rate over those dates). When "creative_comparison"."directional" is true, call the comparison directional IN THE FINDING and say the smaller creative ran on a small share of impressions; the head states the finding ("Anniversary Spot Outperformed") and the caveat stays in the finding. **Name each creative by its "display" name** ("the Anniversary :30", "spot 26301") -- never its raw "name", a trafficking code or its position ("the main spot", "spot 2").
 - **Day of week** is a finding only when "response_profile"."day_of_week"."material_swing" is true, and it never carries an action -- a weekday pattern informs, it doesn't drive What's Next.
 - **Spillover markets** ("market"."spillover") are outside the bought area; they're never a finding, a comparison or a recommendation.
 - **Still-accruing weeks ("export"."accruing_weeks"):** the export was pulled within 15 days of those weeks' end, and attributed visits keep arriving for 15 days after an ad, so their rates are incomplete and will rise. Never call a lower figure in those weeks a drop, a decline, a dip or a slowdown, and never build a takeaway or a What's Next item on it. When "export"."accrual_complete" is false, say plainly that the latest weeks are still coming in. When it is true, the data is final: never write that figures will rise, are still arriving or are still coming in. "export"."campaign_running" means only that the campaign is still on air -- it never makes the figures provisional.
@@ -3690,8 +3734,8 @@ How to write about it:
 - **Levers to recommend:** audiences, creative, flighting, geography (ZIPs/markets) and products. Daypart and publisher/channel mix are optimized by the platform already, so What's Next leaves them to it.
 - **Campaign comparison:** an attributed rate counts every ad exposure behind a visit, so a higher attributed rate alone means more exposures per visit, not more response per impression. When "campaign_comparison"."same_period" is true, compare response with the unique visitor rate.
 - **When "market"."audience_basis" is present, the audiences responded at different rates**, so a market's rate mostly reflects which audience ran there. Never compare a market with the campaign average, rank markets against each other, or recommend cutting or shifting spend between markets -- except a market in "judged_markets", which you may compare only with its own audience's rate ("audience_rate"). For the rest ("not_comparable"), describe each audience's own results instead.
-- **ZIPs.** "zip"."rows" is exactly the slide's table: ZIPs at 1.2x the average or better on real volume, by multiple (or, with "qualified" false, the highest-volume ZIPs). Name only ZIPs in that list.
-- **Cost per visitor** is cited only when facts."cost_per_visit" is present.
+- **ZIPs.** "zip"."rows" is exactly the slide's table: ZIPs above the campaign's attributed rate with at least 1% of impressions, most attributed impressions first (or, with "qualified" false, the highest-volume ZIPs). Name only ZIPs in that list.
+- **Cost per visiting household** is cited only when facts."cost_per_visit" is present, and always under that name.
 - **Audience names** are written as the facts write them ("Adults 25–64, HH income $150K+").
 - **"takeaway_head"** is the Takeaways slide's label for that thread -- a conclusion worded differently from "head", because Highlights already shows "head".
 - **"recap_goals"** restates the stated goals for the client, in the client's terms -- the same goals, plainly put, never a new one.
@@ -3712,7 +3756,7 @@ Rules for the remaining fields (unchanged from before this rework):
 - **Reading "response_profile" (recency, referral, day-of-week) for thread findings/meanings and url_intent_narrative, when the facts support it:**
   - **Recency and referral are SHARES, always.** The pixel captures timing and referral for only part of the attributed visitors, so these tabs carry no visitor counts -- write each one as its share, using the "share_phrase" Python already wrote ("about 3 in 10 responded 12–15 days after exposure", "about 6 in 10 visits with referral data came from paid search or display"), and the bucket "label" exactly as the facts give it. **"reliable": false keeps that tab out of every thread's finding/meaning, highlight, takeaway and url_intent_narrative** -- it belongs in "response_profile_narrative" alone. The slide carries a footnote saying these shares come from the visits where timing and referral were captured, so the narrative needs no caveat of its own.
   - A high "response_profile"."recency"."share_within_0_3_days" is strong immediate response to the exposure -- the ad worked on impact. Response spread more into the later buckets (or a low 0-3-day share) is a longer consideration cycle instead -- the ad works over time, not just on impact. Frame whichever the real numbers actually show; immediate response is not automatically the better story.
-  - Direct visits ("response_profile"."referral"."direct_share") are the strongest single signal available -- a visitor who typed the URL or used a bookmark remembered the ad and went looking on their own. A strong direct share is worth naming by itself.
+  - Direct visits ("response_profile"."referral"."direct_share") are the strongest single signal available -- a visitor who typed the URL or used a bookmark remembered the ad and went looking on their own. A strong direct share is worth naming by itself. State every referral source as a share of visits and nothing more: never write that the campaign, TV or the ads prompted, caused or drove search, direct visits or any other source.
   - The OTHER referral sources show where visits came from -- say so plainly, as shares ("about 1 in 5 visits with referral data came from an external website"). "Paid Search / Display" is written "search or display" in sentences (the chart keeps the source label). You may say what a share suggests about the campaign ("the campaign moving viewers to look up the clubs").
   - Day of week ("response_profile"."day_of_week") is only worth naming when its own "uneven" flag is true -- with it false, the week is flat and there is no weekday story to manufacture from the noise. When "uneven" IS true, name the best/worst day by their real rates. Earlier-week strength (Mon/Tue leading) tends to fit home services, medical and insurance; later-week strength (Thu-Sun leading) tends to fit retail and travel -- use "vertical" (above) when it's a real, resolved value, and only connect the pattern to the vertical when the spread itself clears the threshold, never as a claim the numbers don't support. When one day's own "delivered_impressions" in that same "days" list sits far below the rest, that is the media plan's own choice to limit delivery that day, not a response pattern -- with a linked proposal, say so plainly (the plan already runs at reduced weight that day) rather than presenting the day's rate as something newly discovered.
 - "breakdown_dimension": null outright when facts."breakdown"."applies" is false -- the slide itself doesn't exist this report (every dimension topped out at one row), so there's nothing to pick between. Otherwise ONLY meaningful when facts."breakdown"."dimension_forced" is null -- that's the real judgment call, between showing the breakdown by audience or by creative. Return null when "dimension_forced" is already set (there's nothing to judge), or when neither "audience_available" nor "creative_available" is true. Pick "creative" only when it is GENUINELY the story -- one creative dramatically outperforming another -- not a marginal difference; default to "audience" otherwise. Same "applies" gate covers "attribution_narrative" below -- when false, that field describes nothing (there's no comparison to make), so leave it as a bare one-sentence statement of the campaign's own rate rather than a comparison across a dimension that isn't shown.
@@ -3993,6 +4037,7 @@ def _conversion_word_violations(draft, facts_payload):
 
 
 _CPV_RE = re.compile(r"\bcost[- ]per[- ](?:attributed\s+)?(?:site\s+|unique\s+)?visit(?:or)?s?\b|"
+                     r"\bcost[- ]per[- ]visiting[- ]households?\b|"
                      r"\bCPV\b|\$\s?\d[\d,.]*\s+(?:per|a)\s+(?:site\s+)?visit(?:or)?\b",
                      re.IGNORECASE)
 
@@ -4408,6 +4453,79 @@ def _incremental_violations(draft, facts_payload):
             for sentence in _split_sentences(holder[key]) if _INCREMENTAL_RE.search(sentence)]
 
 
+_FLIGHT_SCHEDULE_RE = re.compile(
+    r"\b(?:dark (?:week|period|gap|stretch)\w*|went dark|goes dark|off[- ]air|"
+    r"gaps? between (?:the )?flights?|breaks? between (?:the )?flights?|between flights|"
+    r"flight schedule|flighting|continuous(?:ly)?|always[- ]on|without (?:a )?(?:break|pause|gap)s?|"
+    r"(?:longer|shorter|back[- ]to[- ]back|consecutive) flights?|hiatus|uninterrupted|"
+    r"interrupt\w*|restart\w*)\b", re.IGNORECASE)
+
+
+def _flight_schedule_violations(draft):
+    """[(field, sentence)] recommending a change to the flight schedule or
+    commenting on the time between flights (bank wrap-up review,
+    2026-12-17): when a campaign runs is the client's plan."""
+    return [(label, sentence.strip()) for label, holder, key in _draft_fields(draft)
+            for sentence in _split_sentences(holder[key]) if _FLIGHT_SCHEDULE_RE.search(sentence)]
+
+
+_AUDIENCE_RANK_RE = re.compile(
+    r"\b(?:top|leading|strongest|stronger|best|better|highest|weaker|weakest|lower|lagging|"
+    r"outperform\w*|out-?respond\w*|led|leads|trailed|trails)\b", re.IGNORECASE)
+
+
+def _sequential_audience_violations(draft, facts_payload):
+    """[(field, sentence)] comparing or ranking audiences that ran one after
+    another (facts.audience.ran_one_after_another): a sentence that names two
+    of them, or one that names an audience (or says "audience"/"segment")
+    with a ranking word. Different periods are not a comparison."""
+    audience = (facts_payload or {}).get("audience") or {}
+    if not audience.get("ran_one_after_another"):
+        return []
+    names = [str(r.get("label") or "").lower() for r in audience.get("rows") or []]
+    names = [n for n in names if n]
+    out = []
+    for label, holder, key in _draft_fields(draft):
+        for sentence in _split_sentences(holder[key]):
+            low = sentence.lower()
+            # Longest first, each name counted once: one audience's name can
+            # be the start of another's.
+            rest, hits = low, 0
+            for name in sorted(names, key=len, reverse=True):
+                if name in rest:
+                    hits += 1
+                    rest = rest.replace(name, " ")
+            names_one = hits >= 1 or re.search(r"\b(?:audiences?|segments?)\b", low)
+            if hits >= 2 or (names_one and _AUDIENCE_RANK_RE.search(sentence)
+                             and re.search(r"\b(?:audiences?|segments?)\b", low)):
+                out.append((label, sentence.strip()))
+    return out
+
+
+_REFERRAL_WORD_RE = re.compile(
+    r"\b(?:search(?:es|ed|ing)?|direct(?:ly)?|referr\w+|organic|paid search|display|bookmark\w*|"
+    r"typed|arrived|how visitors (?:arrived|reached))\b", re.IGNORECASE)
+_REFERRAL_CAUSE_RE = re.compile(
+    # What the campaign DID, never what a recommendation aims to do: "drove",
+    # "drives", "driving" and "driven", not the bare "drive" of "add
+    # retargeting to drive return visits".
+    r"\b(?:prompt(?:ed|s|ing)|caus(?:ed|es|ing)|drove|drives|driven|driving|led to|leads to|"
+    r"leading to|because|thanks to|as a result|result(?:ed|ing|s) (?:in|from)|"
+    r"spark(?:ed|s|ing)|trigger(?:ed|s|ing)|spurr(?:ed|ing)|generat(?:ed|es|ing)|sent|pushed|"
+    r"fuel(?:ed|led|s|ing))\b", re.IGNORECASE)
+
+
+def _referral_cause_violations(draft):
+    """[(field, sentence)] making a causal claim from the referral cut ("TV
+    prompted search", "the ads drove direct visits"): the cut says how
+    visitors arrived, never what sent them (bank wrap-up review,
+    2026-12-17)."""
+    return [(label, sentence.strip()) for label, holder, key in _draft_fields(draft)
+            for sentence in _split_sentences(holder[key])
+            if _REFERRAL_WORD_RE.search(sentence) and _REFERRAL_CAUSE_RE.search(sentence)
+            and re.search(r"\b(?:search|direct|referr\w+|organic)\b", sentence, re.IGNORECASE)]
+
+
 def _optimize_dimension_violations(draft):
     """[(field, sentence)] recommending daypart or publisher optimization --
     neither is a lever this report recommends (Premion's delivery already
@@ -4504,6 +4622,9 @@ def _sentence_rule_violations(draft, facts_payload, attribution=None):
         "incremental": _incremental_violations(draft, facts_payload),
         "optimize_dimension": _optimize_dimension_violations(draft),
         "pacing_cause": _pacing_cause_violations(draft),
+        "flight_schedule": _flight_schedule_violations(draft),
+        "sequential_audience": _sequential_audience_violations(draft, facts_payload),
+        "referral_cause": _referral_cause_violations(draft),
     }
 
 
@@ -4542,6 +4663,13 @@ _RULE_CORRECTIONS = {
     "incremental": ("called visitors incremental, though how many visitors the two campaigns "
                     "share is unknown -- say what each campaign brought"),
     "optimize_dimension": "recommended daypart or publisher optimization, which this report never recommends",
+    "referral_cause": ("claimed the campaign caused, prompted or drove a referral source -- "
+                       "state the share of visits that arrived each way and nothing more"),
+    "sequential_audience": ("compared or ranked audiences that ran one after another "
+                            "(\"audience\".\"ran_one_after_another\") -- they are different "
+                            "periods; say what the rate was in each flight"),
+    "flight_schedule": ("recommended changing the flight schedule or commented on the time between "
+                        "flights -- report each flight's own result and leave the schedule alone"),
     "pacing_cause": ("set a delivery or pacing change (or average daily impressions) beside the "
                      "rate -- describe the rate trend by its own figures: the weeks it built, the "
                      "rate it reached, when it eased; delivery levels stay on the chart"),
@@ -4563,6 +4691,9 @@ _RULE_REVIEW_NOTES = {
     "ended_line": "recommends a change to an audience whose lines have ended",
     "incremental": "calls visitors incremental when the campaigns' overlap is unknown",
     "optimize_dimension": "recommends daypart or publisher optimization",
+    "sequential_audience": "compares or ranks audiences that ran at different times",
+    "referral_cause": "claims the campaign caused or prompted a referral source",
+    "flight_schedule": "recommends a flight-schedule change or comments on the time between flights",
     "pacing_cause": ("explains the rate with a delivery or pacing change, or quotes daily "
                      "impressions (pacing is not a cause)"),
     "incremental_rewritten": ("called visitors incremental when the campaigns' overlap is "
@@ -5396,7 +5527,60 @@ def _enforce_draft_rules(draft, facts_payload, attribution=None):
     draft = _fix_zip_narrative(draft, facts_payload)
     draft = _match_tile_rounding(draft, facts_payload)
     draft = _wrapup_draft_rules(draft, facts_payload)
+    draft = _bank_customer_words(draft, facts_payload, attribution)
+    draft = _name_cost_per_household(draft)
+    draft = _say_page_views(draft)
     return _tidy_trailing_punctuation(_swap_product_keys(_strip_list_position_words(draft)))
+
+
+_CPV_NAME_RE = re.compile(
+    r"\bcost per (?:attributed |unique |site |website )*(?:visitors?|visits?)\b(?! household)",
+    re.IGNORECASE)
+
+
+# "confirmation-page visits" is its own plain label (QA R111) and stays.
+_PAGE_VISITS_RE = re.compile(r"(?<!confirmation-)(?<!confirmation )\bpage(?P<hyphen>[- ])"
+                             r"visit(?P<s>s?)\b", re.IGNORECASE)
+
+
+def _say_page_views(draft):
+    """"Page views", never "page visits", in every drafted line (bank
+    wrap-up review, 2026-12-17): the count adds each page's households, and
+    "visit" reads as a session the export does not measure."""
+    def swap(m):
+        word = f"page{m.group('hyphen')}view{m.group('s')}"
+        return word.capitalize() if m.group(0)[:1].isupper() else word
+    for _label, holder, key in _draft_fields(draft):
+        holder[key] = _PAGE_VISITS_RE.sub(swap, holder[key])
+    return draft
+
+
+def _name_cost_per_household(draft):
+    """Cost divided by unique visitors is "cost per visiting household" in
+    every drafted line: never "cost per visit" or "cost per site visitor"."""
+    def swap(m):
+        return ("Cost per visiting household" if m.group(0)[:1].isupper()
+                else "cost per visiting household")
+    for _label, holder, key in _draft_fields(draft):
+        holder[key] = _CPV_NAME_RE.sub(swap, holder[key])
+    return draft
+
+
+def _bank_customer_words(draft, facts_payload, attribution=None):
+    """A bank has customers, a credit union has members: every drafted line
+    and drafted goal about a bank says "customers" (report_assembly.
+    customers_not_members). Anything else is left as written."""
+    client = (getattr(attribution, "client_name", None)
+              or (facts_payload or {}).get("client_name") or "")
+    if not report_assembly.bank_has_customers(client):
+        return draft
+    for _label, holder, key in _draft_fields(draft):
+        holder[key] = report_assembly.customers_not_members(holder[key], client)
+    for key in ("recap_goals", "goals"):
+        if isinstance((draft or {}).get(key), list):
+            draft[key] = [report_assembly.customers_not_members(g, client) if isinstance(g, str)
+                          else g for g in draft[key]]
+    return draft
 
 
 _DRAFT_TEXT_KEYS = ("attribution_headline_note", "attribution_narrative", "url_headline_note",
@@ -5701,6 +5885,21 @@ def _wrapup_draft_rules(draft, facts_payload):
                     f"delivery or pacing.")
             if note not in notes:
                 notes.append(note)
+        # A campaign of three or more flights is read by flight (2026-12-17):
+        # a trend line counting weeks across the breaks ("rose four weeks in
+        # a row", "over five weeks") gives way to the flights' own rates.
+        by_flight = report_assembly.flight_trend(trend)
+        if thread.get("kind") == "trend" and by_flight:
+            for key, computed in (("finding", report_assembly.flight_trend_sentence(by_flight)),
+                                  ("meaning", report_assembly.flight_trend_meaning(by_flight))):
+                if re.search(r"\bweek(?:s|ly)?\b", str(thread.get(key) or ""), re.IGNORECASE):
+                    thread[key] = computed
+            for key in ("head", "takeaway_head"):
+                if re.search(r"\bweek(?:s|ly)?\b", str(thread.get(key) or ""), re.IGNORECASE):
+                    thread[key] = report_assembly.flight_trend_head(by_flight)
+            if (report_assembly._norm_head(thread.get("takeaway_head"))
+                    == report_assembly._norm_head(thread.get("head"))):
+                thread["takeaway_head"] = "Each Flight's Rate"
         if thread.get("kind") == "trend" and not str(thread.get("meaning") or "").strip():
             thread["meaning"] = report_assembly.peak_meaning(trend)
         # A rise that later eased is told rise first, with the rate it
@@ -21739,6 +21938,75 @@ def _render_audience_names(attribution_obj, package=None):
     return out
 
 
+ZIP_LEFT_OUT_COLUMN = "Leave out"
+
+
+def _zip_left_out_key():
+    return f"attr_zip_left_out_{report_upload_generation()}"
+
+
+def zip_left_out_rows(attribution_obj, delivery):
+    """The "ZIP codes to leave out" panel's rows, pre-flagged ZIP codes first
+    then most impressions first: [{"zip", "area", "impressions", "why",
+    "out"}]. `out` is the pre-tick: a ZIP outside the campaign's states, or
+    more than 25 miles from the rest (zip_plan.suggested_left_out)."""
+    if attribution_obj is None and delivery is None:
+        return []
+    try:
+        flagged = {f["zip"]: f for f in zip_plan.suggest_for(attribution_obj, delivery)}
+        zips = zip_plan._zip_delivery(delivery, attribution_obj)
+    except Exception as exc:                                            # noqa: BLE001
+        print(f"[attribution] ZIP pre-flags not worked out: {exc!r}")
+        return []
+    ordered = sorted(zips.items(), key=lambda kv: (kv[0] not in flagged, -kv[1], kv[0]))
+    return [{"zip": z, "area": report_assembly.zip_place_name(z) or "", "impressions": n,
+             "why": flagged[z]["detail"] if z in flagged else "", "out": z in flagged}
+            for z, n in ordered]
+
+
+def zip_left_out_choice(rows):
+    """The ZIP codes the rep has left out: each row's pre-tick unless the
+    panel's own tick says otherwise. Read from the panel's stored edits, so
+    it is known before the panel renders (the exports are trimmed first)."""
+    state = st.session_state.get(_zip_left_out_key())
+    edits = (state.get("edited_rows") if isinstance(state, dict) else None) or {}
+    out = []
+    for i, row in enumerate(rows):
+        edit = edits.get(i, edits.get(str(i))) or {}
+        if edit.get(ZIP_LEFT_OUT_COLUMN, row["out"]):
+            out.append(row["zip"])
+    return out
+
+
+def _render_zip_left_out(rows):
+    """"ZIP codes to leave out of the ZIP slides" (collapsed, optional): one
+    row per ZIP with a tick box and nothing to type. A ticked ZIP is absent
+    from the map, the ZIP tables, the ZIP groups and the recommendations,
+    and ZIP shares are worked out across the rest; headline totals stay."""
+    if not rows:
+        return
+    suggested = sum(1 for r in rows if r["out"])
+    chosen = zip_left_out_choice(rows)
+    # The label never changes: an expander is identified by its label, and
+    # one that counted the ticks closed itself every time a box was ticked.
+    with st.expander("ZIP codes to leave out of the ZIP slides (optional)", expanded=False):
+        st.caption(
+            (f"{suggested} ZIP code{'s are' if suggested != 1 else ' is'} ticked for you: "
+             f"outside the campaign's states, or more than 25 miles from the rest. "
+             if suggested else "No ZIP code looks out of place. ")
+            + "Tick or untick any ZIP. A ticked ZIP is left off the map, the ZIP tables, the "
+              "ZIP groups and the recommendations, and ZIP shares are worked out across the "
+              "rest. The report's totals don't change.")
+        st.caption(f"Left out now: {', '.join(chosen)}." if chosen else "Left out now: none.")
+        frame = pd.DataFrame([{ZIP_LEFT_OUT_COLUMN: r["out"], "ZIP": r["zip"], "Area": r["area"],
+                               "Impressions": r["impressions"], "Why it's ticked": r["why"]}
+                              for r in rows])
+        st.data_editor(
+            frame, key=_zip_left_out_key(), hide_index=True, use_container_width=True,
+            disabled=["ZIP", "Area", "Impressions", "Why it's ticked"],
+            column_config={"Impressions": st.column_config.NumberColumn(format="%d")})
+
+
 def _render_creative_names(attribution_obj, client_name):
     """"Creative names" (collapsed): each creative's name as the slides show
     it, humanized from the trafficking code ("the Anniversary :30"), and
@@ -22332,40 +22600,40 @@ def _render_attribution_report_builder():
     upload_cols = st.columns(5)
     with upload_cols[0]:
         attribution_upload = st.file_uploader(
-            "Website Attribution export", type=["xlsx"], key="attr_attribution_upload",
+            "Website Attribution export", type=["xlsx"], key=report_uploader_key("attr_attribution_upload"),
             help="The Premion 'Website Attribution and Reach Extension' Excel export.")
         campaign_attribution_uploads = st.file_uploader(
             "One export per campaign (optional)", type=["xlsx"], accept_multiple_files=True,
-            key="attr_campaign_attribution_uploads",
+            key=report_uploader_key("attr_campaign_attribution_uploads"),
             help="With ZIP groups: one Website Attribution export per RFPID shows each "
                  "region's rate for each campaign, instead of the campaigns combined.")
         sports_attribution_upload = st.file_uploader(
             "Live Sports attribution (optional)", type=["xlsx"],
-            key="attr_sports_attribution_upload",
+            key=report_uploader_key("attr_sports_attribution_upload"),
             help="The Premion 'Live Sports Website Attribution' export. With the Website "
                  "Attribution export too, the report shows both campaigns side by side and "
                  "how they work together; on its own, the report is about the sports "
                  "campaign.")
     with upload_cols[1]:
         delivery_upload = st.file_uploader(
-            "Delivery export (optional)", type=["xlsx"], key="attr_delivery_upload",
+            "Delivery export (optional)", type=["xlsx"], key=report_uploader_key("attr_delivery_upload"),
             help="Adds a Delivery Recap slide (VCR, frequency, top publishers). Skip it and "
                  "that slide is simply left out -- not shown thin, just absent.")
     with upload_cols[2]:
         ott_upload = st.file_uploader(
-            "OTT Retargeting export (optional)", type=["xlsx"], key="attr_ott_upload",
+            "OTT Retargeting export (optional)", type=["xlsx"], key=report_uploader_key("attr_ott_upload"),
             help="The Premion 'Audience Marketplace' OTT retargeting export (display banners "
                  "served to the streaming audience). Adds an OTT Retargeting slide -- skip it "
                  "and that slide is simply left out, not shown thin.")
         zip_groups_upload = st.file_uploader(
-            "ZIP groups (optional)", type=["csv", "xlsx", "pdf"], key="attr_zip_groups_upload",
+            "ZIP groups (optional)", type=["csv", "xlsx", "pdf"], key=report_uploader_key("attr_zip_groups_upload"),
             help="The client's regions as ZIP lists: a CSV or Excel file with ZIP, group and "
                  "(optional) subgroup columns, or the insertion order PDF with its ZIP exhibit. "
                  "Adds Performance by Region and, with subgroups such as branches, Response by "
                  "Branch. Skip it and the report is unchanged.")
     with upload_cols[3]:
         polk_upload = st.file_uploader(
-            "Polk automotive match-back (optional)", type=["xlsx"], key="attr_polk_upload",
+            "Polk automotive match-back (optional)", type=["xlsx"], key=report_uploader_key("attr_polk_upload"),
             help="The Polk (IHS Markit) automotive match-back dashboard export -- matched "
                  "households, target dealer sales, buy rate, campaign lift. Offered "
                  "unconditionally rather than gated on an Automotive vertical pick, since a "
@@ -22373,13 +22641,13 @@ def _render_attribution_report_builder():
                  "slide -- skip it and that slide is simply left out, not shown thin.")
     with upload_cols[4]:
         analyst_upload = st.file_uploader(
-            "Auto-Sales Analyst facts (optional)", type=["json"], key="attr_analyst_upload",
+            "Auto-Sales Analyst facts (optional)", type=["json"], key=report_uploader_key("attr_analyst_upload"),
             help="The \"facts\" JSON download from the Auto-Sales Analyst. Adds the Inventory "
                  "Movement slides: the vehicles attributed visitors viewed on the dealer "
                  "sites and how many of those vehicles have since sold, and lets the "
                  "narrative tie it to the rest of the report.")
         auto_sales_upload = st.file_uploader(
-            "Auto-Sales Analyst deck (optional)", type=["pptx"], key="attr_auto_sales_upload",
+            "Auto-Sales Analyst deck (optional)", type=["pptx"], key=report_uploader_key("attr_auto_sales_upload"),
             help="The Analyst's own summary deck. Its slides are added, as-is, to the end "
                  "of the report.")
 
@@ -23178,10 +23446,21 @@ def _render_attribution_report_builder():
     attribution_obj = report_assembly.merge_spanish_audience(attribution_obj, delivery_dict)
     attribution_obj = report_assembly.with_market_audiences(attribution_obj,
                                                             lf.get("market_audiences"))
+    # ZIP codes the rep left out of the ZIP slides: gone from here on, so
+    # the checklist, the facts and the deck never see them. The panel itself
+    # renders further down, with the other optional setup.
+    zip_left_out_table = zip_left_out_rows(attribution_obj, _attr_delivery_obj())
+    left_out_zips = zip_left_out_choice(zip_left_out_table)
+    attribution_obj, _ = zip_plan.leave_out(attribution_obj, None, left_out_zips)
     if sports_only:
         # Day of week follows the game schedule for sports: never shown,
         # never an optimization suggestion (sports_view empties it).
         attribution_obj = report_assembly.sports_view(attribution_obj)
+    # Day of week is read only when every weekday ran four times or more.
+    attribution_obj = report_assembly.weekday_view(attribution_obj, _attr_delivery_obj())
+    # A referral source at zero that was over 10% in the last report: the
+    # mix goes to the review list and is not narrated.
+    attribution_obj = report_assembly.with_referral_check(attribution_obj, prior_periods)
     sports_obj_for_report = (
         _cached_parse_sports_attribution(st.session_state["attr_sports_attribution_path"])
         if sports_dict and not sports_only and st.session_state.get("attr_sports_attribution_path")
@@ -23536,7 +23815,13 @@ def _render_attribution_report_builder():
     # key-pages slide. With stages on, the goal path appears on no slide, so
     # its "Page grouping" panel is shown only without them (the rep's stored
     # choices still apply to the confirmation pages).
-    stages_wanted = not analyst_for_report and not compare_locations and not sports_only
+    # Since 2026-12-17 the stage classifier runs only for a dealer's site,
+    # where the stages are the Auto-Sales Analyst's own page categories.
+    # Every other report's Where Visitors Went is one slide of fixed
+    # sections (report_assembly.page_sections): the section names are set in
+    # code, so two runs of one campaign can't name them differently.
+    stages_wanted = (not analyst_for_report and not compare_locations and not sports_only
+                     and report_assembly.is_auto_report(vertical_for_facts, analyst_for_report))
     page_stage_job = start_page_stage_job(
         attribution_obj, goals_text, vertical_for_facts, client_name, enabled=stages_wanted,
         vertical_override=st.session_state.get(
@@ -23549,8 +23834,9 @@ def _render_attribution_report_builder():
         page_overrides = dict(st.session_state.get("attr_page_overrides") or {})
         _render_page_groups(attribution_obj, page_stage_job)
     creative_names = _render_creative_names(attribution_obj, client_name)
+    _render_zip_left_out(zip_left_out_table)
     cpv_on = st.checkbox(
-        "Include cost per visit", value=False, key="attr_cpv_on",
+        "Include cost per visiting household", value=False, key="attr_cpv_on",
         help="CTV/OTT cost per attributed unique visitor, and OTT retargeting cost per click "
              "-- shown separately, never blended into one figure (a visit and a click are "
              "different units). Pulled from the linked proposal for this report's own period "
@@ -23608,6 +23894,7 @@ def _render_attribution_report_builder():
     if st.button("🔍 Preview narrative", key="attr_draft_button"):
         delivery_obj = (attribution_import.parse_delivery_export(st.session_state["attr_delivery_path"])
                        if st.session_state.get("attr_delivery_path") else None)
+        _, delivery_obj = zip_plan.leave_out(None, delivery_obj, left_out_zips)
         ott_obj = (attribution_import.parse_ott_retargeting_export(st.session_state["attr_ott_path"])
                   if st.session_state.get("attr_ott_path") else None)
         polk_obj = (polk_import.parse_polk_export(st.session_state["attr_polk_path"])
@@ -23778,6 +24065,7 @@ def _render_attribution_report_builder():
         else:
             delivery_obj = (attribution_import.parse_delivery_export(st.session_state["attr_delivery_path"])
                            if st.session_state.get("attr_delivery_path") else None)
+            _, delivery_obj = zip_plan.leave_out(None, delivery_obj, left_out_zips)
             ott_obj = (attribution_import.parse_ott_retargeting_export(st.session_state["attr_ott_path"])
                       if st.session_state.get("attr_ott_path") else None)
             polk_obj = (polk_import.parse_polk_export(st.session_state["attr_polk_path"])

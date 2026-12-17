@@ -458,10 +458,9 @@ def check_deck():
                          series_period_facts=[prior])
     sp = Presentation(str(series))
     kp = sp.slides[[slide_map.notes_key(s) for s in sp.slides].index("report:key_pages")]
-    kp_text = " ".join(c.text_frame.text for sh in kp.shapes if sh.has_table
-                       for r in sh.table.rows for c in r.cells)
-    check("a report in a series says the offer page is up from the last report's count (D4)",
-          "Up from 2,700 through October" in kp_text, kp_text[:400])
+    kp_text = " ".join(sh.text_frame.text for sh in kp.shapes if sh.has_text_frame)
+    check("a report in a series says the leading page is up from the last report's count (D4)",
+          "is up from 2,700 households through October" in kp_text, kp_text[:600])
     monthly = TMP / "monthly.pptx"
     ra.build_report_deck(str(TEMPLATE), a, d, str(monthly), client_name="Example Bank",
                          goals_bullets=[], whats_next_bullets=[], ott=o, report_type="monthly")

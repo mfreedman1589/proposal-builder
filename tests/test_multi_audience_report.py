@@ -330,12 +330,20 @@ def check_decks():
                                      if sh.has_text_frame and "{{" in sh.text_frame.text])
     kp = prs.slides[keys.index("report:key_pages")]
     shapes = {sh.name: sh for sh in kp.shapes}
-    table, foot, panel = (_box(shapes["KeyPagesTable"]), _box(shapes["KeyPagesFootnote"]),
-                          _box(shapes["Shape 7"]))
+    # One slide since 2026-12-17: the sections' bars on the left, the top
+    # pages' table on the right, the footnote on the logo row.
+    panel = _box(shapes["Shape 7"])
     table_bottom = int(shapes["KeyPagesTable"].top) + sum(
         int(r.height) for r in shapes["KeyPagesTable"].table.rows)
-    check("8. the footnote sits under the table and above the panel -- nothing overlaps",
-          table_bottom <= foot[1] and foot[3] <= panel[1], (table_bottom, foot, panel))
+    bars = [sh for sh in kp.shapes if sh.shape_type == 13
+            and int(sh.top) >= int(shapes["KeyPagesHeader"].top) and int(sh.width) > 914400 * 3]
+    check("8. the sections chart and the top pages table sit above the panel, side by side -- "
+          "nothing overlaps",
+          table_bottom <= panel[1] and len(bars) == 1
+          and int(bars[0].top) + int(bars[0].height) <= panel[1]
+          and int(bars[0].left) + int(bars[0].width) <= int(shapes["KeyPagesTable"].left)
+          and "KeyPagesFootnote" not in shapes and "ImpressionBasisNote" in shapes,
+          (table_bottom, panel, [(_box(b)) for b in bars]))
     _prs, keys = build(a, "compare", ott=ott, compare_locations=True)
     check("'Compare locations' keeps the goal-path URL slide",
           "report:url_report" in keys and "report:key_pages" not in keys, keys)

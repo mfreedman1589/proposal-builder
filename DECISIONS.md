@@ -1288,3 +1288,91 @@ One collapsed expander on the account section ("Campaign to date: modeled months
 - **Store ZIP pages panel**: per store, the ZIP codes to add (the suggestion ticked, the store's other large sales ZIP codes offered) and the audiences to test (comma-separated; clearing the box leaves them off). The rep's choices replace the suggestion and are not filtered.
 
 Walked on the real four-store account through Generate and download: 7.06% with the modeling workbook, four ZIP pages, the Momentum slide. There is still no automated page test for this section; the guards are the build and deck checks in `tests/test_account_stores.py` and `tests/test_account_readers.py`.
+
+### Flighted bank wrap-up review (2026-12-17, Matt)
+
+A wrap-up and a monthly report for a bank that ran four two-week flights, built from two
+attribution and two delivery exports (the campaign to date, and its last flight alone), came
+back with statements the data did not support. Twenty-one fixes, by what went wrong.
+
+**Wrong statements.**
+
+- *One spot read as two.* The server trafficked each spot under its bare code in some
+  flights and under the code plus a title in others, so six rows stood for three spots,
+  and the deck compared a spot with itself ("Spot 3 delivered 1.12%... the Community-Driven
+  spot 0.69%"). Names sharing a leading spot code are now merged as the export is read
+  (`attribution_import.spot_names`), in both the attribution and the delivery parser, so
+  nothing downstream ever sees two. A word glued to a year ("SPRING2026") is not a code.
+  The same deck named spots by position ("the main spot", "spot 2"): which spot that is
+  changes from one report to the next, so a code-only spot is now "spot 26301".
+- *Audiences compared across time.* One audience's lines ended Sep 8 and the other's began
+  Sep 9. The deck set them side by side, crowned a top audience, and said each "ran its own
+  creative" and "different markets". They were different periods. `audience_sequence` reads
+  the delivery lines' own dates; when no two audiences overlap there is no comparison slide,
+  no audience breakdown, no top audience, and the by-flight table names each flight's
+  audience. The "own creative" claim came from an exact-sum split of creative rows that the
+  spot merge removes; the market-mix note no longer says "ran different markets" at all.
+  The heading "responded at nearly the same rate" sat over 1.08% and 0.72%: the one-point
+  test now also requires the rates to be within the report's usual 20% material gap.
+- *Flight-schedule advice.* "The three dark gaps interrupted momentum... keeping future
+  flights continuous would let the rate compound." When a campaign runs is the client's
+  plan, and a rate that restarts after a break is not evidence the break cost anything.
+  `continuity_action` returns None, the facts carry no dark gaps, the cover lists no dark
+  dates, and a drafted sentence about the schedule or the time between flights is stripped.
+  This reverses the St. James "keep it continuous" What's Next item (2026-10-09).
+- *One-day weeks.* A flight ending on a Sunday leaves its last day in a week bucket of its
+  own, and that day's rate drew as a week. `_fold_single_day_tails` runs inside
+  `delivery_weeks`, the one source of every weekly chart. The "about N impressions a day"
+  notes on the momentum chart are gone: a daily level beside the rate reads as a cause.
+- *Day of week from two days.* A two-week flight has two Tuesdays. Day of week is read only
+  when every weekday ran four times (`weekday_view`, applied where the page builds its
+  objects and again in `with_targeting`).
+- *Referral.* "TV prompted search" was a cause read off a cut that only says how visitors
+  arrived; and it was half the visits only because the flight's export had Direct at zero,
+  against 28% to date. A source at zero that was over 10% in the last report (each logged
+  report now keeps its referral shares) goes to the review list and the referral mix is
+  not narrated.
+- *ZIP ranking.* The table ranked by multiple of the average, which led with a small ZIP at
+  a high rate. It now ranks by attributed impressions among ZIPs above the rate with 1% of
+  impressions, and the one-sheet's top ZIP is its first row.
+- *A market slide for one market.* 380,589 impressions against 128. A market with 99% of
+  the impressions is the campaign (`campaign_market_rows`, the one market list).
+- *Words.* Banks have customers; only credit unions have members. Cost over unique visitors
+  is "Cost per visiting household". "1 ZIP region" is the ZIP count. The delivery recap's
+  fifth tile changed between the monthly and the wrap-up because the connected-TV share
+  rounded to 100.0% in one and not the other; it is now that share in every report type.
+
+**ZIP handling (`zip_plan.py`, pure).** Two ZIP codes distorted every ZIP slide: one in
+another state with 128 impressions, one 30 miles from the rest. The rep now gets a
+tick-only panel, pre-ticked for a ZIP outside the campaign's states (a state under 1% of
+ZIP delivery) or more than 25 miles from the impression-weighted centre of the delivery.
+The centre includes the ZIP itself: measuring from the rest alone flagged a third ZIP at
+24.7 miles. Distance is asked only of a compact campaign, one with 90% of its delivery
+inside those 25 miles: the first version flagged half the ZIP codes of a campaign bought
+across a region, which has no "rest" to be far from (it surfaced as a page test losing its
+ZIP groups). Run over the 13 real exports on hand, the pre-ticks are the two ZIP codes
+here, one ZIP of 558 impressions and three of 1,867 between them; ten exports get none. `leave_out` trims the ZIP-level tables on copies of both export objects, so
+every consumer agrees without knowing the panel exists, and nothing else moves. The plan:
+"meaningful volume" is 1,500 impressions, the figure the review used; a share-based floor
+at 0.25% put a 972-impression ZIP in Remove. "Every period" is the report's own period plus
+any others handed in (`other_periods`); a single export has one.
+
+**Where Visitors Went.** Two runs of one website named its stages differently ("contact &
+locations" / "locations & contact"), because the stage labels were the model's. The slide
+is now one slide of sections named in code (`page_sections`: the bank set, the education
+set, else the site's own top-level sections), with top pages beside them. The stage
+classifier keeps running only for dealer sites, where the stages are the Auto-Sales
+Analyst's categories; every other report makes no stage call. That retires phase 1's
+stage table for non-dealer reports (2026-11-24) and with it BACKLOG's phase 2. The old
+table (`_fill_key_pages_table`) is kept, unused, for its tests.
+
+**Upload reset.** "Clear / new report" deleted the uploaders' session_state entries and
+the browser sent the files straight back under the same keys, so the cleared page
+reloaded the last client's exports. The keys now carry a counter the reset bumps
+(`report_uploader_key`), the Build form's `form_uploader_key` device.
+
+**Not built: month plus campaign to date in one report.** Planned in BACKLOG.md.
+
+Guards: `tests/test_flighted_report_fixes.py` (CI), `tests/test_flighted_report_real.py`
+(local: 0.54% / 1.02% / 1.24% / 0.91% by flight; three spots at 0.93% / 0.97% / 0.90%; 43
+ZIP codes; Group A 17 with 59% of delivery and 76% of response; Group B 24; Remove two).

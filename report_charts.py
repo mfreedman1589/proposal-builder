@@ -445,7 +445,8 @@ def render_trend_chart(weeks, width_emu, height_emu, flights=None, compact=False
 
 
 def render_zip_map(zip_values, width_emu, height_emu, legend_title="Attributed rate",
-                   targeted_zips=None, value_format=None):
+                   targeted_zips=None, value_format=None, plain_zips=None, thresholds=None,
+                   legend=True):
     """The zip slide's choropleth -- zips shaded by attributed rate,
     quantile-binned, via targeting_map.render_choropleth.
 
@@ -468,9 +469,19 @@ def render_zip_map(zip_values, width_emu, height_emu, legend_title="Attributed r
     if not zip_values:
         return None, []
     width_px, height_px = region_pixels(width_emu, height_emu)
+    # `plain_zips` are outlined with no shading and never widen the frame
+    # (ZIP codes with too little delivery to rate); `thresholds` fixes the
+    # bins (the ZIP plan's map colours by group).
+    extra = {}
+    if plain_zips:
+        extra.update(plain_zips=list(plain_zips), frame_plain=False)
+    if thresholds:
+        extra.update(thresholds=list(thresholds))
+    if not legend:
+        extra.update(legend=False)
     return targeting_map.render_choropleth(
         zip_values, width_px=width_px, height_px=height_px, legend_title=legend_title,
-        targeted_zips=targeted_zips, value_format=value_format)
+        targeted_zips=targeted_zips, value_format=value_format, **extra)
 
 
 # ---------------------------------------------------------------------------
@@ -604,11 +615,13 @@ def render_momentum_chart(weeks, width_emu, height_emu, step=None):
     return _png(img)
 
 
-def render_week_bars(labels, values, width_emu, height_emu, emphasis=None, rotate=False):
+def render_week_bars(labels, values, width_emu, height_emu, emphasis=None, rotate=False,
+                     on_dark=False):
     """Vertical bars, one per week, each labelled with its value as a
     percent. `emphasis` is one bool per bar: True draws it navy, False
     lavender (the weeks after a delivery step). `rotate` slants the x labels
-    for a narrow chart. None with nothing to draw."""
+    for a narrow chart. `on_dark` writes the labels in white (the one-sheet's
+    navy sidebar). None with nothing to draw."""
     pairs = [(l, v) for l, v in zip(labels, values) if v is not None]
     if len(pairs) < 2:
         return None
@@ -628,12 +641,13 @@ def render_week_bars(labels, values, width_emu, height_emu, emphasis=None, rotat
             h = (axis_y - top_pad) * (value / peak)
             color = _BAR_COLOR if (emphasis and emphasis[i]) else _LAVENDER
             draw.rectangle([x - slot * 0.3, axis_y - h, x + slot * 0.3, axis_y], fill=color)
-            draw.text((x, axis_y - h - 6), _pct_label(value), font=font, fill=_BAR_COLOR,
-                      anchor="md")
+            draw.text((x, axis_y - h - 6), _pct_label(value), font=font,
+                      fill=(255, 255, 255, 255) if on_dark else _BAR_COLOR, anchor="md")
+        muted = (220, 222, 245, 255) if on_dark else _MUTED
         if rotate:
-            _rotated_text(img, (x + font.size * 0.3, axis_y + 6), _txt(label), font, _MUTED)
+            _rotated_text(img, (x + font.size * 0.3, axis_y + 6), _txt(label), font, muted)
         else:
-            draw.text((x, axis_y + 8), _txt(label), font=font, fill=_MUTED, anchor="ma")
+            draw.text((x, axis_y + 8), _txt(label), font=font, fill=muted, anchor="ma")
     draw.line([(0, axis_y), (width_px, axis_y)], fill=_GRID_COLOR, width=2)
     return _png(img)
 

@@ -524,10 +524,10 @@ def check_fallback_url_report():
           filled["threads"])
     shift = {"threads": [{"head": "Website Visits Climbed", "finding": "f", "meaning": "m",
                           "action": "Shift Streaming TV creative emphasis toward used vehicle "
-                                    "inventory. Keep the flight continuous."}]}
+                                    "inventory. Keep all three spots in rotation."}]}
     check("...and a drafted 'shift creative toward used' sentence is removed, the rest kept",
           _thread(app._enforce_draft_rules(shift, nu_facts), "Website Visits Climbed")["action"]
-          == "Keep the flight continuous.")
+          == "Keep all three spots in rotation.")
     check("...and nothing is swapped without the Analyst",
           app._swap_analyst_vocabulary({"url_intent_narrative": "shoppers"}, {"analyst": None})
           ["url_intent_narrative"] == "shoppers")
@@ -559,7 +559,8 @@ def check_fallback_url_report():
         "goal_alignment_notes": []}
     fixed = app._enforce_draft_rules(survived, facts_ott)
     check("a stacked Pipeline sentence that survived the retry is removed; the rest stays",
-          fixed["url_intent_narrative"] == "56.7% of all attributed page visits landed on New "
+          # "page views", never "page visits", in drafted text (2026-12-17).
+          fixed["url_intent_narrative"] == "56.7% of all attributed page views landed on New "
                                            "or Used VDP pages."
           and not app._pipeline_stack_violations(fixed), fixed["url_intent_narrative"])
     check("an 'add OTT Retargeting' idea is dropped when retargeting is already running; "
@@ -1085,6 +1086,16 @@ def check_high_engagement():
                 for old, new in PRECHANGE_ALLOWED_PHRASES.items():
                     value = value.replace(old, new)
             return PRECHANGE_ALLOWED_CHANGES.get(value, value)
+        # 2026-12-17: the ZIP slide's table is ranked by attributed impressions
+        # (it ranked by multiple of the average) under a new subtitle. Checked
+        # here, then set aside so every other slide is compared as before.
+        zip_now = next((items for key, items in now if key == "report:zip_analysis"), [])
+        zip_rows = next((i[1] for i in zip_now if i[0] == "TopZipTable"), [])
+        check("pre-change file: the ZIP slide carries the new subtitle and its table",
+              any(i[1] == ra.ZIP_SUBTITLE_QUALIFIED for i in zip_now if isinstance(i[1], str))
+              and len(zip_rows) >= 2, zip_now[:4])
+        now = [s for s in now if s[0] != "report:zip_analysis"]
+        reference["slides"] = [s for s in reference["slides"] if s[0] != "report:zip_analysis"]
         check("pre-change file on v0_15: every slide's text identical to before, apart from the "
               "requested wording changes", allowed(reference["slides"]) == now and not w,
               [(k, i) for (k, i), (k2, i2) in zip(allowed(reference["slides"]), now) if i != i2][:2])

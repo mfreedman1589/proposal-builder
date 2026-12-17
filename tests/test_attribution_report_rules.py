@@ -269,7 +269,8 @@ def check_period(rep):
     prs, _out = build_deck(attribution, delivery, "rules_period")
     recap = _slide_text(_slide(prs, "report:recap"))
     rep.check("the recap shows both flights", "Aug 1–14 · Aug 23–Sep 5, 2026" in recap, recap)
-    rep.check("...and names the dark gap", "Dark Aug 15–22" in recap, recap)
+    rep.check("...and lists no dark dates (2026-12-17: the period label is the flights alone)",
+             "Dark" not in recap, recap)
     rep.check("...and never the week-label span", "Jul 27" not in recap, recap)
     summary, _o = build_summary(attribution, delivery, "rules_period_summary")
     text = _slide_text(summary.slides[0])
@@ -425,13 +426,13 @@ def check_trend(rep):
     trend_threads = [t for t in enforced["threads"] if t.get("protected") and "week" in t["finding"]]
     rep.check("a qualifying trend the draft left out is added as a protected highlight thread",
              len(trend_threads) == 1, enforced["threads"])
-    rep.check("...with the keep-it-continuous action (rising, across a dark gap)",
-             trend_threads and "continuously" in (trend_threads[0].get("action") or ""),
-             trend_threads)
+    rep.check("...with no flight-schedule action (2026-12-17: never \"keep it continuous\")",
+             trend_threads and not trend_threads[0].get("action"), trend_threads)
     highlights, _t, whats_next = ra.distribute_threads(enforced["threads"])
-    rep.check("the trend is a highlight and drives a What's Next item",
+    rep.check("the trend is a highlight, and no What's Next item is about the schedule",
              any(h == trend_threads[0]["head"] for h, _f in highlights)
-             and any("continuously" in w for w in whats_next), (highlights, whats_next))
+             and not any("continuous" in w.lower() or "dark" in w.lower() for w in whats_next),
+             (highlights, whats_next))
     if not TEMPLATE.exists():
         rep.skip(f"{TEMPLATE.name} not present -- one-sheet bottom line check")
         return
@@ -593,7 +594,7 @@ def check_cpv(rep):
     rep.check("off: no cost per visitor reaches the model, even with a budget",
              facts_off["cost_per_visit"] is None
              and facts_off["budget"]["cost_per_attributed_visit"] is None, facts_off["budget"])
-    leak = _draft(zip_narrative="Cost per site visitor came to $18.92. 20783 led.")
+    leak = _draft(zip_narrative="Cost per visiting household came to $18.92. 20783 led.")
     stripped = app._strip_rule_violations(copy.deepcopy(leak), facts_off, attribution)
     rep.check("off: a drafted CPV sentence is removed", stripped["zip_narrative"] == "20783 led.",
              stripped["zip_narrative"])
@@ -607,7 +608,7 @@ def check_cpv(rep):
     hi_on = _slide_text(_slide(on_deck, "report:highlights"))
     hi_off = _slide_text(_slide(off_deck, "report:highlights"))
     sum_on, sum_off = _slide_text(on_summary.slides[0]), _slide_text(off_summary.slides[0])
-    rep.check("on: the highlights slide has the tile \"$18.92 / Cost per site visitor\"",
+    rep.check("on: the highlights slide has the tile \"$18.92 / Cost per visiting household\"",
              "$18.92" in hi_on and ra.CPV_TILE_LABEL in hi_on, hi_on[:400])
     rep.check("on: the one-sheet has the same tile", "$18.92" in sum_on and ra.CPV_TILE_LABEL in sum_on,
              sum_on[:400])
@@ -660,7 +661,8 @@ def check_recency_referral_shares(rep):
              "ReferralTable" not in names
              and sum(1 for sh in slide.shapes if sh.shape_type == 13) >= 2, names)
     rep.check("the coverage footnote sits under the charts", ra.RECENCY_REFERRAL_FOOTNOTE in text, text)
-    rep.check("the TV-prompted-search line is in the narrative", "TV prompted search" in text, text)
+    rep.check("the search share is in the narrative, as a share and not a cause (2026-12-17)",
+             "came from search or display" in text and "prompted" not in text, text)
     deck_text = "\n".join(_slide_text(s) for s in prs.slides)
     summary, _o = build_summary(attribution, make_delivery(), "rules_response_summary")
     deck_text += "\n" + _slide_text(summary.slides[0])
@@ -758,8 +760,10 @@ def check_labeling_rule(rep):
     summary, _o = build_summary(attribution, delivery, "rules_labels_summary",
                                 threads=enforced["threads"])
     text = _slide_text(summary.slides[0])
-    rep.check("the one-sheet sidebar shows the combined path in page visits",
-             "Goal path (page visits)" in text and "1,450" in text and "65" in text, text[:600])
+    rep.check("the one-sheet sidebar shows the Where Visitors Went sections, in page views "
+              "(2026-12-17)",
+             ra.SECTION_SIDEBAR_CAPTION in text and "Springfield offer page" in text
+             and "Goal path" not in text, text[:900])
 
 
 def check_no_page_visit_shares(rep):
@@ -856,7 +860,7 @@ def check_dark_week_label(rep):
     facts = ra.trend_facts(attribution, delivery)
     rep.check("the trend facts and the chart use the same label",
              [w["label"] for w in facts["weeks"] if w["dark"]] == ["Aug 15–22"]
-             and facts["dark_gaps"] == ["Aug 15–22"], facts["weeks"])
+             and facts["dark_gaps"] == [], facts["weeks"])   # drawn, never narrated
 
 
 def check_creative_line(rep):
@@ -1094,10 +1098,13 @@ def check_creative_names(rep):
     names = ra.default_creative_names([("TSJV26301_Rev", 700_000),
                                        ("TSJV26302 TSJ Anniversary 30", 14_000),
                                        ("ABC12345", 5_000)])
-    rep.check("defaults: the biggest code-only creative is \"the main spot\", another \"spot 2\"",
-             names == {"TSJV26301_Rev": "the main spot",
+    rep.check("defaults: a code-only creative is named from its code, never by position",
+             names == {"TSJV26301_Rev": "spot 26301",
                        "TSJV26302 TSJ Anniversary 30": "the Anniversary :30",
-                       "ABC12345": "spot 2"}, names)
+                       "ABC12345": "spot 12345"}, names)
+    twins = ra.default_creative_names([("ABCD26301", 9), ("WXYZ26301", 5)])
+    rep.check("two codes with the same number keep their own codes",
+             twins == {"ABCD26301": "ABCD26301", "WXYZ26301": "WXYZ26301"}, twins)
     rep.check("a leading trafficking code never reaches a table",
              ra.clean_creative_name("TSJV26302 TSJ Anniversary 30") == "TSJ Anniversary 30")
     attribution, delivery = make_attribution(), make_delivery()
@@ -1309,11 +1316,13 @@ def check_takeaways_not_actions(rep):
         "finding": "The attributed rate rose four weeks in a row.",
         "meaning": "Flight 2's 2.7x lift shows the audience responding more strongly with "
                    "repeated exposure.",
-        "takeaway_head": "Continuous Flights Sustain the Lift",
+        "takeaway_head": "Repeated Exposure Sustains the Lift",
         "action": "Keep the next flight on air continuously."}]), facts, attribution)
     trend = next(t for t in kept["threads"] if t.get("kind") == "trend")
-    rep.check("a conclusion heading is left alone (\"Continuous Flights Sustain the Lift\")",
-             trend["takeaway_head"] == "Continuous Flights Sustain the Lift", trend["takeaway_head"])
+    rep.check("a conclusion heading is left alone (\"Repeated Exposure Sustains the Lift\")",
+             trend["takeaway_head"] == "Repeated Exposure Sustains the Lift", trend["takeaway_head"])
+    rep.check("...and the flight-schedule action is dropped (2026-12-17)",
+             not trend.get("action"), trend.get("action"))
 
 
 def check_directional_headings(rep):
@@ -1459,8 +1468,8 @@ def check_relaxed_rules(rep):
     flat = dict(facts)
     flat["response_profile"] = {**facts["response_profile"], "day_of_week": {
         **(facts["response_profile"].get("day_of_week") or {}), "material_swing": False}}
-    narrative = ("TV prompted search: about 6 in 10 visits with referral data came from search or "
-                 "display, the campaign moving viewers to look up the clubs. Friday led at 3.40%, "
+    narrative = ("About 6 in 10 visits with referral data came from search or display, with "
+                 "viewers looking up the clubs. Friday led at 3.40%, "
                  "a meaningful swing across the week.")
     meaning = ("Flight 2's lift shows the audience responding more strongly with repeated "
                "exposure, reaching a confirmation page at both clubs.")
@@ -1468,9 +1477,9 @@ def check_relaxed_rules(rep):
         "head": "Campaign Momentum Is Rising", "anchor": "goal", "kind": "trend",
         "finding": "Flight 2 ran at 2.7x flight 1's rate.", "meaning": meaning,
         "takeaway_head": "Momentum Built Across Flights"}]), flat, attribution)
-    rep.check("day-of-week \"meaningful swing\" and \"moving viewers to look up\" survive",
+    rep.check("day-of-week \"meaningful swing\" and \"viewers looking up the clubs\" survive",
              "meaningful swing" in (out.get("response_profile_narrative") or "")
-             and "look up the clubs" in (out.get("response_profile_narrative") or ""),
+             and "looking up the clubs" in (out.get("response_profile_narrative") or ""),
              out.get("response_profile_narrative"))
     trend = next(t for t in out["threads"] if t.get("kind") == "trend")
     rep.check("\"repeated exposure\" and \"at both clubs\" survive in a takeaway",
@@ -1500,9 +1509,9 @@ def check_st_james(rep):
              trend["consecutive_rises"] == 4 and trend["flight_swing"]["multiple"] == 2.7, trend)
     comparison = ra.creative_comparison(attribution, delivery)
     rates = {c["display"]: round(c["attributed_rate"] * 100, 1) for c in comparison["creatives"]}
-    rep.check("creatives compared over flight 2 only: the Anniversary :30 8.7% vs the main spot "
+    rep.check("creatives compared over flight 2 only: the Anniversary :30 8.7% vs spot 26301 "
              "3.9%, directional",
-             rates.get("the Anniversary :30") == 8.7 and rates.get("the main spot") == 3.9
+             rates.get("the Anniversary :30") == 8.7 and rates.get("spot 26301") == 3.9
              and comparison["directional"], comparison)
     rep.check("Baltimore (6%) is a market the campaign ran in, so DC vs Baltimore is a "
               "breakdown (the 2% rule, 2026-11; it was spillover under the old 10% floor)",

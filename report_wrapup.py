@@ -34,6 +34,9 @@ _FULL_MONTHS = ("January", "February", "March", "April", "May", "June", "July", 
                 "September", "October", "November", "December")
 
 
+import zip_plan  # noqa: E402  (pure; the ZIP plan's rules)
+
+
 def is_wrap(report_type):
     return (report_type or "") in WRAP_REPORT_TYPES
 
@@ -113,7 +116,7 @@ def wrap_weeks(attribution, delivery=None, ott=None):
         return []
     daily = _daily_map(getattr(delivery, "daily_delivery", None)) if delivery is not None else {}
     for w in weeks:
-        w["bucket_end"] = w["bucket_start"] + timedelta(days=6)
+        w["bucket_end"] = w.get("tail_bucket_start", w["bucket_start"]) + timedelta(days=6)
         w["on_air_days"] = (sum(1 for d, v in daily.items() if w["start"] <= d <= w["end"] and v)
                             if daily else (w["end"] - w["start"]).days + 1)
     # Fold a stub bucket (a flight that ends on a Sunday leaves one day in a
@@ -260,6 +263,101 @@ def momentum_facts(attribution, delivery=None, ott=None, report_type=None):
             "last_mature": last, "peak_is_last_on_air": peak_is_last_on_air, "eased": eased,
             "step": step, "ctr": ctr, "headline": headline, "narrative": " ".join(sentences),
             "footnote": footnote, "applies": True}
+
+
+# ---------------------------------------------------------------------------
+# By flight (bank wrap-up review, 2026-12-17). A wrap-up for a campaign that
+# ran in flights shows each flight, not each week: bars by flight and a table
+# of dates, audience, impressions and rate. Flights are the delivery file's
+# own runs, split wherever delivery stopped (report_assembly.flight_rates).
+# ---------------------------------------------------------------------------
+BY_FLIGHT_MIN_FLIGHTS = 2
+BY_FLIGHT_FOOTNOTE = "Rates are attributed impressions divided by delivered impressions."
+
+
+def flight_audiences(attribution, delivery, start, end):
+    """The display names of the audiences whose delivery lines ran inside
+    start..end, in the export's order; [] when the lines don't say."""
+    import report_assembly as ra
+
+    out = []
+    for row in getattr(attribution, "by_audience", None) or []:
+        key = ra._segment_key(row.label)
+        for line in (ra._get(delivery, "booked_lines") or []) if delivery is not None else []:
+            a, b = ra._as_day(ra._get(line, "start")), ra._as_day(ra._get(line, "end"))
+            if key and key in ra._segment_key(ra._get(line, "campaign")) and a and b \
+                    and a <= end and b >= start:
+                out.append(ra.audience_name(attribution, row.label))
+                break
+    return out
+
+
+def by_flight_facts(attribution, delivery=None):
+    """The by-flight slide's facts for a campaign that ran in two or more
+    flights, else None. {"flights": [{"label", "dates", "start", "end",
+    "audience", "impressions", "attributed", "rate"}], "total": {...},
+    "show_audience", "title", "headline", "narrative", "footnote"}. The
+    audience column appears only when the campaign ran more than one
+    audience; a flight two audiences shared says so."""
+    import report_assembly as ra
+
+    if delivery is None:
+        return None
+    rows = ra.flight_rates(attribution, delivery)
+    if len(rows) < BY_FLIGHT_MIN_FLIGHTS or any(r.get("attributed_rate") is None for r in rows):
+        return None
+    n_audiences = len(getattr(attribution, "by_audience", None) or [])
+    flights = []
+    for r in rows:
+        names = flight_audiences(attribution, delivery, r["start"], r["end"]) \
+            if n_audiences > 1 else []
+        audience = ("" if not names else names[0] if len(names) == 1 else
+                    "Both audiences" if len(names) == 2 == n_audiences else
+                    "All audiences" if len(names) == n_audiences else _join(names))
+        flights.append({"label": r["label"], "dates": r["dates"], "start": r["start"],
+                        "end": r["end"], "audience": audience,
+                        "impressions": int(r["impressions"] or 0),
+                        "attributed": int(r.get("attributed") or 0),
+                        "rate": r["attributed_rate"]})
+    delivered = sum(f["impressions"] for f in flights)
+    attributed = sum(f["attributed"] for f in flights)
+    total = {"dates": ra.span_label(flights[0]["start"], flights[-1]["end"]),
+             "impressions": delivered, "attributed": attributed,
+             "rate": attributed / delivered if delivered else 0.0}
+    n = len(flights)
+    rates = [pct(f["rate"]) for f in flights]
+    first, rest = flights[0], flights[1:]
+    if all(f["rate"] > first["rate"] for f in rest):
+        lead = (f"The attributed rate was {rates[0]} in the first flight, then "
+                f"{_join(rates[1:])} in the {'flight' if n == 2 else 'flights'} that followed.")
+    elif all(f["rate"] < first["rate"] for f in rest):
+        lead = (f"The attributed rate was highest in the first flight, at {rates[0]}, then "
+                f"{_join(rates[1:])}.")
+    else:
+        lead = f"The attributed rate by flight was {_join(rates)}."
+    best = max(flights, key=lambda f: f["rate"])
+    sentences = [lead]
+    if best is not first and n > 2:
+        sentences.append(f"The {best['dates']} flight was the strongest, at {pct(best['rate'])}.")
+    return {"flights": flights, "total": total, "show_audience": any(f["audience"] for f in flights),
+            "title": f"Momentum Across {NUMBER_WORDS.get(n, n).capitalize()} Flights",
+            "headline": "Share of impressions followed by a site visit, by flight.",
+            "narrative": " ".join(sentences), "footnote": BY_FLIGHT_FOOTNOTE}
+
+
+def by_flight_payload(b):
+    """What the drafting facts carry about the flights (dates, audience and
+    rates only)."""
+    if not b:
+        return None
+    return {"flights": [{"dates": f["dates"], "audience": f["audience"] or None,
+                         "impressions": f["impressions"],
+                         "attributed_rate": round(f["rate"], 4)} for f in b["flights"]],
+            "campaign": {"impressions": b["total"]["impressions"],
+                         "attributed_rate": round(b["total"]["rate"], 4)},
+            "summary": b["narrative"],
+            "note": "Report each flight's own result. Never recommend a change to the flight "
+                    "schedule and never comment on the time between flights."}
 
 
 def _ctr_story(weeks):
@@ -786,6 +884,13 @@ def geography_tile_label(groups=None, delivery=None):
         # a region of its own (the multi-audience bank review's "8 markets").
         tiers = [g for g in geos if _PRIORITY_RE.match(g)]
         regions = [g for g in geos if g not in tiers]
+        if len(regions) == 1 and not tiers:
+            # One ZIP list is not "1 ZIP region": the count of ZIP codes it
+            # ran in says more (bank wrap-up review, 2026-12-17). ZIP codes
+            # the rep left out of the ZIP slides are not counted.
+            zips = [z for z, n in (getattr(delivery, "delivery_map", None) or {}).items() if n]
+            if zips:
+                return f"{len(zips)} ZIP {'code' if len(zips) == 1 else 'codes'}"
         if regions:
             label = f"{len(regions)} ZIP {'region' if len(regions) == 1 else 'regions'}"
             if tiers:
@@ -799,7 +904,7 @@ def geography_tile_label(groups=None, delivery=None):
 # ---------------------------------------------------------------------------
 def roadmap_candidates(*, momentum=None, zip_summary=None, banner_contrast=None,
                        conversions_tracked=True, action_visits=None, confirmation_visitors=None,
-                       next_label=None):
+                       next_label=None, zip_plan=None):
     """The roadmap's candidate moves, most important first: [{"id",
     "headline", "why", "how", "facts"}]. Each one is written here in full,
     from figures computed here; the draft may reword a card but never adds
@@ -825,7 +930,28 @@ def roadmap_candidates(*, momentum=None, zip_summary=None, banner_contrast=None,
                       "peak_rate": round(momentum["peak"]["rate"], 4)}})
     high = (zip_summary or {}).get("high") or {}
     low = (zip_summary or {}).get("low") or {}
-    if high.get("count", 0) >= 3 and low.get("count", 0) >= 3:
+    if zip_plan:
+        # The ZIP plan slide's own groups and split, so the card and the
+        # slide can't disagree.
+        a, b, gone = zip_plan["a"], zip_plan["b"], zip_plan["remove"]
+        wa, wb = (round(w * 100) for w in zip_plan["weights"])
+        how = f"Set two ZIP groups: Group A takes {wa}% of delivery and Group B takes {wb}%."
+        if gone["count"]:
+            how += (f" Remove {NUMBER_WORDS.get(gone['count'], gone['count'])} ZIP "
+                    f"{'code' if gone['count'] == 1 else 'codes'}: "
+                    f"{_join([(z['place'] + ' ' + z['zip']).strip() for z in gone['zips']])}.")
+        out.append({
+            "id": "zip_groups",
+            "headline": "Weight ZIP codes toward what responds",
+            "why": (f"{a['count']} ZIP codes produced {pct(a['response_share'], 0)} of the "
+                    f"response on {pct(a['delivery_share'], 0)} of delivery."),
+            "how": how,
+            "facts": {"group_a_zips": a["count"],
+                      "group_a_response_share": round(a["response_share"], 4),
+                      "group_a_delivery_share": round(a["delivery_share"], 4),
+                      "group_b_zips": b["count"], "removed_zips": gone["count"],
+                      "group_a_weight": wa, "group_b_weight": wb}})
+    elif high.get("count", 0) >= 3 and low.get("count", 0) >= 3:
         out.append({
             "id": "zip_groups",
             "headline": "Weight ZIP codes toward what responds",

@@ -405,6 +405,9 @@ class AttributionExport:
     attributed_unique_visitor_rate: float = 0.0
     by_audience: list = field(default_factory=list)     # [AttributionRow]
     by_creative: list = field(default_factory=list)
+    # {kept name: [names merged into it]} -- one spot trafficked under several
+    # names sharing its leading spot code (_merge_attribution_spots).
+    merged_creatives: dict = field(default_factory=dict)
     by_market: list = field(default_factory=list)
     by_zip: list = field(default_factory=list)
     by_channel: list = field(default_factory=list)
@@ -621,6 +624,102 @@ def _market_hint_from_pixel(pixel):
     return None
 
 
+# One spot trafficked under two names: "ABCDV26301" in one flight and
+# "ABCDV26301 Local Decisions" in the next. Names that share the same leading
+# spot code are ONE spot everywhere (bank wrap-up review, 2026-12-17), so they
+# are merged as the export is read, before anything compares creatives. A
+# word glued to a year ("SPRING2026") is a name, not a code.
+_SPOT_CODE_RE = re.compile(r"^[A-Z]{2,}(\d{3,})[A-Z0-9]*$")
+
+
+def spot_code(name):
+    """The leading spot code of a creative name ("ABCDV26301 Local
+    Decisions" -> "ABCDV26301"), or None when it has none."""
+    tokens = str(name or "").split()
+    if not tokens:
+        return None
+    m = _SPOT_CODE_RE.match(tokens[0])
+    if not m or re.fullmatch(r"(?:19|20)\d\d", m.group(1)):
+        return None
+    return tokens[0]
+
+
+def spot_names(names):
+    """{name: the one name its spot goes by} for names that share a leading
+    spot code with another name; a name on its own is left out. The spot
+    takes its most descriptive name (the longest; the first seen on a tie)."""
+    by_code = {}
+    for name in names:
+        code = spot_code(name)
+        if code and name not in by_code.setdefault(code, []):
+            by_code[code].append(name)
+    out = {}
+    for group in by_code.values():
+        if len(group) > 1:
+            keep = max(group, key=len)
+            out.update({name: keep for name in group})
+    return out
+
+
+def _merge_attribution_spots(rows):
+    """`by_creative` with same-spot rows summed and the rate from the sums.
+    Returns (rows, {kept name: [every name merged into it]})."""
+    names = spot_names([r.label for r in rows])
+    if not names:
+        return rows, {}
+    out, at, merged = [], {}, {}
+    for r in rows:
+        keep = names.get(r.label, r.label)
+        if keep not in at:
+            at[keep] = len(out)
+            out.append(AttributionRow(keep, 0, 0, 0.0, 0, 0.0))
+        row = out[at[keep]]
+        row.delivered_impressions += r.delivered_impressions or 0
+        row.attributed_impressions += r.attributed_impressions or 0
+        row.conversion_impressions += r.conversion_impressions or 0
+        if r.label in names:
+            merged.setdefault(keep, []).append(r.label)
+    for row in out:
+        d = row.delivered_impressions
+        row.attributed_rate = round(row.attributed_impressions / d, 6) if d else 0.0
+        row.conversion_rate = round(row.conversion_impressions / d, 6) if d else 0.0
+    return out, merged
+
+
+def _merge_delivery_spots(result):
+    """The delivery export's creative rows and creative flights with
+    same-spot names merged: impressions and hours summed, completion rate
+    weighted by impressions."""
+    names = spot_names([c[0] for c in result.by_creative]
+                       + [c["name"] for c in result.creative_flights])
+    if not names:
+        return
+    rows, at = [], {}
+    for name, delivered, length, hours, vcr in result.by_creative:
+        keep = names.get(name, name)
+        if keep not in at:
+            at[keep] = len(rows)
+            rows.append([keep, 0, length, 0, 0.0])
+        row = rows[at[keep]]
+        row[4] += (vcr or 0.0) * (delivered or 0)
+        row[1] += delivered or 0
+        row[3] += hours or 0
+    result.by_creative = [(n, d, ln, h, round(v / d, 6) if d else 0.0) for n, d, ln, h, v in rows]
+    flights, at = [], {}
+    for c in result.creative_flights:
+        key = (names.get(c["name"], c["name"]), c["start"], c["end"])
+        if key not in at:
+            at[key] = len(flights)
+            flights.append({"name": key[0], "start": c["start"], "end": c["end"],
+                            "impressions": 0, "vcr": 0.0})
+        row = flights[at[key]]
+        row["vcr"] += (c.get("vcr") or 0.0) * (c.get("impressions") or 0)
+        row["impressions"] += c.get("impressions") or 0
+    for row in flights:
+        row["vcr"] = round(row["vcr"] / row["impressions"], 6) if row["impressions"] else 0.0
+    result.creative_flights = flights
+
+
 def _dimension_rows(index, dimension_label):
     header = (dimension_label,) + _DIMENSION_DETAIL_SUFFIX
     ws = _find_one(index, header)
@@ -772,7 +871,8 @@ def parse_attribution_export(path, source_name=None, slot="standard", strict=Tru
     result.has_conversions = ws is not None and result.attributed_conversions > 0
 
     result.by_audience = _dimension_rows(index, "audience name")
-    result.by_creative = _dimension_rows(index, "creative name")
+    result.by_creative, result.merged_creatives = _merge_attribution_spots(
+        _dimension_rows(index, "creative name"))
     result.by_market = _dimension_rows(index, "market")
     result.by_channel = _dimension_rows(index, "channel name")
     result.has_audience_tab = _find_one(index, ("audience name",) + _DIMENSION_DETAIL_SUFFIX) is not None
@@ -1623,6 +1723,7 @@ def parse_delivery_export(path, source_name=None):
                     "impressions": _clean_int(row.get("delivered impressions")),
                     "vcr": _clean_float(row.get("vcr"))})
 
+    _merge_delivery_spots(result)
     result.live_sports = _detect_live_sports(wb, index, result.warnings)
     if result.live_sports is not None:
         _settle_ott_kpi(index, result)

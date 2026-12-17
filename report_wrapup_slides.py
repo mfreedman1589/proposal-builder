@@ -35,7 +35,7 @@ BODY = RGBColor(0x1A, 0x1A, 0x2E)
 FONT = "Arial"     # the report template's own face
 SOURCE_KEY = "report:attribution_breakdown"
 NEW_KEYS = ("report:momentum", "report:delivery_by_region", "report:region_performance",
-            "report:branch_response", "report:roadmap")
+            "report:branch_response", "report:roadmap", "report:zip_plan")
 TABLE_FONT_PT = 10
 TABLE_MIN_FONT_PT = 9
 
@@ -194,8 +194,9 @@ def fill_momentum(slide, m):
     left_w = 6.1 if ctr else 12.33
     _set_text(parts["left_header"], "ATTRIBUTED RATE AND DAILY DELIVERY, BY WEEK STARTING")
     _geom(parts["left_header"], 0.5, 2.1, left_w)
-    png = report_charts.render_momentum_chart(weeks, Emu(int(left_w * INCH)), Emu(int(3.2 * INCH)),
-                                              step=m.get("step"))
+    # No "impressions a day" notes on the chart (2026-12-17): the bars show
+    # delivery, and a daily level beside the rate reads as a cause.
+    png = report_charts.render_momentum_chart(weeks, Emu(int(left_w * INCH)), Emu(int(3.2 * INCH)))
     _picture(slide, png, 0.5, 2.45, left_w, 3.2)
     if ctr:
         _set_text(parts["right_header"], "RETARGETING CLICK-THROUGH, BY WEEK STARTING")
@@ -213,6 +214,137 @@ def fill_momentum(slide, m):
     if m.get("footnote"):
         ra._add_basis_footnote(slide, m["footnote"])
     return []
+
+
+def fill_by_flight(slide, b):
+    """The by-flight slide: bars of the attributed rate by flight on the left,
+    the flights' table on the right (dates, audience when there is more than
+    one, impressions, rate, and the campaign row). No weekly chart."""
+    parts = _parts(slide)
+    _set_text(parts["title"], b["title"])
+    _set_text(parts["subtitle"], b["headline"])
+    _set_text(parts["left_header"], "ATTRIBUTED RATE BY FLIGHT")
+    _set_text(parts["right_header"], "BY FLIGHT")
+    flights = b["flights"]
+    fields = ["f", "a", "d", "r"] if b["show_audience"] else ["f", "d", "r"]
+    headers = (["Flight", "Audience", "Impressions", "Attributed rate"] if b["show_audience"]
+               else ["Flight", "Impressions", "Attributed rate"])
+    rows = [{"f": f["dates"], "a": f["audience"], "d": _fmt_int(f["impressions"]),
+             "r": ra._pct(f["rate"])} for f in flights]
+    total = {"f": "Full campaign", "a": "", "d": _fmt_int(b["total"]["impressions"]),
+             "r": ra._pct(b["total"]["rate"])}
+    warnings = _fill_table(slide, parts["table"], headers, rows, fields, total)
+    png = report_charts.render_week_bars([f["dates"] for f in flights],
+                                         [f["rate"] for f in flights],
+                                         parts["chart"].width, parts["chart"].height)
+    if png:
+        ra._place_image(slide, parts["chart"], parts["chart_label"], png)
+    else:
+        _drop(parts["chart"], parts["chart_label"])
+    _narrative(parts, b["narrative"])
+    ra._add_basis_footnote(slide, b["footnote"])
+    return warnings
+
+
+# The ZIP plan's map colours: one step of the report's own ramp per group.
+ZIP_PLAN_COLORS = {"a": "#000946", "b": "#7178C9", "remove": "#D8DAF2"}
+ZIP_PLAN_VALUES = {"remove": 0.0, "b": 2.0, "a": 4.0}       # bins of the five-step ramp
+ZIP_PLAN_THRESHOLDS = (1.0, 2.0, 3.0, 4.0)
+
+
+def _share(fraction):
+    return "Under 1%" if 0 < fraction < 0.005 else ("0%" if not fraction else ra._pct(fraction, 0))
+
+
+def zip_plan_group_lines(plan, next_word="campaign"):
+    """[(heading, ZIP codes by place)] for the plan's three groups, a group
+    with no ZIP codes left out."""
+    out = [("Group A: at or above the campaign rate", rw.zip_plan.place_line(plan["a"]["zips"])),
+           ("Group B: below the campaign rate, or too little delivery to judge",
+            rw.zip_plan.place_line(plan["b"]["zips"]))]
+    if plan["remove"]["count"]:
+        out.append(("Remove: little response in any period",
+                    rw.zip_plan.place_line(plan["remove"]["zips"])))
+    return out
+
+
+def fill_zip_plan(slide, plan, next_word="campaign"):
+    """The ZIP plan: the three groups' table and their ZIP codes on the left,
+    the map coloured by group on the right."""
+    parts = _parts(slide)
+    periods = plan.get("period_label") or ""
+    _set_text(parts["title"], f"ZIP Code Plan for the Next {next_word.capitalize()}")
+    _set_text(parts["subtitle"], f"Two groups, set from {periods} of response."
+              if periods else "Two groups, set from the campaign's response by ZIP code.")
+    _set_text(parts["left_header"], "THE PLAN")
+    _set_text(parts["right_header"], "ZIP CODES BY GROUP")
+    _drop(parts["narrative"], parts["panel"])
+    a_w, b_w = plan["weights"]
+    rows = [{"g": "Group A", "n": _fmt_int(plan["a"]["count"]),
+             "d": _share(plan["a"]["delivery_share"]), "r": _share(plan["a"]["response_share"]),
+             "t": ra._pct(plan["a"]["rate"]), "x": f"{round(a_w * 100)}% of delivery"},
+            {"g": "Group B", "n": _fmt_int(plan["b"]["count"]),
+             "d": _share(plan["b"]["delivery_share"]), "r": _share(plan["b"]["response_share"]),
+             "t": ra._pct(plan["b"]["rate"]), "x": f"{round(b_w * 100)}% of delivery"}]
+    if plan["remove"]["count"]:
+        rows.append({"g": "Remove", "n": _fmt_int(plan["remove"]["count"]),
+                     "d": _share(plan["remove"]["delivery_share"]),
+                     "r": _share(plan["remove"]["response_share"]),
+                     "t": ra._pct(plan["remove"]["rate"]), "x": "None"})
+    warnings = _fill_table(slide, parts["table"],
+                           ["Group", "ZIP codes", "Share of delivery", "Share of response",
+                            "Attributed rate", f"Next {next_word}"],
+                           rows, ["g", "n", "d", "r", "t", "x"])
+    table_shape = _get(slide, "WrapTable") or parts["table"]
+    y = _table_bottom(table_shape) + 0.15
+    width = table_shape.width / INCH
+    lines = zip_plan_group_lines(plan, next_word)
+    # Each group's ZIP codes, as tall as its own text; the type steps down
+    # (never below 9pt) only when the three together don't fit.
+    pt = 10.5
+    while True:
+        heights = [_text_height(text, width, pt) for _head, text in lines]
+        if sum(heights) + 0.36 * len(lines) <= 6.6 - y or pt <= 9:
+            break
+        pt -= 0.5
+    for i, ((head, text), h) in enumerate(zip(lines, heights)):
+        _text(slide, f"ZipPlanHead{i + 1}", 0.5, y, width, 0.24, head, 10, bold=True, color=NAVY)
+        _text(slide, f"ZipPlanZips{i + 1}", 0.5, y + 0.24, width, h + 0.05, text, pt, color=BODY)
+        y += 0.24 + h + 0.12
+    values = {}
+    for tier in ("a", "b", "remove"):
+        for z in plan[tier]["zips"]:
+            values[z["zip"]] = ZIP_PLAN_VALUES[tier]
+    region = parts["chart"]
+    png, _missing = report_charts.render_zip_map(values, region.width, region.height,
+                                                 thresholds=ZIP_PLAN_THRESHOLDS, legend=False)
+    if png:
+        ra._place_image(slide, region, parts["chart_label"], png)
+    else:
+        _drop(parts["chart"], parts["chart_label"])
+    # The key, under the map: a swatch and a name per group.
+    left = region.left / INCH
+    top = (region.top + region.height) / INCH + 0.1
+    for i, (tier, label) in enumerate((("a", "Group A"), ("b", "Group B"), ("remove", "Remove"))):
+        if not plan[tier]["count"]:
+            continue
+        swatch = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Emu(int((left + i * 1.5) * INCH)),
+                                        Emu(int((top + 0.04) * INCH)), Emu(int(0.2 * INCH)),
+                                        Emu(int(0.16 * INCH)))
+        swatch.fill.solid()
+        swatch.fill.fore_color.rgb = RGBColor.from_string(ZIP_PLAN_COLORS[tier].lstrip("#"))
+        swatch.line.color.rgb = RGBColor(0x9A, 0x9A, 0xB0)
+        swatch.name = f"ZipPlanKey{tier.upper()}"
+        _text(slide, f"ZipPlanKeyLabel{tier.upper()}", left + i * 1.5 + 0.27, top - 0.02, 1.2, 0.26,
+              label, 10, color=BODY)
+    ra._add_basis_footnote(
+        slide, f"Group A: ZIP codes at or above the campaign attributed rate "
+               f"({ra._pct(plan['campaign_rate'])}) with at least "
+               f"{plan['min_impressions']:,} impressions. Group B: all other ZIP codes staying "
+               f"in the plan."
+               + (f" Remove: at {rw.zip_plan.REMOVE_MULTIPLE}x the campaign rate or below."
+                  if plan["remove"]["count"] else ""))
+    return warnings
 
 
 def fill_delivery_by_region(slide, tables, headline, narrative, delivery_map=None):
@@ -497,7 +629,8 @@ def place_wrapup_slides(prs):
              ("report:region_performance", ["report:delivery_by_region",
                                             "report:delivery_breakdown", "report:delivery_recap",
                                             "report:momentum", "report:highlights"]),
-             ("report:branch_response", ["report:region_performance"])]
+             ("report:branch_response", ["report:region_performance"]),
+             ("report:zip_plan", ["report:zip_analysis"])]
     for key, anchors in order:
         if key not in k:
             continue
