@@ -369,12 +369,63 @@ def _result(job, eng, result, facts, coverage, previous):
         print(f"[analyst_scan] vehicle pages not kept: {exc!r}")
         pages = None
     return {"facts": facts, "summary": summary, "coverage": coverage, "unscanned": unscanned,
-            "pages": pages,
+            "pages": pages, "spot_check": spot_checks(eng, result.df),
             # What a lookup would have to answer, kept from the scan that found
             # the stores blocked (a later lookup run reports none left).
             "blocked": blocked or (previous or {}).get("blocked") or {},
             "listing_counts": (previous or {}).get("listing_counts") or {},
             "month": list(job.month), "finished_at": datetime.now(timezone.utc).isoformat()}
+
+
+def spot_checks(eng, frame):
+    """Sites where most sold vehicles are listing-ID pages that were not
+    found and never showed a VIN (the engine's flag), as [{"site",
+    "not_found_no_vin", "sold"}]. A note for the rep; it changes no figure."""
+    try:
+        own = eng.store_frame(frame, store_col="")
+        sold = own[own["Is Sold"]].drop(columns=["Dealer"], errors="ignore")
+        return [{"site": f["dealer"], "not_found_no_vin": f["not_found_no_vin"], "sold": f["sold"]}
+                for f in eng.unconfirmed_404_sites(sold)]
+    except Exception as exc:                                              # noqa: BLE001
+        print(f"[analyst_scan] spot checks not worked out: {exc!r}")
+        return []
+
+
+def scan_notes(result, names=None):
+    """What the rep should know about a finished scan beyond its figures, as
+    {"check": [sentence], "info": [sentence]}: "check" lines ask for a look at
+    the dealer's site before the report goes out, "info" lines only report.
+    For the builder page, never the deck. `names` is {site: store name}."""
+    names = names or {}
+    out = {"check": [], "info": []}
+    flags = (result or {}).get("spot_check") or []
+    if flags:
+        who = ", ".join(f"{names.get(f['site']) or f['site']} ({f['not_found_no_vin']:,} of "
+                        f"{f['sold']:,} sold)" for f in flags)
+        one = len(flags) == 1
+        where = "this store's site" if one else "these stores' sites"
+        out["check"].append(
+            f"Open a few sold vehicles on {where} "
+            f"before sending: {who}. Most of {'its' if one else 'their'} sold vehicles are pages "
+            f"that now say \"page not found\" and never showed a VIN, so the page alone can't "
+            f"confirm the sale.")
+    recheck = ((result or {}).get("summary") or {}).get("recheck") or {}
+    used, kept, over = (int(recheck.get(k) or 0) for k in ("used", "flipped", "over_limit"))
+    if used:
+        line = (f"{used:,} vehicle page{'s' if used != 1 else ''} that came back \"page not "
+                f"found\" {'were' if used != 1 else 'was'} checked again at the site's other "
+                f"used or certified address")
+        out["info"].append(line + (f": {kept:,} {'are' if kept != 1 else 'is'} still for sale "
+                                   f"and not counted as sold." if kept else
+                                   ", and none turned out to be still for sale."))
+    if over:
+        out["check"].append(
+            f"{over:,} vehicle page{'s' if over != 1 else ''} that came back \"page not "
+            f"found\" {'were' if over != 1 else 'was'} not checked a second time (the scan "
+            f"rechecks up to {int(recheck.get('limit') or 0):,} per report) and "
+            f"{'stay' if over != 1 else 'stays'} counted as sold. Open a few sold vehicles "
+            f"on the dealer's site before sending.")
+    return out
 
 
 def start(key, rows, month, config, *, report_id="Report", marketcheck=None, routes=None,

@@ -138,6 +138,55 @@ def check_listing_id_vehicles():
           view["group"]["no_vin"])
 
 
+def check_scan_notes():
+    """The rep's notes under a finished scan: the spot-check flag for a
+    listing-ID site whose sales rest on "page not found", and what the scan
+    rechecked. Plain sentences; a scan with nothing to say says nothing."""
+    print("\nScan notes for the rep")
+    import pandas as pd
+    one, two = "qa-test-one.test", "qa-test-two.test"
+    frame = pd.DataFrame({
+        "Page Url": [f"https://www.{one}/used/2023-make-model-{i:012x}" for i in range(1, 5)]
+                    + [f"https://www.{two}/inventory/used-2022-make-model/{i}/" for i in range(3)],
+        "Attributed Unique Visitors": [4, 3, 2, 1, 3, 2, 1],
+        "Category": ["Used VDP"] * 7,
+        "Sold_Status": ["SOLD (404 Error)"] * 3 + ["Available"] + ["SOLD (404 Error)"] * 3,
+        "VIN": [""] * 7})
+    frame["Is Sold"] = frame["Sold_Status"].str.startswith("SOLD")
+    flags = scan.spot_checks(eng, frame)
+    check("only the listing-ID site is flagged, with its own counts",
+          flags == [{"site": one, "not_found_no_vin": 3, "sold": 3}], flags)
+    result = {"spot_check": flags,
+              "summary": {"recheck": {"used": 300, "flipped": 4, "refused": 1, "over_limit": 12,
+                                      "limit": 300}}}
+    notes = scan.scan_notes(result, {one: "QA-TEST One"})
+    check("the flag names the store and both counts, and asks for a look at the site",
+          len(notes["check"]) == 2 and notes["check"][0].startswith(
+              "Open a few sold vehicles on this store's site before sending: QA-TEST One "
+              "(3 of 3 sold). Most of its sold vehicles are pages"), notes["check"])
+    both = scan.scan_notes({"spot_check": flags + [{"site": two, "not_found_no_vin": 5,
+                                                    "sold": 6}]}, {one: "QA-TEST One"})
+    check("several flagged stores are one line, not one each",
+          len(both["check"]) == 1 and "these stores' sites before sending: QA-TEST One (3 of 3 "
+          "sold), " + two + " (5 of 6 sold). Most of their" in both["check"][0], both["check"])
+    check("the recheck line gives the count and how many were still for sale",
+          notes["info"] == ['300 vehicle pages that came back "page not found" were checked again '
+                            "at the site's other used or certified address: 4 are still for sale "
+                            "and not counted as sold."], notes["info"])
+    check("pages past the limit are named with the limit",
+          notes["check"][1].startswith("12 vehicle pages") and "up to 300 per report" in
+          notes["check"][1], notes["check"][1])
+    quiet = scan.scan_notes({"summary": {"recheck": {"used": 0, "flipped": 0, "over_limit": 0}}})
+    check("nothing rechecked and nothing flagged: no notes", quiet == {"check": [], "info": []},
+          quiet)
+    check("a scan stored before the notes existed shows none",
+          scan.scan_notes({"facts": {}}) == {"check": [], "info": []})
+    one_page = scan.scan_notes({"summary": {"recheck": {"used": 1, "flipped": 0}}})["info"]
+    check("one page reads as one page", one_page == [
+        "1 vehicle page that came back \"page not found\" was checked again at the site's other "
+        "used or certified address, and none turned out to be still for sale."], one_page)
+
+
 def check_scan_and_rerun():
     print("\nA scan, then the same input again")
     storage, store, market = fx.Storage(), eng.InMemoryStore(), fx.MarketCheck()
@@ -361,6 +410,7 @@ if __name__ == "__main__":
     check_settings()
     check_page_rules()
     check_listing_id_vehicles()
+    check_scan_notes()
     state = check_scan_and_rerun()
     check_stop_and_resume()
     check_estimate_and_lookup(*state)

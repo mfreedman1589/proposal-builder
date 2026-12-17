@@ -56,7 +56,7 @@ playwright==1.63.0
 # MarketCheck calls the same way. To move it, change the commit here.
 # requests, beautifulsoup4 and pytz are the engine's own dependencies, pinned
 # because it does not pin them itself.
-auto-analyst-engine @ git+https://github.com/mfreedman1589/auto-analyst.git@21353541343d34fc2171ac72298345178af27000
+auto-analyst-engine @ git+https://github.com/mfreedman1589/auto-analyst.git@3aad60bd028bb65faaffa100337f66afa2c288bf
 requests==2.34.2
 beautifulsoup4==4.15.0
 pytz==2026.6

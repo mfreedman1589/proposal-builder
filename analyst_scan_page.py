@@ -245,6 +245,16 @@ def _store_table(result):
         st.caption("Every vehicle page on every site was checked.")
 
 
+def _scan_notes(result, names=None):
+    """Rep-only notes under a finished scan (never in the deck): what to look
+    at on the dealer's site before sending, then what the scan rechecked."""
+    notes = scan.scan_notes(result, names)
+    for line in notes["check"]:
+        st.warning(app_shell.md_dollars(line))
+    for line in notes["info"]:
+        st.caption(app_shell.md_dollars(line))
+
+
 def _group_view(key, rows, result, group, hooks):
     """The report's own vehicle figures for a group (analyst_scan.
     vehicle_view), or None when the stored scan's pages are gone and a
@@ -363,9 +373,13 @@ def render(by_url, period_end, *, uploaded=None, report_id="Report", group=None,
                         "them.")
         else:
             _group_table(view, group, result)
+            _scan_notes(result, {d: (group.get("names") or {}).get(sid, sid)
+                                 for d, sid in group["store_sites"].items()})
     elif status == "done" and result and result.get("facts"):
         st.markdown(_summary(result))
         _store_table(result)
+        _scan_notes(result, {s.get("domain"): s.get("dealer_name")
+                             for s in (result.get("facts") or {}).get("sites") or []})
         _lookups(key, rows, month, config, hooks, result, report_id)
         if st.button("Scan again", key=f"scan_again_{key[:12]}",
                      help="Checks every page that isn't known to be sold again, including "
