@@ -13,6 +13,8 @@ report_wrapup_slides.py) cleared to its title and subtitle and drawn on.
     5  how the stores compare               report:group_compare
        service                              report:group_service      stores in one account
     6  where the campaign is working        report:group_zip_map      with ZIP data
+       where visitors came from             report:zip_analysis       stores in one account
+       response timing and source           report:response_profile   stores in one account
     7  live sports                          report:group_sports       with a live sports block
     8  delivery recap                       report:delivery_recap     with a delivery export
        video retargeting                    report:group_retargeting  an account's retargeting
@@ -60,8 +62,12 @@ SPORTS_KEY = "report:group_sports"
 STORE_KEY = "report:group_store"
 STORE_ZIP_KEY = "report:group_store_zips"
 SITE_KEY = "report:group_site"
+# An account is one advertiser on one pixel, so the standard report's ZIP
+# slide and response-profile slide apply to it as they are (2026-12-17).
+ACCOUNT_ZIP_KEY, ACCOUNT_RESPONSE_KEY = "report:zip_analysis", "report:response_profile"
 ORDER = ("report:recap", SUMMARY_KEY, MOMENTUM_KEY, SHOPPERS_KEY, SCOREBOARD_KEY, COMPARE_KEY, SERVICE_KEY,
-         ZIP_MAP_KEY, SPORTS_KEY, "report:delivery_recap", RETARGETING_KEY,
+         ZIP_MAP_KEY, ACCOUNT_ZIP_KEY, ACCOUNT_RESPONSE_KEY, SPORTS_KEY, "report:delivery_recap",
+         RETARGETING_KEY,
          "report:takeaways", STORE_KEY, SITE_KEY)
 GREY = RGBColor(0x6B, 0x72, 0x80)
 FOOTNOTE_PT = 7
@@ -983,6 +989,30 @@ def _fill_takeaways(slide, group, delivery, whats_next):
         ra._omit_whats_next_panel(slide)
 
 
+def _fill_account_standard(prs, keys, keep, group, attribution, delivery, has_zip_map):
+    """The standard report's own slides, for stores inside one account: Where
+    Visitors Came From (the account's response by ZIP; left off when the
+    group ZIP map is drawn, which shows the same ground) and Response Timing
+    & Source. Each is kept only when the export has something to show; the
+    template's slide is filled in place by the standard report's own code,
+    so the two reports can never draw it differently."""
+    warnings = []
+    view = ra.weekday_view(attribution, delivery)
+    note = account_stores.modeled_note(group)
+    if (ACCOUNT_ZIP_KEY in keys and not has_zip_map and (view.by_zip or [])
+            and ra.zip_slide_rows(view)[0]):
+        slide = prs.slides[keys[ACCOUNT_ZIP_KEY]]
+        warnings += ra._fill_zip_analysis(slide, view, None)
+        if note:
+            ra._add_basis_footnote(slide, note)
+        keep.add(ACCOUNT_ZIP_KEY)
+    if ACCOUNT_RESPONSE_KEY in keys and ra.response_profile_applies(view):
+        slide = prs.slides[keys[ACCOUNT_RESPONSE_KEY]]
+        warnings += ra._fill_response_profile(slide, view)
+        keep.add(ACCOUNT_RESPONSE_KEY)
+    return warnings
+
+
 def delivery_narrative(group, delivery):
     c = gs.counts(group)
     who = (account_stores.line_words(group) if group.account
@@ -1106,6 +1136,9 @@ def build_group_deck(template_path, group, attribution, delivery, output_path, *
     if sports_slide is not None:
         warnings += _fill_sports(sports_slide, group, sports)
     keep = set(KEEP)
+    if group.account and attribution is not None:
+        warnings += _fill_account_standard(prs, keys, keep, group, attribution, delivery,
+                                           zip_slide is not None)
     if delivery is not None and "report:delivery_recap" in keys:
         recap = prs.slides[keys["report:delivery_recap"]]
         warnings += ra._fill_delivery_recap(recap, delivery,

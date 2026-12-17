@@ -1376,3 +1376,17 @@ reloaded the last client's exports. The keys now carry a counter the reset bumps
 Guards: `tests/test_flighted_report_fixes.py` (CI), `tests/test_flighted_report_real.py`
 (local: 0.54% / 1.02% / 1.24% / 0.91% by flight; three spots at 0.93% / 0.97% / 0.90%; 43
 ZIP codes; Group A 17 with 59% of delivery and 76% of response; Group B 24; Remove two).
+
+### Stores inside one account: the standard ZIP and response-profile slides (2026-12-17, Matt)
+
+An account is one advertiser on one pixel, so the standard report's "Where Visitors Came
+From" and "Response Timing & Source" slides are true of it as they stand. The account deck
+now keeps those two template slides and fills them with the standard report's own code
+(`group_report_slides._fill_account_standard` calls `report_assembly._fill_zip_analysis` and
+`_fill_response_profile`), so the two reports cannot draw them differently, and every rule
+on those slides (the ZIP ranking, the 0.25% map frame, the four-of-each-weekday rule, shares
+only) holds without a second copy. Each slide is kept only when the export has something to
+show; the ZIP slide gives way to the group ZIP map when one is drawn (the same ground); a
+modeled month adds the modeled footnote. A group of separate advertisers gets neither: its
+ZIP rows and referral rows are several pixels' and do not add up to one picture.
+Guard: `tests/test_account_stores.py`.

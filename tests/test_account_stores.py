@@ -362,6 +362,20 @@ def check_one_line():
     check("the deck is a sound package", not package_check.check_package(str(out)))
     prs = Presentation(str(out))
     keys = [slide_map.notes_key(s) for s in prs.slides]
+    # 2026-12-17: an account is one advertiser on one pixel, so its deck
+    # carries the standard report's ZIP slide (and the response-profile
+    # slide when the export has timing or referral data), before delivery.
+    one_line = fx.one_line_attribution()
+    import report_assembly as _ra
+    check("an account's deck has the standard ZIP slide when the export has ZIP rows",
+          (slides.ACCOUNT_ZIP_KEY in keys) == bool(_ra.zip_slide_rows(one_line)[0])
+          and (slides.ACCOUNT_ZIP_KEY not in keys
+               or keys.index(slides.ACCOUNT_ZIP_KEY) < keys.index("report:takeaways")), keys)
+    check("...and the response-profile slide only when the export has timing or referral data",
+          (slides.ACCOUNT_RESPONSE_KEY in keys) == bool(_ra.response_profile_applies(one_line)), keys)
+    check("no unfilled token on any slide",
+          not [sh.text_frame.text for s in prs.slides for sh in s.shapes
+               if sh.has_text_frame and "{{" in sh.text_frame.text])
     texts = []
     for s in prs.slides:
         parts = []
